@@ -1,0 +1,61 @@
+# --- Secrets & environment (never commit) ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+secrets/
+.claude/settings.local.json
+
+# --- Dependencies ---
+node_modules/
+.pnpm-store/
+
+# --- Build outputs ---
+.next/
+out/
+dist/
+build/
+.turbo/
+*.tsbuildinfo
+next-env.d.ts
+
+# --- Testing ---
+coverage/
+playwright-report/
+test-results/
+blob-report/
+.vitest-cache/
+
+# --- Logs & runtime ---
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+*.pid
+
+# --- Local data / private exports (never commit customer or real data) ---
+*.dump
+*.bson
+data/
+exports/
+uploads/
+tmp/
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+
+# --- Python tooling ---
+__pycache__/
+*.pyc
+.venv/
