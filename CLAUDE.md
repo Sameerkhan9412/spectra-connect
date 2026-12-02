@@ -15,9 +15,13 @@ Multi-tenant WhatsApp CPaaS SaaS (working title). The governing configuration an
 3. Continue only the authorized next action.
 
 ## Key documents
-- Discovery: `docs/discovery/PHASE0_DISCOVERY_REPORT.md`
-- State: `project-management/PROJECT_STATE.md`
-- Risks: `project-management/RISKS.md`
+- Decisions (binding): `docs/decisions/PHASE0_DECISIONS.md`
+- Requirements: `docs/requirements/PRD.md`, `SRS.md`, `PERMISSION_MATRIX.md`
+- Traceability: `project-management/REQUIREMENTS_MATRIX.md`. This file is generated, so edit the SRS/PRD, then run `python -I scripts/gen_traceability.py` (it must report 0 errors).
+- State: `project-management/PROJECT_STATE.md` · Risks: `project-management/RISKS.md`
+
+## Requirement conventions
+SRS requirement rows use the format `| ID | Rel | Pri | Requirement | Acceptance criterion | Stories | Verify |`, with IDs like `BILL-011`. Never reuse or renumber IDs. Mark external provider facts [VERIFY] and legal items [NEEDS LEGAL REVIEW].
 
 ## Environment notes
-Windows Server 2022 with PowerShell 5.1 (no `&&`). Node 24. pnpm isn't enabled yet. The Docker daemon isn't running, and MongoDB and Redis aren't installed locally (see risk B1).
+Windows Server 2022 with PowerShell 5.1 (no `&&`). Node 24. pnpm is not enabled yet (authorized for Phase 4 via Corepack). Docker is not used for dev. MongoDB Atlas and cloud Redis free tiers are used for dev (D-012). Run Python with `-I`.

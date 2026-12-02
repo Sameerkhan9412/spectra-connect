@@ -1,0 +1,281 @@
+Requirement,Release,Priority,Stories,Acceptance criteria,Specification,Planned tests [levels],Implementation,Status
+AUTH-001,R1,Must,US-001,SRS AUTH-001 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTH-001 [U,I,E,S]",—,Specified
+AUTH-002,R1,Must,US-001,SRS AUTH-002 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTH-002 [U,S]",—,Specified
+AUTH-003,R1,Must,US-006,SRS AUTH-003 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTH-003 [I,S]",—,Specified
+AUTH-004,R1,Must,US-002,SRS AUTH-004 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTH-004 [I,E,S]",—,Specified
+AUTH-005,R1,Must,US-002,SRS AUTH-005 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTH-005 [U,S]",—,Specified
+AUTH-006,R1,Must,US-006,SRS AUTH-006 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTH-006 [I,S]",—,Specified
+AUTH-007,R1,Must,"US-005, US-006",SRS AUTH-007 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTH-007 [I,S]",—,Specified
+AUTH-008,R1,Must,—,SRS AUTH-008 AC,docs/specifications/<module>.md (Phase 2+),T-AUTH-008 [S],—,Specified
+AUTH-009,R1,Must,—,SRS AUTH-009 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTH-009 [I,S]",—,Specified
+AUTH-010,R1,Must,"US-005, US-092",SRS AUTH-010 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTH-010 [I,S]",—,Specified
+AUTH-011,R1,Must,US-006,SRS AUTH-011 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTH-011 [I,S]",—,Specified
+AUTH-012,R1,Must,US-002,SRS AUTH-012 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTH-012 [I,S]",—,Specified
+AUTH-013,R1,Must,US-090,SRS AUTH-013 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTH-013 [S,D]",—,Specified
+AUTH-014,R1,Should,US-006,SRS AUTH-014 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTH-014 [I,S]",—,Specified
+TEN-001,R1,Must,US-001,SRS TEN-001 AC,docs/specifications/<module>.md (Phase 2+),"T-TEN-001 [I,E]",—,Specified
+TEN-002,R1,Must,US-001,SRS TEN-002 AC,docs/specifications/<module>.md (Phase 2+),"T-TEN-002 [I,S]",—,Specified
+TEN-003,R1,Must,"US-003, US-004",SRS TEN-003 AC,docs/specifications/<module>.md (Phase 2+),"T-TEN-003 [I,E,S]",—,Specified
+TEN-004,R1,Must,"US-003, US-005",SRS TEN-004 AC,docs/specifications/<module>.md (Phase 2+),"T-TEN-004 [U,I,S]",—,Specified
+TEN-005,R1,Must,US-005,SRS TEN-005 AC,docs/specifications/<module>.md (Phase 2+),"T-TEN-005 [U,I]",—,Specified
+TEN-006,R1,Must,US-005,SRS TEN-006 AC,docs/specifications/<module>.md (Phase 2+),"T-TEN-006 [I,S]",—,Specified
+TEN-007,R1,Must,all,SRS TEN-007 AC,docs/specifications/<module>.md (Phase 2+),"T-TEN-007 [S,I]",—,Specified
+TEN-008,R1,Must,US-007,SRS TEN-008 AC,docs/specifications/<module>.md (Phase 2+),"T-TEN-008 [I,E]",—,Specified
+TEN-009,R1,Must,US-090,SRS TEN-009 AC,docs/specifications/<module>.md (Phase 2+),"T-TEN-009 [I,S]",—,Specified
+TEN-010,R1,Should,US-007,SRS TEN-010 AC,docs/specifications/<module>.md (Phase 2+),"T-TEN-010 [I,R]",—,Specified
+TEN-011,R1,Should,US-001,SRS TEN-011 AC,docs/specifications/<module>.md (Phase 2+),T-TEN-011 [E],—,Specified
+TEN-012,R1,Must,"US-020, US-070",SRS TEN-012 AC,docs/specifications/<module>.md (Phase 2+),"T-TEN-012 [U,I]",—,Specified
+WA-001,R1,Must,US-010,SRS WA-001 AC,docs/specifications/<module>.md (Phase 2+),"T-WA-001 [U,I,D]",—,Specified
+WA-002,R1,Must,US-010,SRS WA-002 AC,docs/specifications/<module>.md (Phase 2+),"T-WA-002 [U,I]",—,Specified
+WA-003,R1,Must,US-010,SRS WA-003 AC,docs/specifications/<module>.md (Phase 2+),"T-WA-003 [I,M]",—,Specified
+WA-004,R1,Must,US-010,SRS WA-004 AC,docs/specifications/<module>.md (Phase 2+),"T-WA-004 [I,C,S]",—,Specified
+WA-005,R1,Must,US-010,SRS WA-005 AC,docs/specifications/<module>.md (Phase 2+),"T-WA-005 [U,S]",—,Specified
+WA-006,R1,Must,US-040,SRS WA-006 AC,docs/specifications/<module>.md (Phase 2+),"T-WA-006 [I,S]",—,Specified
+WA-007,R1,Must,US-040,SRS WA-007 AC,docs/specifications/<module>.md (Phase 2+),"T-WA-007 [I,C,R]",—,Specified
+WA-008,R1,Must,US-040,SRS WA-008 AC,docs/specifications/<module>.md (Phase 2+),"T-WA-008 [I,S]",—,Specified
+WA-009,R1,Must,US-011,SRS WA-009 AC,docs/specifications/<module>.md (Phase 2+),"T-WA-009 [I,M]",—,Specified
+WA-010,R1,Must,US-012,SRS WA-010 AC,docs/specifications/<module>.md (Phase 2+),"T-WA-010 [I,E]",—,Specified
+WA-011,R1,Must,US-011,SRS WA-011 AC,docs/specifications/<module>.md (Phase 2+),"T-WA-011 [U,I,C,P]",—,Specified
+WA-012,R1,Must,—,SRS WA-012 AC,docs/specifications/<module>.md (Phase 2+),"T-WA-012 [U,I]",—,Specified
+WA-013,R1,Should,—,SRS WA-013 AC,docs/specifications/<module>.md (Phase 2+),"T-WA-013 [D,U]",—,Specified
+WA-014,R1,Could,—,SRS WA-014 AC,docs/specifications/<module>.md (Phase 2+),T-WA-014 [D],—,Specified
+MSG-001,R1,Must,US-041,SRS MSG-001 AC,docs/specifications/<module>.md (Phase 2+),"T-MSG-001 [U,I]",—,Specified
+MSG-002,R1,Must,US-054,SRS MSG-002 AC,docs/specifications/<module>.md (Phase 2+),"T-MSG-002 [U,C]",—,Specified
+MSG-003,R1,Must,—,SRS MSG-003 AC,docs/specifications/<module>.md (Phase 2+),"T-MSG-003 [I,C]",—,Specified
+MSG-004,R1,Must,—,SRS MSG-004 AC,docs/specifications/<module>.md (Phase 2+),"T-MSG-004 [I,R]",—,Specified
+MSG-005,R1,Must,—,SRS MSG-005 AC,docs/specifications/<module>.md (Phase 2+),"T-MSG-005 [I,R]",—,Specified
+MSG-006,R1,Must,US-040,SRS MSG-006 AC,docs/specifications/<module>.md (Phase 2+),T-MSG-006 [I],—,Specified
+MSG-007,R1,Must,US-041,SRS MSG-007 AC,docs/specifications/<module>.md (Phase 2+),"T-MSG-007 [U,C]",—,Specified
+MSG-008,R1,Must,"US-041, US-052",SRS MSG-008 AC,docs/specifications/<module>.md (Phase 2+),"T-MSG-008 [U,I,C]",—,Specified
+MSG-009,R1,Must,US-041,SRS MSG-009 AC,docs/specifications/<module>.md (Phase 2+),"T-MSG-009 [I,E]",—,Specified
+CRM-001,R1,Must,US-020,SRS CRM-001 AC,docs/specifications/<module>.md (Phase 2+),"T-CRM-001 [U,I,E]",—,Specified
+CRM-002,R1,Must,US-020,SRS CRM-002 AC,docs/specifications/<module>.md (Phase 2+),"T-CRM-002 [I,C]",—,Specified
+CRM-003,R1,Must,US-021,SRS CRM-003 AC,docs/specifications/<module>.md (Phase 2+),"T-CRM-003 [U,I,E]",—,Specified
+CRM-004,R1,Must,US-025,SRS CRM-004 AC,docs/specifications/<module>.md (Phase 2+),"T-CRM-004 [U,S]",—,Specified
+CRM-005,R1,Must,"US-021, US-023",SRS CRM-005 AC,docs/specifications/<module>.md (Phase 2+),"T-CRM-005 [U,I]",—,Specified
+CRM-006,R1,Must,US-022,SRS CRM-006 AC,docs/specifications/<module>.md (Phase 2+),"T-CRM-006 [U,I]",—,Specified
+CRM-007,R1,Should,US-022,SRS CRM-007 AC,docs/specifications/<module>.md (Phase 2+),"T-CRM-007 [U,I]",—,Specified
+CRM-008,R1,Must,US-023,SRS CRM-008 AC,docs/specifications/<module>.md (Phase 2+),"T-CRM-008 [U,I]",—,Specified
+CRM-009,R1,Must,US-024,SRS CRM-009 AC,docs/specifications/<module>.md (Phase 2+),"T-CRM-009 [U,I,E]",—,Specified
+CRM-010,R1,Must,"US-024, US-026",SRS CRM-010 AC,docs/specifications/<module>.md (Phase 2+),"T-CRM-010 [U,I]",—,Specified
+CRM-011,R1,Must,US-024,SRS CRM-011 AC,docs/specifications/<module>.md (Phase 2+),"T-CRM-011 [I,C]",—,Specified
+CRM-012,R1,Must,US-025,SRS CRM-012 AC,docs/specifications/<module>.md (Phase 2+),"T-CRM-012 [I,S]",—,Specified
+CRM-013,R1,Must,US-026,SRS CRM-013 AC,docs/specifications/<module>.md (Phase 2+),"T-CRM-013 [I,S]",—,Specified
+CRM-014,R1,Must,US-020,SRS CRM-014 AC,docs/specifications/<module>.md (Phase 2+),"T-CRM-014 [U,I]",—,Specified
+CRM-015,R1,Must,US-020,SRS CRM-015 AC,docs/specifications/<module>.md (Phase 2+),"T-CRM-015 [I,P]",—,Specified
+TPL-001,R1,Must,US-030,SRS TPL-001 AC,docs/specifications/<module>.md (Phase 2+),"T-TPL-001 [U,I,E]",—,Specified
+TPL-002,R1,Must,US-030,SRS TPL-002 AC,docs/specifications/<module>.md (Phase 2+),"T-TPL-002 [E,M]",—,Specified
+TPL-003,R1,Must,US-031,SRS TPL-003 AC,docs/specifications/<module>.md (Phase 2+),T-TPL-003 [I],—,Specified
+TPL-004,R1,Must,US-031,SRS TPL-004 AC,docs/specifications/<module>.md (Phase 2+),"T-TPL-004 [U,I,C]",—,Specified
+TPL-005,R1,Must,"US-030, US-071",SRS TPL-005 AC,docs/specifications/<module>.md (Phase 2+),"T-TPL-005 [I,S]",—,Specified
+TPL-006,R1,Should,US-031,SRS TPL-006 AC,docs/specifications/<module>.md (Phase 2+),T-TPL-006 [I],—,Specified
+TPL-007,R1,Must,US-031,SRS TPL-007 AC,docs/specifications/<module>.md (Phase 2+),"T-TPL-007 [U,I]",—,Specified
+CAM-001,R1,Must,US-050,SRS CAM-001 AC,docs/specifications/<module>.md (Phase 2+),"T-CAM-001 [I,E]",—,Specified
+CAM-002,R1,Must,US-051,SRS CAM-002 AC,docs/specifications/<module>.md (Phase 2+),"T-CAM-002 [U,I,E]",—,Specified
+CAM-003,R1,Must,US-051,SRS CAM-003 AC,docs/specifications/<module>.md (Phase 2+),"T-CAM-003 [U,I]",—,Specified
+CAM-004,R1,Should,US-052,SRS CAM-004 AC,docs/specifications/<module>.md (Phase 2+),"T-CAM-004 [U,I,E]",—,Specified
+CAM-005,R1,Must,US-052,SRS CAM-005 AC,docs/specifications/<module>.md (Phase 2+),"T-CAM-005 [I,C]",—,Specified
+CAM-006,R1,Must,US-052,SRS CAM-006 AC,docs/specifications/<module>.md (Phase 2+),"T-CAM-006 [I,C]",—,Specified
+CAM-007,R1,Must,US-052,SRS CAM-007 AC,docs/specifications/<module>.md (Phase 2+),"T-CAM-007 [I,C,P]",—,Specified
+CAM-008,R1,Must,US-053,SRS CAM-008 AC,docs/specifications/<module>.md (Phase 2+),"T-CAM-008 [I,E,C]",—,Specified
+CAM-009,R1,Must,US-053,SRS CAM-009 AC,docs/specifications/<module>.md (Phase 2+),T-CAM-009 [U],—,Specified
+CAM-010,R1,Must,US-054,SRS CAM-010 AC,docs/specifications/<module>.md (Phase 2+),"T-CAM-010 [I,E]",—,Specified
+CAM-011,R1,Must,US-052,SRS CAM-011 AC,docs/specifications/<module>.md (Phase 2+),"T-CAM-011 [U,I,R]",—,Specified
+CAM-012,R1,Must,US-052,SRS CAM-012 AC,docs/specifications/<module>.md (Phase 2+),"T-CAM-012 [U,C]",—,Specified
+CAM-013,R1,Should,US-050,SRS CAM-013 AC,docs/specifications/<module>.md (Phase 2+),T-CAM-013 [I],—,Specified
+CAM-014,R1,Must,US-052,SRS CAM-014 AC,docs/specifications/<module>.md (Phase 2+),"T-CAM-014 [R,C]",—,Specified
+CAM-015,R1,Must,US-050,SRS CAM-015 AC,docs/specifications/<module>.md (Phase 2+),"T-CAM-015 [U,I]",—,Specified
+CAM-016,R1,Should,US-053,SRS CAM-016 AC,docs/specifications/<module>.md (Phase 2+),T-CAM-016 [I],—,Specified
+CAM-017,R1,Must,US-053,SRS CAM-017 AC,docs/specifications/<module>.md (Phase 2+),T-CAM-017 [I],—,Specified
+INBOX-001,R1,Must,US-040,SRS INBOX-001 AC,docs/specifications/<module>.md (Phase 2+),"T-INBOX-001 [I,E]",—,Specified
+INBOX-002,R1,Must,US-040,SRS INBOX-002 AC,docs/specifications/<module>.md (Phase 2+),"T-INBOX-002 [I,S]",—,Specified
+INBOX-003,R1,Must,US-041,SRS INBOX-003 AC,docs/specifications/<module>.md (Phase 2+),"T-INBOX-003 [E,M]",—,Specified
+INBOX-004,R1,Must,US-042,SRS INBOX-004 AC,docs/specifications/<module>.md (Phase 2+),"T-INBOX-004 [I,E]",—,Specified
+INBOX-005,R1,Must,US-042,SRS INBOX-005 AC,docs/specifications/<module>.md (Phase 2+),"T-INBOX-005 [I,S]",—,Specified
+INBOX-006,R1,Should,US-043,SRS INBOX-006 AC,docs/specifications/<module>.md (Phase 2+),T-INBOX-006 [I],—,Specified
+INBOX-007,R1,Should,US-044,SRS INBOX-007 AC,docs/specifications/<module>.md (Phase 2+),"T-INBOX-007 [I,P]",—,Specified
+INBOX-008,R1,Must,US-041,SRS INBOX-008 AC,docs/specifications/<module>.md (Phase 2+),"T-INBOX-008 [U,I]",—,Specified
+INBOX-009,R1,Must,US-042,SRS INBOX-009 AC,docs/specifications/<module>.md (Phase 2+),T-INBOX-009 [I],—,Specified
+INBOX-010,R1,Should,US-041,SRS INBOX-010 AC,docs/specifications/<module>.md (Phase 2+),"T-INBOX-010 [I,C]",—,Specified
+INBOX-020,R2,Should,US-122,SRS INBOX-020 AC,docs/specifications/<module>.md (Phase 2+),"T-INBOX-020 [I,E]",—,Specified
+BILL-001,R1,Must,"US-060, US-094",SRS BILL-001 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-001 [U,I]",—,Specified
+BILL-002,R1,Must,"US-060, US-064",SRS BILL-002 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-002 [U,I]",—,Specified
+BILL-003,R1,Must,US-060,SRS BILL-003 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-003 [I,E]",—,Specified
+BILL-004,R1,Must,US-060,SRS BILL-004 AC,docs/specifications/<module>.md (Phase 2+),T-BILL-004 [U],—,Specified
+BILL-010,R1,Must,US-062,SRS BILL-010 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-010 [U,I,C]",—,Specified
+BILL-011,R1,Must,US-061,SRS BILL-011 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-011 [I,S,E]",—,Specified
+BILL-012,R1,Must,US-061,SRS BILL-012 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-012 [I,C]",—,Specified
+BILL-013,R1,Must,US-052,SRS BILL-013 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-013 [U,C]",—,Specified
+BILL-014,R1,Must,US-054,SRS BILL-014 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-014 [U,I,C]",—,Specified
+BILL-015,R1,Must,US-053,SRS BILL-015 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-015 [U,I,C]",—,Specified
+BILL-016,R1,Must,US-093,SRS BILL-016 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-016 [I,C,R]",—,Specified
+BILL-017,R1,Must,US-063,SRS BILL-017 AC,docs/specifications/<module>.md (Phase 2+),T-BILL-017 [I],—,Specified
+BILL-018,R1,Must,US-062,SRS BILL-018 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-018 [I,E]",—,Specified
+BILL-019,R1,Must,US-065,SRS BILL-019 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-019 [I,S,C]",—,Specified
+BILL-020,R1,Must,US-092,SRS BILL-020 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-020 [I,S]",—,Specified
+BILL-021,R1,Must,"US-065, US-093",SRS BILL-021 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-021 [I,C]",—,Specified
+BILL-022,R1,Must,US-091,SRS BILL-022 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-022 [U,I]",—,Specified
+BILL-023,R1,Must,US-091,SRS BILL-023 AC,docs/specifications/<module>.md (Phase 2+),T-BILL-023 [U],—,Specified
+BILL-024,R1,Must,US-093,SRS BILL-024 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-024 [I,R]",—,Specified
+BILL-025,R1,Must,US-091,SRS BILL-025 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-025 [U,I]",—,Specified
+BILL-026,R1,Must,US-062,SRS BILL-026 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-026 [I,E]",—,Specified
+BILL-027,R1,Must,US-061,SRS BILL-027 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-027 [S,D]",—,Specified
+BILL-028,R1,Must,"US-007, US-065",SRS BILL-028 AC,docs/specifications/<module>.md (Phase 2+),T-BILL-028 [I],—,Specified
+BILL-029,R1,Must,US-041,SRS BILL-029 AC,docs/specifications/<module>.md (Phase 2+),"T-BILL-029 [U,I,C]",—,Specified
+INV-001,R2,Must,US-120,SRS INV-001 AC,docs/specifications/<module>.md (Phase 2+),"T-INV-001 [I,D]",—,Specified
+INV-002,R1,Must,US-120,SRS INV-002 AC,docs/specifications/<module>.md (Phase 2+),"T-INV-002 [U,D]",—,Specified
+MEDIA-001,R1,Must,US-070,SRS MEDIA-001 AC,docs/specifications/<module>.md (Phase 2+),"T-MEDIA-001 [I,S]",—,Specified
+MEDIA-002,R1,Must,US-070,SRS MEDIA-002 AC,docs/specifications/<module>.md (Phase 2+),"T-MEDIA-002 [I,S]",—,Specified
+MEDIA-003,R1,Must,US-070,SRS MEDIA-003 AC,docs/specifications/<module>.md (Phase 2+),"T-MEDIA-003 [I,S]",—,Specified
+MEDIA-004,R1,Must,US-070,SRS MEDIA-004 AC,docs/specifications/<module>.md (Phase 2+),"T-MEDIA-004 [I,S,R]",—,Specified
+MEDIA-005,R1,Must,US-072,SRS MEDIA-005 AC,docs/specifications/<module>.md (Phase 2+),"T-MEDIA-005 [I,S]",—,Specified
+MEDIA-006,R1,Must,US-070,SRS MEDIA-006 AC,docs/specifications/<module>.md (Phase 2+),T-MEDIA-006 [E],—,Specified
+MEDIA-007,R1,Must,US-071,SRS MEDIA-007 AC,docs/specifications/<module>.md (Phase 2+),"T-MEDIA-007 [I,S]",—,Specified
+MEDIA-008,R1,Must,US-072,SRS MEDIA-008 AC,docs/specifications/<module>.md (Phase 2+),"T-MEDIA-008 [I,S]",—,Specified
+MEDIA-009,R1,Must,US-070,SRS MEDIA-009 AC,docs/specifications/<module>.md (Phase 2+),T-MEDIA-009 [I],—,Specified
+MEDIA-010,R1,Must,US-073,SRS MEDIA-010 AC,docs/specifications/<module>.md (Phase 2+),"T-MEDIA-010 [I,C]",—,Specified
+MEDIA-011,R1,Must,US-073,SRS MEDIA-011 AC,docs/specifications/<module>.md (Phase 2+),"T-MEDIA-011 [I,R]",—,Specified
+MEDIA-012,R1,Must,US-070,SRS MEDIA-012 AC,docs/specifications/<module>.md (Phase 2+),"T-MEDIA-012 [U,D]",—,Specified
+REPORT-001,R1,Must,US-080,SRS REPORT-001 AC,docs/specifications/<module>.md (Phase 2+),"T-REPORT-001 [I,E]",—,Specified
+REPORT-002,R1,Must,US-081,SRS REPORT-002 AC,docs/specifications/<module>.md (Phase 2+),"T-REPORT-002 [I,S]",—,Specified
+REPORT-003,R1,Must,US-080,SRS REPORT-003 AC,docs/specifications/<module>.md (Phase 2+),T-REPORT-003 [I],—,Specified
+REPORT-004,R1,Must,US-080,SRS REPORT-004 AC,docs/specifications/<module>.md (Phase 2+),T-REPORT-004 [U],—,Specified
+REPORT-005,R1,Must,US-054,SRS REPORT-005 AC,docs/specifications/<module>.md (Phase 2+),"T-REPORT-005 [U,E]",—,Specified
+REPORT-010,R2,Should,US-121,SRS REPORT-010 AC,docs/specifications/<module>.md (Phase 2+),"T-REPORT-010 [I,E]",—,Specified
+REPORT-011,R2,Could,US-121,SRS REPORT-011 AC,docs/specifications/<module>.md (Phase 2+),T-REPORT-011 [I],—,Specified
+ADMIN-001,R1,Must,US-090,SRS ADMIN-001 AC,docs/specifications/<module>.md (Phase 2+),"T-ADMIN-001 [S,E]",—,Specified
+ADMIN-002,R1,Must,US-090,SRS ADMIN-002 AC,docs/specifications/<module>.md (Phase 2+),"T-ADMIN-002 [I,E]",—,Specified
+ADMIN-003,R1,Must,US-090,SRS ADMIN-003 AC,docs/specifications/<module>.md (Phase 2+),"T-ADMIN-003 [I,S]",—,Specified
+ADMIN-004,R1,Must,US-091,SRS ADMIN-004 AC,docs/specifications/<module>.md (Phase 2+),"T-ADMIN-004 [I,E]",—,Specified
+ADMIN-005,R1,Must,US-094,SRS ADMIN-005 AC,docs/specifications/<module>.md (Phase 2+),T-ADMIN-005 [I],—,Specified
+ADMIN-006,R1,Must,US-092,SRS ADMIN-006 AC,docs/specifications/<module>.md (Phase 2+),"T-ADMIN-006 [E,S]",—,Specified
+ADMIN-007,R1,Must,US-093,SRS ADMIN-007 AC,docs/specifications/<module>.md (Phase 2+),"T-ADMIN-007 [I,E]",—,Specified
+ADMIN-008,R1,Should,US-090,SRS ADMIN-008 AC,docs/specifications/<module>.md (Phase 2+),T-ADMIN-008 [I],—,Specified
+ADMIN-009,R1,Must,US-090,SRS ADMIN-009 AC,docs/specifications/<module>.md (Phase 2+),T-ADMIN-009 [S],—,Specified
+ADMIN-010,R1,Must,US-090,SRS ADMIN-010 AC,docs/specifications/<module>.md (Phase 2+),T-ADMIN-010 [I],—,Specified
+AUDIT-001,R1,Must,"US-003, US-095",SRS AUDIT-001 AC,docs/specifications/<module>.md (Phase 2+),T-AUDIT-001 [I],—,Specified
+AUDIT-002,R1,Must,US-095,SRS AUDIT-002 AC,docs/specifications/<module>.md (Phase 2+),"T-AUDIT-002 [I,S]",—,Specified
+AUDIT-003,R1,Must,US-095,SRS AUDIT-003 AC,docs/specifications/<module>.md (Phase 2+),"T-AUDIT-003 [S,D]",—,Specified
+NOTIF-001,R1,Must,US-063,SRS NOTIF-001 AC,docs/specifications/<module>.md (Phase 2+),T-NOTIF-001 [I],—,Specified
+NOTIF-002,R1,Should,US-063,SRS NOTIF-002 AC,docs/specifications/<module>.md (Phase 2+),T-NOTIF-002 [E],—,Specified
+PLAT-001,R1,Must,US-130,SRS PLAT-001 AC,docs/specifications/<module>.md (Phase 2+),"T-PLAT-001 [U,M]",—,Specified
+PLAT-002,R1,Must,US-094,SRS PLAT-002 AC,docs/specifications/<module>.md (Phase 2+),"T-PLAT-002 [U,S]",—,Specified
+PLAT-003,R1,Must,—,SRS PLAT-003 AC,docs/specifications/<module>.md (Phase 2+),T-PLAT-003 [U],—,Specified
+PLAT-004,R1,Must,—,SRS PLAT-004 AC,docs/specifications/<module>.md (Phase 2+),"T-PLAT-004 [U,I]",—,Specified
+PLAT-005,R1,Should,—,SRS PLAT-005 AC,docs/specifications/<module>.md (Phase 2+),"T-PLAT-005 [E,M]",—,Specified
+AUTO-001,R2,Must,US-100,SRS AUTO-001 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTO-001 [E,M]",—,Specified
+AUTO-002,R2,Must,US-101,SRS AUTO-002 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTO-002 [U,I]",—,Specified
+AUTO-003,R2,Must,US-100,SRS AUTO-003 AC,docs/specifications/<module>.md (Phase 2+),T-AUTO-003 [U],—,Specified
+AUTO-004,R2,Must,US-103,SRS AUTO-004 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTO-004 [I,R]",—,Specified
+AUTO-005,R2,Must,US-103,SRS AUTO-005 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTO-005 [U,I]",—,Specified
+AUTO-006,R2,Must,US-103,SRS AUTO-006 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTO-006 [U,C]",—,Specified
+AUTO-007,R2,Must,US-100,SRS AUTO-007 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTO-007 [U,I]",—,Specified
+AUTO-008,R2,Must,US-102,SRS AUTO-008 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTO-008 [I,E]",—,Specified
+AUTO-009,R2,Must,US-100,SRS AUTO-009 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTO-009 [U,S]",—,Specified
+AUTO-010,R2,Must,US-103,SRS AUTO-010 AC,docs/specifications/<module>.md (Phase 2+),T-AUTO-010 [I],—,Specified
+AUTO-011,R2,Must,US-100,SRS AUTO-011 AC,docs/specifications/<module>.md (Phase 2+),"T-AUTO-011 [I,C]",—,Specified
+API-001,R2,Must,US-111,SRS API-001 AC,docs/specifications/<module>.md (Phase 2+),"T-API-001 [I,D]",—,Specified
+API-002,R2,Must,US-110,SRS API-002 AC,docs/specifications/<module>.md (Phase 2+),"T-API-002 [U,I,S]",—,Specified
+API-003,R2,Must,US-111,SRS API-003 AC,docs/specifications/<module>.md (Phase 2+),"T-API-003 [I,C]",—,Specified
+API-004,R2,Must,US-111,SRS API-004 AC,docs/specifications/<module>.md (Phase 2+),"T-API-004 [I,P]",—,Specified
+API-005,R2,Must,US-111,SRS API-005 AC,docs/specifications/<module>.md (Phase 2+),"T-API-005 [U,I]",—,Specified
+API-006,R2,Must,US-111,SRS API-006 AC,docs/specifications/<module>.md (Phase 2+),T-API-006 [I],—,Specified
+API-007,R2,Must,US-111,SRS API-007 AC,docs/specifications/<module>.md (Phase 2+),T-API-007 [I],—,Specified
+API-008,R2,Must,US-111,SRS API-008 AC,docs/specifications/<module>.md (Phase 2+),T-API-008 [S],—,Specified
+API-009,R2,Must,US-111,SRS API-009 AC,docs/specifications/<module>.md (Phase 2+),"T-API-009 [I,C]",—,Specified
+OTP-001,R2,Must,US-112,SRS OTP-001 AC,docs/specifications/<module>.md (Phase 2+),"T-OTP-001 [U,S]",—,Specified
+OTP-002,R2,Must,US-112,SRS OTP-002 AC,docs/specifications/<module>.md (Phase 2+),"T-OTP-002 [U,I,S,C]",—,Specified
+OTP-003,R2,Must,US-112,SRS OTP-003 AC,docs/specifications/<module>.md (Phase 2+),T-OTP-003 [I],—,Specified
+OTP-004,R2,Must,US-112,SRS OTP-004 AC,docs/specifications/<module>.md (Phase 2+),"T-OTP-004 [I,S]",—,Specified
+HOOK-001,R2,Must,US-113,SRS HOOK-001 AC,docs/specifications/<module>.md (Phase 2+),"T-HOOK-001 [I,S]",—,Specified
+HOOK-002,R2,Must,US-113,SRS HOOK-002 AC,docs/specifications/<module>.md (Phase 2+),"T-HOOK-002 [I,R]",—,Specified
+HOOK-003,R2,Must,US-113,SRS HOOK-003 AC,docs/specifications/<module>.md (Phase 2+),"T-HOOK-003 [I,D]",—,Specified
+SM-001,R1,Must,"US-052, US-053",SRS SM-001 AC,docs/specifications/<module>.md (Phase 2+),T-SM-001 [U],—,Specified
+SM-002,R1,Must,US-054,SRS SM-002 AC,docs/specifications/<module>.md (Phase 2+),"T-SM-002 [U,C]",—,Specified
+SM-003,R1,Must,US-052,SRS SM-003 AC,docs/specifications/<module>.md (Phase 2+),"T-SM-003 [U,C]",—,Specified
+SM-004,R1,Must,"US-060, US-064",SRS SM-004 AC,docs/specifications/<module>.md (Phase 2+),T-SM-004 [U],—,Specified
+SM-005,R1,Must,"US-061, US-065",SRS SM-005 AC,docs/specifications/<module>.md (Phase 2+),"T-SM-005 [U,C]",—,Specified
+SM-006,R1,Must,US-070,SRS SM-006 AC,docs/specifications/<module>.md (Phase 2+),T-SM-006 [U],—,Specified
+SM-007,R1,Must,US-031,SRS SM-007 AC,docs/specifications/<module>.md (Phase 2+),T-SM-007 [U],—,Specified
+SM-008,R1,Must,"US-005, US-090",SRS SM-008 AC,docs/specifications/<module>.md (Phase 2+),T-SM-008 [U],—,Specified
+BR-001,R1,Must,US-062,SRS BR-001 AC,docs/specifications/<module>.md (Phase 2+),"T-BR-001 [U,C]",—,Specified
+BR-002,R1,Must,US-092,SRS BR-002 AC,docs/specifications/<module>.md (Phase 2+),"T-BR-002 [U,I]",—,Specified
+BR-003,R1,Must,US-054,SRS BR-003 AC,docs/specifications/<module>.md (Phase 2+),T-BR-003 [C],—,Specified
+BR-004,R1,Must,—,SRS BR-004 AC,docs/specifications/<module>.md (Phase 2+),"T-BR-004 [U,D]",—,Specified
+BR-005,R1,Must,US-091,SRS BR-005 AC,docs/specifications/<module>.md (Phase 2+),T-BR-005 [U],—,Specified
+BR-006,R1,Must,US-023,SRS BR-006 AC,docs/specifications/<module>.md (Phase 2+),"T-BR-006 [U,I]",—,Specified
+BR-007,R1,Must,US-024,SRS BR-007 AC,docs/specifications/<module>.md (Phase 2+),"T-BR-007 [U,I]",—,Specified
+BR-008,R1,Must,US-041,SRS BR-008 AC,docs/specifications/<module>.md (Phase 2+),T-BR-008 [U],—,Specified
+BR-009,R1,Must,US-031,SRS BR-009 AC,docs/specifications/<module>.md (Phase 2+),T-BR-009 [U],—,Specified
+BR-010,R1,Must,US-052,SRS BR-010 AC,docs/specifications/<module>.md (Phase 2+),T-BR-010 [C],—,Specified
+BR-011,R1,Must,US-064,SRS BR-011 AC,docs/specifications/<module>.md (Phase 2+),"T-BR-011 [U,I]",—,Specified
+BR-012,R1,Must,US-064,SRS BR-012 AC,docs/specifications/<module>.md (Phase 2+),"T-BR-012 [U,I]",—,Specified
+BR-013,R1,Must,US-061,SRS BR-013 AC,docs/specifications/<module>.md (Phase 2+),T-BR-013 [U],—,Specified
+BR-014,R1,Must,US-065,SRS BR-014 AC,docs/specifications/<module>.md (Phase 2+),"T-BR-014 [U,S]",—,Specified
+BR-015,R1,Must,—,SRS BR-015 AC,docs/specifications/<module>.md (Phase 2+),T-BR-015 [D],—,Specified
+BR-016,R1,Must,US-065,SRS BR-016 AC,docs/specifications/<module>.md (Phase 2+),"T-BR-016 [U,I]",—,Specified
+BR-017,R1,Must,US-092,SRS BR-017 AC,docs/specifications/<module>.md (Phase 2+),"T-BR-017 [I,S]",—,Specified
+BR-018,R1,Must,US-005,SRS BR-018 AC,docs/specifications/<module>.md (Phase 2+),T-BR-018 [U],—,Specified
+BR-019,R1,Must,US-010,SRS BR-019 AC,docs/specifications/<module>.md (Phase 2+),T-BR-019 [C],—,Specified
+BR-020,R1,Must,US-020,SRS BR-020 AC,docs/specifications/<module>.md (Phase 2+),T-BR-020 [C],—,Specified
+BR-021,R1,Must,US-053,SRS BR-021 AC,docs/specifications/<module>.md (Phase 2+),T-BR-021 [E],—,Specified
+BR-022,R1,Must,US-060,SRS BR-022 AC,docs/specifications/<module>.md (Phase 2+),T-BR-022 [U],—,Specified
+BR-023,R1,Must,US-051,SRS BR-023 AC,docs/specifications/<module>.md (Phase 2+),"T-BR-023 [U,D]",—,Specified
+BR-024,R1,Must,—,SRS BR-024 AC,docs/specifications/<module>.md (Phase 2+),"T-BR-024 [D,U]",—,Specified
+BR-025,R1,Must,US-054,SRS BR-025 AC,docs/specifications/<module>.md (Phase 2+),"T-BR-025 [U,I]",—,Specified
+BR-026,R1,Must,US-070,SRS BR-026 AC,docs/specifications/<module>.md (Phase 2+),"T-BR-026 [U,S]",—,Specified
+BR-027,R1,Must,US-090,SRS BR-027 AC,docs/specifications/<module>.md (Phase 2+),T-BR-027 [S],—,Specified
+BR-028,R1,Must,"US-023, US-041",SRS BR-028 AC,docs/specifications/<module>.md (Phase 2+),"T-BR-028 [U,I]",—,Specified
+BR-029,R1,Must,US-062,SRS BR-029 AC,docs/specifications/<module>.md (Phase 2+),"T-BR-029 [U,C]",—,Specified
+SEC-001,R1,Must,all,SRS SEC-001 AC,docs/specifications/<module>.md (Phase 2+),"T-SEC-001 [S,I]",—,Specified
+SEC-002,R1,Must,—,SRS SEC-002 AC,docs/specifications/<module>.md (Phase 2+),"T-SEC-002 [U,S]",—,Specified
+SEC-003,R1,Must,—,SRS SEC-003 AC,docs/specifications/<module>.md (Phase 2+),T-SEC-003 [S],—,Specified
+SEC-004,R1,Must,—,SRS SEC-004 AC,docs/specifications/<module>.md (Phase 2+),"T-SEC-004 [I,S]",—,Specified
+SEC-005,R1,Must,—,SRS SEC-005 AC,docs/specifications/<module>.md (Phase 2+),"T-SEC-005 [S,D]",—,Specified
+SEC-006,R1,Must,—,SRS SEC-006 AC,docs/specifications/<module>.md (Phase 2+),"T-SEC-006 [S,D]",—,Specified
+SEC-007,R1,Must,—,SRS SEC-007 AC,docs/specifications/<module>.md (Phase 2+),"T-SEC-007 [S,D]",—,Specified
+SEC-008,R1,Must,—,SRS SEC-008 AC,docs/specifications/<module>.md (Phase 2+),"T-SEC-008 [U,S]",—,Specified
+SEC-009,R1,Must,—,SRS SEC-009 AC,docs/specifications/<module>.md (Phase 2+),T-SEC-009 [D],—,Specified
+SEC-010,R1,Must,all,SRS SEC-010 AC,docs/specifications/<module>.md (Phase 2+),T-SEC-010 [S],—,Specified
+SEC-011,R1,Must,"US-040, US-061",SRS SEC-011 AC,docs/specifications/<module>.md (Phase 2+),"T-SEC-011 [S,I]",—,Specified
+SEC-012,R1,Should,—,SRS SEC-012 AC,docs/specifications/<module>.md (Phase 2+),T-SEC-012 [I],—,Specified
+SEC-013,R1,Must,US-070,SRS SEC-013 AC,docs/specifications/<module>.md (Phase 2+),T-SEC-013 [S],—,Specified
+PRIV-001,R1,Must,—,SRS PRIV-001 AC,docs/specifications/<module>.md (Phase 2+),T-PRIV-001 [D],—,Specified
+PRIV-002,R1,Must,—,SRS PRIV-002 AC,docs/specifications/<module>.md (Phase 2+),T-PRIV-002 [D],—,Specified
+PRIV-003,R1,Must,US-023,SRS PRIV-003 AC,docs/specifications/<module>.md (Phase 2+),T-PRIV-003 [I],—,Specified
+PRIV-004,R1,Must,—,SRS PRIV-004 AC,docs/specifications/<module>.md (Phase 2+),"T-PRIV-004 [I,R]",—,Specified
+PRIV-005,R1,Should,US-025,SRS PRIV-005 AC,docs/specifications/<module>.md (Phase 2+),T-PRIV-005 [I],—,Specified
+PRIV-006,R1,Must,US-026,SRS PRIV-006 AC,docs/specifications/<module>.md (Phase 2+),T-PRIV-006 [I],—,Specified
+PRIV-007,R1,Must,—,SRS PRIV-007 AC,docs/specifications/<module>.md (Phase 2+),T-PRIV-007 [D],—,Specified
+PRIV-008,R1,Must,—,SRS PRIV-008 AC,docs/specifications/<module>.md (Phase 2+),T-PRIV-008 [D],—,Specified
+TEST-001,R1,Must,all,SRS TEST-001 AC,docs/specifications/<module>.md (Phase 2+),T-TEST-001 [S],—,Specified
+TEST-002,R1,Must,"US-041, US-052",SRS TEST-002 AC,docs/specifications/<module>.md (Phase 2+),"T-TEST-002 [U,I]",—,Specified
+TEST-003,R1,Must,"US-052, US-053",SRS TEST-003 AC,docs/specifications/<module>.md (Phase 2+),"T-TEST-003 [I,C,R]",—,Specified
+TEST-004,R1,Must,"US-061, US-065",SRS TEST-004 AC,docs/specifications/<module>.md (Phase 2+),"T-TEST-004 [I,C]",—,Specified
+TEST-005,R2,Must,"US-100, US-103",SRS TEST-005 AC,docs/specifications/<module>.md (Phase 2+),"T-TEST-005 [I,R]",—,Specified
+TEST-006,R1,Must,"US-070, US-072",SRS TEST-006 AC,docs/specifications/<module>.md (Phase 2+),"T-TEST-006 [I,S]",—,Specified
+TEST-007,R2,Must,US-112,SRS TEST-007 AC,docs/specifications/<module>.md (Phase 2+),"T-TEST-007 [U,S]",—,Specified
+TEST-008,R1,Must,"US-040, US-061",SRS TEST-008 AC,docs/specifications/<module>.md (Phase 2+),"T-TEST-008 [I,S,C]",—,Specified
+TEST-009,R1,Must,—,SRS TEST-009 AC,docs/specifications/<module>.md (Phase 2+),T-TEST-009 [R],—,Specified
+NFR-001,R1,Must,—,SRS NFR-001 AC,docs/specifications/<module>.md (Phase 2+),"T-NFR-001 [P,D]",—,Specified
+NFR-002,R1,Must,—,SRS NFR-002 AC,docs/specifications/<module>.md (Phase 2+),T-NFR-002 [P],—,Specified
+NFR-003,R2,Must,—,SRS NFR-003 AC,docs/specifications/<module>.md (Phase 2+),T-NFR-003 [P],—,Specified
+NFR-004,R1,Must,—,SRS NFR-004 AC,docs/specifications/<module>.md (Phase 2+),T-NFR-004 [P],—,Specified
+NFR-005,R1,Must,US-040,SRS NFR-005 AC,docs/specifications/<module>.md (Phase 2+),T-NFR-005 [P],—,Specified
+NFR-006,R1,Must,—,SRS NFR-006 AC,docs/specifications/<module>.md (Phase 2+),T-NFR-006 [P],—,Specified
+NFR-007,R1,Must,—,SRS NFR-007 AC,docs/specifications/<module>.md (Phase 2+),T-NFR-007 [P],—,Specified
+NFR-008,R1,Must,—,SRS NFR-008 AC,docs/specifications/<module>.md (Phase 2+),T-NFR-008 [P],—,Specified
+NFR-009,R1,Must,—,SRS NFR-009 AC,docs/specifications/<module>.md (Phase 2+),"T-NFR-009 [E,M]",—,Specified
+NFR-010,R1,Must,—,SRS NFR-010 AC,docs/specifications/<module>.md (Phase 2+),"T-NFR-010 [E,M]",—,Specified
+NFR-011,R1,Must,—,SRS NFR-011 AC,docs/specifications/<module>.md (Phase 2+),"T-NFR-011 [R,D]",—,Specified
+NFR-012,R1,Must,—,SRS NFR-012 AC,docs/specifications/<module>.md (Phase 2+),"T-NFR-012 [R,D]",—,Specified
+NFR-013,R1,Must,—,SRS NFR-013 AC,docs/specifications/<module>.md (Phase 2+),T-NFR-013 [R],—,Specified
+NFR-014,R1,Must,—,SRS NFR-014 AC,docs/specifications/<module>.md (Phase 2+),T-NFR-014 [R],—,Specified
+NFR-015,R1,Must,—,SRS NFR-015 AC,docs/specifications/<module>.md (Phase 2+),"T-NFR-015 [P,C]",—,Specified
+NFR-016,R1,Must,—,SRS NFR-016 AC,docs/specifications/<module>.md (Phase 2+),"T-NFR-016 [P,D]",—,Specified
+NFR-017,R1,Must,—,SRS NFR-017 AC,docs/specifications/<module>.md (Phase 2+),"T-NFR-017 [U,D]",—,Specified
+NFR-018,R1,Must,—,SRS NFR-018 AC,docs/specifications/<module>.md (Phase 2+),"T-NFR-018 [I,D]",—,Specified
+NFR-019,R1,Must,—,SRS NFR-019 AC,docs/specifications/<module>.md (Phase 2+),T-NFR-019 [U],—,Specified
+NFR-020,R1,Must,—,SRS NFR-020 AC,docs/specifications/<module>.md (Phase 2+),T-NFR-020 [D],—,Specified
+NFR-021,R1,Must,—,SRS NFR-021 AC,docs/specifications/<module>.md (Phase 2+),T-NFR-021 [D],—,Specified
+NFR-022,R1,Must,—,SRS NFR-022 AC,docs/specifications/<module>.md (Phase 2+),"T-NFR-022 [P,C]",—,Specified
