@@ -6,6 +6,7 @@ import { Card } from '@/components/ui';
 import { getRuntime } from '@/server/runtime';
 import { getRequestContext } from '@/server/session';
 import { ConsentForms, EditContactForm, EraseContact } from './contact-client';
+import { SendTemplateCard } from './send-template';
 
 export const dynamic = 'force-dynamic';
 export const metadata = { title: 'Contact' };
@@ -39,6 +40,8 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
   const canConsent = decide(role, 'contacts.record_consent').kind !== 'deny';
   const canOptOut = decide(role, 'contacts.record_opt_out').kind !== 'deny';
   const canErase = decide(role, 'contacts.erase').kind === 'allow';
+  // MSG-009 (support agents: only contacts in conversations, checked server-side).
+  const canSendTemplate = decide(role, 'messages.send_single').kind !== 'deny' && !!contact.phone;
   const optedOut = Object.values(contact.consent).every((v) => v === 'opted_out');
 
   return (
@@ -58,6 +61,12 @@ export default async function ContactPage({ params }: { params: Promise<{ id: st
           This contact opted out. Business-initiated messages are blocked; you can only reply after
           they message you.
         </div>
+      )}
+      {canSendTemplate && (
+        <Card>
+          <h2 className="font-semibold">Message this contact</h2>
+          <SendTemplateCard contactId={contact.id} />
+        </Card>
       )}
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>

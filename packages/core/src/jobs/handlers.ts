@@ -19,6 +19,7 @@ import {
   settlePending,
 } from '../campaigns/engine';
 import { deliverMockMetaWebhook } from '../campaigns/factory';
+import { runSingleSend, type InboxDeps } from '../inbox/service';
 import { purgeExportFile, runExportJob } from '../contacts/queued';
 import { commitImport } from '../contacts/service';
 import { runWithContext, systemTenantContext, type RequestContext } from '../context';
@@ -34,6 +35,8 @@ export interface JobDeps {
   billing?: BillingDeps;
   /** Campaign engine (5f); optional for test harnesses that do not run campaigns. */
   campaigns?: CampaignDeps;
+  /** Inbox (5g); optional for test harnesses without an inbox. */
+  inbox?: InboxDeps;
 }
 
 const str = (p: Record<string, unknown>, k: string): string => {
@@ -88,6 +91,12 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
   };
   const corr = (ev: { _id: Types.ObjectId }) => `outbox:${ev._id.toString()}`;
   return Object.freeze({
+    // ------------------------------------------------------------------ inbox (5g)
+    'inbox.send': async (p, ev) => {
+      if (!deps.inbox) throw new PermanentJobError('inbox is not configured in this process');
+      await runSingleSend(deps.inbox, orgOf(p), str(p, 'messageId'), corr(ev));
+    },
+
     // ------------------------------------------------------------------ campaigns (5f)
     'campaign.launch': (p, ev) =>
       runLaunch(

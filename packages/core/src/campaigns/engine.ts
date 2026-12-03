@@ -5,6 +5,7 @@ import { metaStatusPayload, mockStatusSequence, type SendResult } from '@spectra
 import { Types, type ClientSession } from 'mongoose';
 import { recordAudit } from '../audit';
 import { openCase } from '../billing/cases';
+import { applyLineOutcomeInTxn, lateSettleInTxn } from '../billing/reservations';
 import { priceFromVersion, resolvePricingVersion } from '../billing/pricing';
 import { findLiveSubscription } from '../billing/subscriptions';
 import {
@@ -20,7 +21,7 @@ import { enqueue, PermanentJobError } from '../jobs/outbox';
 import { exclusionFor, suppressedHashes } from './audience';
 import type { CampaignDeps } from './deps';
 import { closeLinesInTxn, markPendingReconciliationInTxn, type LineClose } from './lines';
-import type { CampaignDoc, CampaignRecipientDoc, ExclusionReason } from './models';
+import type { CampaignDoc, CampaignRecipientDoc, ExclusionReason, MessageDoc } from './models';
 import {
   campaignBlocker,
   campaignRefs,
@@ -960,28 +961,50 @@ async function emitMockStatuses(
   messageId: string,
   providerMessageId: string,
 ) {
+  await emitMockStatusesFor(deps, {
+    organizationId: c.organizationId,
+    phoneNumberId: refs.number.phoneNumberId,
+    to: r.recipient.phoneE164,
+    category: refs.category,
+    messageId,
+    providerMessageId,
+  });
+}
+
+/** Generic mock status emission (campaign and inbox sends). */
+export async function emitMockStatusesFor(
+  deps: CampaignDeps,
+  a: {
+    organizationId: Types.ObjectId;
+    phoneNumberId: string;
+    to: string;
+    category: string;
+    messageId: string;
+    providerMessageId: string;
+  },
+) {
   if (deps.providerName !== 'mock') return;
-  const seq = mockStatusSequence({ to: r.recipient.phoneE164, category: refs.category as never });
+  const seq = mockStatusSequence({ to: a.to, category: a.category as never });
   const base = deps.now().getTime();
-  for (const [i, s] of seq.entries()) {
+  for (const [i, st] of seq.entries()) {
     const payload = metaStatusPayload({
-      phoneNumberId: refs.number.phoneNumberId,
-      providerMessageId,
-      recipient: r.recipient.phoneE164.replace(/\D/g, ''),
-      status: s.status,
+      phoneNumberId: a.phoneNumberId,
+      providerMessageId: a.providerMessageId,
+      recipient: a.to.replace(/\D/g, ''),
+      status: st.status,
       at: new Date(base + (i + 1) * 1000),
-      callbackData: messageId,
-      ...(s.billable !== undefined ? { billable: s.billable } : {}),
-      ...(s.category ? { category: s.category } : {}),
-      ...(s.errorCode ? { errorCode: s.errorCode } : {}),
+      callbackData: a.messageId,
+      ...(st.billable !== undefined ? { billable: st.billable } : {}),
+      ...(st.category ? { category: st.category } : {}),
+      ...(st.errorCode ? { errorCode: st.errorCode } : {}),
     });
     await enqueue(
       deps.outbox,
       null,
       {
         type: 'mock.meta_webhook',
-        organizationId: c.organizationId,
-        dedupKey: `mock-status:${messageId}:${s.status}`,
+        organizationId: a.organizationId,
+        dedupKey: `mock-status:${a.messageId}:${st.status}`,
         payload: { body: JSON.stringify(payload) },
         availableAt: new Date(base + (deps.mockStatusDelayMs ?? 500) * (i + 1)),
       },
@@ -1151,6 +1174,8 @@ export async function applyMessageStatusInTxn(
     );
     return 'parked';
   }
+  if (msg.direction !== 'out' || !msg.billing) return 'ignored';
+  const bill = msg.billing;
   const now = deps.now();
   const set: Record<string, unknown> = {};
   if (!msg.providerMessageId) set.providerMessageId = change.providerMessageId;
@@ -1178,7 +1203,7 @@ export async function applyMessageStatusInTxn(
   if (
     (change.status === 'delivered' || change.status === 'read') &&
     change.billable !== undefined &&
-    msg.billing.settlementState === 'none'
+    bill.settlementState === 'none'
   ) {
     if (change.billable) {
       set['billing.settlementState'] = 'pending';
@@ -1194,8 +1219,8 @@ export async function applyMessageStatusInTxn(
   } else if (
     (change.status === 'delivered' || change.status === 'read') &&
     change.billable === true &&
-    msg.billing.settlementState === 'released' &&
-    msg.billing.billable !== false
+    bill.settlementState === 'released' &&
+    bill.billable !== false
   ) {
     // 5f-B04 / BILL-016: billable delivery reported after the line was released (failure
     // corrected by the provider): charged once as a late settlement (`settle:{messageId}`).
@@ -1204,7 +1229,7 @@ export async function applyMessageStatusInTxn(
     if (change.pricingCategory)
       set['billing.providerCategory'] = change.pricingCategory.toLowerCase();
     lineAction = 'settle';
-  } else if (next === 'failed' && msg.billing.settlementState === 'none') {
+  } else if (next === 'failed' && bill.settlementState === 'none') {
     set['billing.settlementState'] = 'released';
     lineAction = 'release';
   }
@@ -1223,6 +1248,25 @@ export async function applyMessageStatusInTxn(
     { session },
   );
   if (updated.modifiedCount !== 1) throw new AppError('CONFLICT', 'Message changed concurrently');
+  if (msg.origin.kind !== 'campaign' || !msg.origin.recipientId) {
+    // Inbox and single sends (BILL-029): their own reservation, settled right away.
+    await applySingleSendBilling(
+      deps,
+      session,
+      ctx,
+      org,
+      msg._id,
+      bill,
+      lineAction,
+      change.pricingCategory,
+    );
+    await deps.realtime?.(session, org, {
+      kind: 'message.status',
+      messageId: msg._id,
+      conversationId: msg.conversationId,
+    });
+    return 'applied';
+  }
   const recipient = await deps.campaigns.CampaignRecipient.findOne(
     { _id: msg.origin.recipientId, organizationId: org },
     null,
@@ -1236,7 +1280,7 @@ export async function applyMessageStatusInTxn(
     );
   }
   const campaign = await deps.campaigns.Campaign.findOne(
-    { _id: msg.origin.refId, organizationId: org },
+    { _id: msg.origin.refId!, organizationId: org },
     { reservationId: 1 },
     { session },
   ).lean();
@@ -1277,6 +1321,53 @@ export async function applyMessageStatusInTxn(
   return 'applied';
 }
 
+/** Settlement or release of a single-send line inside the status transaction (BILL-029). */
+async function applySingleSendBilling(
+  deps: CampaignDeps,
+  session: ClientSession,
+  ctx: RequestContext,
+  org: Types.ObjectId,
+  messageId: Types.ObjectId,
+  bill: NonNullable<MessageDoc['billing']>,
+  action: 'settle' | 'release' | null,
+  providerCategory?: string,
+) {
+  if (!action || !bill.reservationId) return;
+  const reservation = await deps.billing.billing.Reservation.findOne(
+    { _id: bill.reservationId, organizationId: org },
+    { line: 1 },
+    { session },
+  ).lean();
+  if (!reservation?.line) return;
+  if (action === 'release') {
+    await applyLineOutcomeInTxn(deps.billing, session, ctx, org, bill.reservationId, {
+      kind: 'release',
+      reason: 'not billable or failed',
+    });
+  } else if (reservation.line.status === 'released') {
+    await lateSettleInTxn(
+      deps.billing,
+      session,
+      ctx,
+      org,
+      bill.reservationId,
+      messageId.toString(),
+      providerCategory?.toLowerCase(),
+    );
+  } else {
+    await applyLineOutcomeInTxn(deps.billing, session, ctx, org, bill.reservationId, {
+      kind: 'settle',
+      messageId: messageId.toString(),
+      ...(providerCategory ? { providerCategory: providerCategory.toLowerCase() } : {}),
+    });
+  }
+  await deps.campaigns.Message.updateOne(
+    { _id: messageId, organizationId: org },
+    { $set: { 'billing.settlementState': action === 'release' ? 'released' : 'settled' } },
+    { session },
+  );
+}
+
 /** Batched settlement for one organization (≤ 150 messages per transaction). */
 export async function settlePending(
   deps: CampaignDeps,
@@ -1306,12 +1397,12 @@ export async function settlePending(
             );
             if (ok.modifiedCount !== 1) continue;
             const r = await deps.campaigns.CampaignRecipient.findOne(
-              { _id: m.origin.recipientId, organizationId: org },
+              { _id: m.origin.recipientId!, organizationId: org },
               null,
               { session },
             ).lean();
             const c = await deps.campaigns.Campaign.findOne(
-              { _id: m.origin.refId, organizationId: org },
+              { _id: m.origin.refId!, organizationId: org },
               { reservationId: 1 },
               { session },
             ).lean();
@@ -1338,8 +1429,8 @@ export async function settlePending(
                 recipient: r,
                 kind: 'settle',
                 messageId: m._id.toString(),
-                ...(m.billing.providerCategory
-                  ? { providerCategory: m.billing.providerCategory }
+                ...(m.billing?.providerCategory
+                  ? { providerCategory: m.billing?.providerCategory }
                   : {}),
               },
             ]);
@@ -1363,12 +1454,12 @@ export async function settlePending(
                 );
                 if (ok.modifiedCount !== 1) return;
                 const r = await deps.campaigns.CampaignRecipient.findOne(
-                  { _id: m.origin.recipientId, organizationId: org },
+                  { _id: m.origin.recipientId!, organizationId: org },
                   null,
                   { session },
                 ).lean();
                 const c = await deps.campaigns.Campaign.findOne(
-                  { _id: m.origin.refId, organizationId: org },
+                  { _id: m.origin.refId!, organizationId: org },
                   { reservationId: 1 },
                   { session },
                 ).lean();
@@ -1379,8 +1470,8 @@ export async function settlePending(
                       kind: 'settle',
                       messageId: m._id.toString(),
                       // 5f-B07: BR-025 applies on this path too.
-                      ...(m.billing.providerCategory
-                        ? { providerCategory: m.billing.providerCategory }
+                      ...(m.billing?.providerCategory
+                        ? { providerCategory: m.billing?.providerCategory }
                         : {}),
                     },
                   ]);

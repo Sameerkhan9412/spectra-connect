@@ -88,6 +88,35 @@ const messagesValue = z.object({
         timestamp: z.string(),
         type: z.string(),
         text: z.object({ body: z.string() }).optional(),
+        // MSG-006 [VERIFY field-level shapes]: summaries for non-text types.
+        button: z.object({ text: z.string().optional() }).optional(),
+        interactive: z
+          .object({
+            button_reply: z.object({ title: z.string().optional() }).optional(),
+            list_reply: z.object({ title: z.string().optional() }).optional(),
+          })
+          .optional(),
+        reaction: z
+          .object({ emoji: z.string().optional(), message_id: z.string().optional() })
+          .optional(),
+        location: z
+          .object({
+            latitude: z.number().optional(),
+            longitude: z.number().optional(),
+            name: z.string().optional(),
+          })
+          .optional(),
+        image: z.object({ caption: z.string().optional(), id: z.string().optional() }).optional(),
+        video: z.object({ caption: z.string().optional(), id: z.string().optional() }).optional(),
+        document: z
+          .object({
+            caption: z.string().optional(),
+            id: z.string().optional(),
+            filename: z.string().optional(),
+          })
+          .optional(),
+        audio: z.object({ id: z.string().optional() }).optional(),
+        sticker: z.object({ id: z.string().optional() }).optional(),
       }),
     )
     .optional(),
@@ -231,6 +260,8 @@ function parseChange(
           ...(contact?.profile?.name ? { profileName: contact.profile.name } : {}),
           messageType: m.type,
           ...(m.text ? { text: m.text.body } : {}),
+          ...(inboundSummary(m) ? { summary: inboundSummary(m)! } : {}),
+          ...(mediaIdOf(m) ? { mediaId: mediaIdOf(m)! } : {}),
           timestamp: tsDate(m.timestamp),
         });
       }
@@ -319,4 +350,44 @@ function parseChange(
     default:
       return unknownEvent();
   }
+}
+
+type InboundRaw = z.infer<typeof messagesValue>['messages'] extends (infer T)[] | undefined
+  ? T
+  : never;
+
+/** A short, plain-text description of a non-text inbound message (MSG-006). */
+function inboundSummary(m: InboundRaw): string | undefined {
+  switch (m.type) {
+    case 'button':
+      return m.button?.text;
+    case 'interactive':
+      return m.interactive?.button_reply?.title ?? m.interactive?.list_reply?.title;
+    case 'reaction':
+      return m.reaction?.emoji ? `Reacted ${m.reaction.emoji}` : 'Removed a reaction';
+    case 'location':
+      return m.location
+        ? `Location${m.location.name ? `: ${m.location.name}` : ''} (${m.location.latitude ?? '?'}, ${m.location.longitude ?? '?'})`
+        : 'Location';
+    case 'image':
+    case 'video':
+      return m[m.type]?.caption;
+    case 'document':
+      return m.document?.caption ?? m.document?.filename;
+    default:
+      return undefined;
+  }
+}
+
+function mediaIdOf(m: InboundRaw): string | undefined {
+  if (
+    m.type === 'image' ||
+    m.type === 'video' ||
+    m.type === 'document' ||
+    m.type === 'audio' ||
+    m.type === 'sticker'
+  ) {
+    return m[m.type]?.id;
+  }
+  return undefined;
 }

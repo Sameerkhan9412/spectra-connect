@@ -28,7 +28,7 @@ const NAV: {
   soon?: boolean;
 }[] = [
   { href: '/app', label: 'Overview', action: 'org.view', icon: ChartIcon },
-  { href: '/app/inbox', label: 'Inbox', action: 'inbox.view', icon: InboxIcon, soon: true },
+  { href: '/app/inbox', label: 'Inbox', action: 'inbox.view', icon: InboxIcon },
   {
     href: '/app/contacts',
     label: 'Contacts',

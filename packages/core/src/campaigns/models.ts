@@ -141,33 +141,67 @@ export const MESSAGE_STATUSES = [
 ] as const;
 export type MessageStatus = (typeof MESSAGE_STATUSES)[number];
 
+export const MESSAGE_TYPES = [
+  'template',
+  'text',
+  'image',
+  'video',
+  'document',
+  'audio',
+  'sticker',
+  'interactive',
+  'button',
+  'reaction',
+  'location',
+  'unsupported',
+] as const;
+
+export interface MessageBilling {
+  pricingVersionId: Types.ObjectId;
+  category: string;
+  market: string;
+  pricePaise: bigint;
+  billable?: boolean;
+  providerCategory?: string;
+  settlementState: 'none' | 'pending' | 'settled' | 'released';
+  /** Single sends (inbox, MSG-009): their own reservation (BILL-029). */
+  reservationId?: Types.ObjectId;
+}
+
+/**
+ * One message, inbound or outbound (DATA_MODEL §3.4). Campaign messages carry their recipient in
+ * `origin`; inbox and single sends carry a reservation in `billing`; inbound messages have no
+ * billing. Threads are read by contact and number.
+ */
 export interface MessageDoc {
   _id: Types.ObjectId;
   organizationId: Types.ObjectId;
   contactId: Types.ObjectId;
   numberId: Types.ObjectId;
+  conversationId?: Types.ObjectId;
   provider: string;
-  recipient: { phoneE164: string };
-  direction: 'out';
-  type: 'template';
-  templateRef: { id: Types.ObjectId; name: string; language: string; category: string };
+  recipient: { phoneE164?: string; bsuid?: string };
+  direction: 'in' | 'out';
+  type: (typeof MESSAGE_TYPES)[number];
+  /** Text, caption or summary; redactable (D-026). */
+  body?: string;
+  mediaId?: string;
+  templateRef?: { id: Types.ObjectId; name: string; language: string; category: string };
   params: string[];
-  origin: { kind: 'campaign'; refId: Types.ObjectId; recipientId: Types.ObjectId };
+  origin: {
+    kind: 'campaign' | 'inbox' | 'single' | 'inbound';
+    refId?: Types.ObjectId;
+    recipientId?: Types.ObjectId;
+    userId?: string;
+  };
   idempotencyKey: string;
-  status: MessageStatus;
+  status: MessageStatus | 'received';
   statusHistory: { status: string; at: Date; providerAt?: Date }[];
   providerMessageId?: string;
+  providerAt?: Date;
   error?: { class: string; code: string };
-  billing: {
-    pricingVersionId: Types.ObjectId;
-    category: string;
-    market: string;
-    pricePaise: bigint;
-    billable?: boolean;
-    providerCategory?: string;
-    settlementState: 'none' | 'pending' | 'settled' | 'released';
-  };
-  dispatch: { attemptAt?: Date; leaseId?: string; callbackData: string };
+  billing?: MessageBilling;
+  dispatch: { attemptAt?: Date; leaseId?: string; callbackData?: string };
   version: number;
   createdAt: Date;
   updatedAt: Date;
@@ -330,48 +364,64 @@ function messageSchema() {
       organizationId: { type: Schema.Types.ObjectId, required: true },
       contactId: { type: Schema.Types.ObjectId, required: true },
       numberId: { type: Schema.Types.ObjectId, required: true },
+      conversationId: { type: Schema.Types.ObjectId },
       provider: { type: String, required: true },
-      recipient: { phoneE164: { type: String, required: true } },
-      direction: { type: String, enum: ['out'], required: true },
-      type: { type: String, enum: ['template'], required: true },
+      recipient: { phoneE164: { type: String }, bsuid: { type: String } },
+      direction: { type: String, enum: ['in', 'out'], required: true },
+      type: { type: String, enum: MESSAGE_TYPES, required: true },
+      body: { type: String, maxlength: 4096 },
+      mediaId: { type: String, maxlength: 128 },
       templateRef: {
-        id: { type: Schema.Types.ObjectId, required: true },
-        name: { type: String, required: true },
-        language: { type: String, required: true },
-        category: { type: String, required: true },
+        type: new Schema(
+          {
+            id: { type: Schema.Types.ObjectId, required: true },
+            name: { type: String, required: true },
+            language: { type: String, required: true },
+            category: { type: String, required: true },
+          },
+          { _id: false, strict: 'throw' },
+        ),
       },
       params: { type: [String], default: [] },
       origin: {
-        kind: { type: String, enum: ['campaign'], required: true },
-        refId: { type: Schema.Types.ObjectId, required: true },
-        recipientId: { type: Schema.Types.ObjectId, required: true },
+        kind: { type: String, enum: ['campaign', 'inbox', 'single', 'inbound'], required: true },
+        refId: { type: Schema.Types.ObjectId },
+        recipientId: { type: Schema.Types.ObjectId },
+        userId: { type: String },
       },
       idempotencyKey: { type: String, required: true },
-      status: { type: String, enum: MESSAGE_STATUSES, required: true },
+      status: { type: String, enum: [...MESSAGE_STATUSES, 'received'], required: true },
       statusHistory: {
         type: [{ status: String, at: Date, providerAt: Date, _id: false }],
         default: [],
       },
       providerMessageId: { type: String },
+      providerAt: { type: Date },
       error: { class: { type: String }, code: { type: String } },
       billing: {
-        pricingVersionId: { type: Schema.Types.ObjectId, required: true },
-        category: { type: String, required: true },
-        market: { type: String, required: true },
-        pricePaise: { type: Schema.Types.BigInt, required: true },
-        billable: { type: Boolean },
-        providerCategory: { type: String },
-        settlementState: {
-          type: String,
-          enum: ['none', 'pending', 'settled', 'released'],
-          required: true,
-          default: 'none',
-        },
+        type: new Schema<MessageBilling>(
+          {
+            pricingVersionId: { type: Schema.Types.ObjectId, required: true },
+            category: { type: String, required: true },
+            market: { type: String, required: true },
+            pricePaise: { type: Schema.Types.BigInt, required: true },
+            billable: { type: Boolean },
+            providerCategory: { type: String },
+            settlementState: {
+              type: String,
+              enum: ['none', 'pending', 'settled', 'released'],
+              required: true,
+              default: 'none',
+            },
+            reservationId: { type: Schema.Types.ObjectId },
+          },
+          { _id: false, strict: 'throw' },
+        ),
       },
       dispatch: {
         attemptAt: { type: Date },
         leaseId: { type: String },
-        callbackData: { type: String, required: true },
+        callbackData: { type: String },
       },
       version: { type: Number, required: true, default: 0 },
     },
@@ -384,6 +434,7 @@ function messageSchema() {
   );
   s.index({ 'dispatch.callbackData': 1 });
   s.index({ organizationId: 1, 'origin.refId': 1, status: 1 });
+  s.index({ organizationId: 1, contactId: 1, numberId: 1, createdAt: -1 }); // threads (5g)
   s.index(
     { organizationId: 1, 'billing.settlementState': 1 },
     { partialFilterExpression: { 'billing.settlementState': 'pending' } },

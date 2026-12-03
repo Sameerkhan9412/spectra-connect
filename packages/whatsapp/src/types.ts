@@ -88,6 +88,10 @@ export type NormalizedEvent =
       profileName?: string;
       messageType: string;
       text?: string;
+      /** Plain-text description of non-text messages (buttons, reactions, location, captions). */
+      summary?: string;
+      /** Provider media ID; downloading and scanning arrive with media (5h, MEDIA-008). */
+      mediaId?: string;
       timestamp: Date;
     }
   | {

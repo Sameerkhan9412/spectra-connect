@@ -249,9 +249,21 @@ async function processChange(
             if (!(await claim('number'))) return 'duplicate';
             return applyNumberUpdate(deps, session, organizationId, mapping.accountId, change);
           case 'inbound_message': {
+            // 5g: store the message and its conversation (MSG-006, CRM-016), then consent keywords.
+            let stored: Outcome | null = null;
+            if (deps.hooks?.inboundMessage && mapping.numberId) {
+              stored = (await claim('message'))
+                ? await deps.hooks.inboundMessage(
+                    session,
+                    ctx,
+                    { organizationId, numberId: mapping.numberId },
+                    change,
+                  )
+                : 'duplicate';
+            }
             const signal = await keywordSignal(deps, organizationId, change.text);
-            if (!signal || !change.from) return 'deferred'; // message storage arrives with the inbox (5g)
-            if (!(await claim('consent'))) return 'duplicate';
+            if (!signal || !change.from) return stored ?? 'deferred';
+            if (!(await claim('consent'))) return stored ?? 'duplicate';
             const r = await applyInboundConsentSignal(deps.contacts, session, {
               organizationId,
               phoneE164: `+${change.from.replace(/\D/g, '')}`,

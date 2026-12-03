@@ -41,3 +41,6 @@ export * from './campaigns/service';
 export * from './campaigns/engine';
 export * from './campaigns/views';
 export * from './campaigns/factory';
+export * from './inbox/models';
+export * from './inbox/service';
+export * from './inbox/factory';

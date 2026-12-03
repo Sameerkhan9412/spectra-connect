@@ -43,6 +43,12 @@ export interface WebhookHooks {
     mapping: { organizationId: Types.ObjectId; numberId: Types.ObjectId },
     change: Extract<NormalizedEvent, { kind: 'message_status' }>,
   ) => Promise<'applied' | 'parked' | 'ignored'>;
+  inboundMessage?: (
+    session: ClientSession,
+    ctx: RequestContext,
+    mapping: { organizationId: Types.ObjectId; numberId: Types.ObjectId },
+    change: Extract<NormalizedEvent, { kind: 'inbound_message' }>,
+  ) => Promise<'applied' | 'duplicate' | 'ignored'>;
   templateCategoryChanged?: (
     session: ClientSession,
     organizationId: Types.ObjectId,

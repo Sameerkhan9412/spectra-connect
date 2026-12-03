@@ -338,10 +338,10 @@ describe('campaign lifecycle (CAM-001…010, BILL-013/014, MSG-002)', () => {
       deps.campaigns.Message.find({ organizationId: org }).lean(),
     );
     expect(msgs).toHaveLength(3);
-    const amb = msgs.find((m) => m.recipient.phoneE164.endsWith('0408'))!;
+    const amb = msgs.find((m) => m.recipient.phoneE164!.endsWith('0408'))!;
     expect(amb.status).toBe('delivered');
     expect(amb.providerMessageId).toMatch(/^wamid\.MOCKAMB/);
-    expect(msgs.find((m) => m.recipient.phoneE164.endsWith('0408'))!.params).toEqual([
+    expect(msgs.find((m) => m.recipient.phoneE164!.endsWith('0408'))!.params).toEqual([
       'there',
       'A-77',
     ]);

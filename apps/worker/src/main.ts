@@ -3,6 +3,7 @@ import { billingSettings, ConfigError, loadServerConfig, type ServerConfig } fro
 import {
   createBillingDeps,
   createCampaignDeps,
+  createInboxDeps,
   createJobHandlers,
   onCrossTenantAccess,
   registerContactModels,
@@ -11,6 +12,7 @@ import {
   registerWhatsAppModels,
   registerBillingModels,
   registerCampaignModels,
+  registerInboxModels,
   runDueEvents,
   safeErrorText,
   scheduleRecurringJobs,
@@ -84,6 +86,7 @@ async function main(): Promise<void> {
   const outbox = registerOutboxModel(conn);
   registerBillingModels(conn);
   registerCampaignModels(conn);
+  registerInboxModels(conn);
   if (config.APP_ENV !== 'production') await conn.syncIndexes();
   onCrossTenantAccess((info) => log.info({ crossTenant: info }, 'cross-tenant access'));
 
@@ -120,9 +123,12 @@ async function main(): Promise<void> {
   };
   // Campaign engine (5f); also wires message-status and template-category webhook effects.
   const campaigns = createCampaignDeps(waDeps, billing);
+  // Inbox (5g): inbound message storage, single sends, realtime events.
+  const inbox = createInboxDeps(waDeps, campaigns);
   const handlers = createJobHandlers({
     billing,
     campaigns,
+    inbox,
     tenancy: { conn, models: core, now, tokenKey, onAccessReduced: () => Promise.resolve() },
     wa: waDeps,
   });

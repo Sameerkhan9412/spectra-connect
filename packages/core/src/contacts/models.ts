@@ -17,6 +17,8 @@ export interface ContactDoc {
   organizationId: Types.ObjectId;
   phoneE164?: string;
   phoneHash?: string;
+  /** Provider business-scoped user ID (CRM-016); a contact may have a phone, a BSUID or both. */
+  bsuid?: string;
   name?: string;
   email?: string;
   language?: string;
@@ -185,6 +187,7 @@ function contactSchema() {
       organizationId: { type: Schema.Types.ObjectId, required: true },
       phoneE164: { type: String },
       phoneHash: { type: String },
+      bsuid: { type: String, maxlength: 128 },
       name: { type: String, trim: true, maxlength: 200 },
       email: { type: String, trim: true, lowercase: true, maxlength: 254 },
       language: { type: String, maxlength: 10 },
@@ -211,6 +214,11 @@ function contactSchema() {
   s.index(
     { organizationId: 1, phoneE164: 1 },
     { unique: true, partialFilterExpression: { phoneE164: { $type: 'string' } } },
+  );
+  // CRM-016: one contact per BSUID per organization.
+  s.index(
+    { organizationId: 1, bsuid: 1 },
+    { unique: true, partialFilterExpression: { bsuid: { $type: 'string' } } },
   );
   s.index({ organizationId: 1, tags: 1 });
   s.index({ organizationId: 1, groupIds: 1 });
