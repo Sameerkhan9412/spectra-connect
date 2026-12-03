@@ -12,3 +12,9 @@
 | D-041 | Proposed defaults adopted: Phase 5 starts with the ADR-004 Better Auth spike, then follows the dependency order identity/tenancy/authz → contacts/consent → WhatsApp mock → templates → wallet → campaigns → inbox → media → admin/reporting. |
 | D-042 | Phase 5 is delivered in increments, each ending at a checkpoint with tests, an independent review and a short report: **5a** security core (auth spike, identity, tenant guard, authorization matrix, organizations/memberships/invitations, audit); **5b** auth + onboarding + team UI; **5c** contacts/consent/import; **5d** WhatsApp mock adapter, webhooks, templates; **5e** billing (wallet, ledger, pricing, payments test mode); **5f** campaigns; **5g** inbox + realtime; **5h** media; **5i** admin + reporting. |
 | D-043 | Atlas/Redis checks run when the owner provides `MONGODB_URI` / `REDIS_URL` in `.env.local`; until then tests use the in-memory replica set and mocks. |
+
+## Change control during Phase 5
+
+| CR | Date | Change | Reason | Approval |
+|---|---|---|---|---|
+| CR-006 | 03-12-2026 | Platform UI theme: professional, messaging-app-inspired palette (teal header, green actions, chat canvas and bubbles), dark mode, tokens in `apps/web/src/theme/tokens.ts` with automated contrast tests; landing page redesigned; `/design` preview (non-production) | Project owner request: "update the UI theme like platform theme and UI should be professional and inspiration is taken from whatsapp" | Requested by owner; implemented; no WhatsApp logos or exact brand colours used |

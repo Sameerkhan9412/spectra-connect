@@ -11,6 +11,8 @@
 
 ### 1.1 Design tokens (CSS variables, light and dark)
 
+> **CR-006 (03-12-2026, requested by the project owner): platform theme updated to a professional, messaging-app-inspired look.** Deep teal header, green primary actions, warm chat canvas, soft green outgoing and white incoming chat bubbles, yellow internal notes, status colours with soft backgrounds; full dark mode. It is our own palette: WhatsApp's brand colours, logo and trade dress are not reused, and the footer states non-affiliation. **The single source of truth is `apps/web/src/theme/tokens.ts`** (injected as CSS variables by the root layout and mapped to Tailwind utilities in `globals.css`); `tokens.test.ts` verifies 25 WCAG AA contrast pairs in both modes, and Playwright runs axe colour-contrast checks on `/` and `/design` in light and dark mode. The table below is superseded by that file; a live preview is at `/design` (not served in production).
+
 Tokens are CSS custom properties consumed by Tailwind. Brand values come from platform branding settings; semantic tokens never change meaning.
 
 | Token | Light default | Dark default | Use |
