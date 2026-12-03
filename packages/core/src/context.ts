@@ -1,0 +1,39 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { Types } from 'mongoose';
+import type { Role } from './authz/roles';
+
+/**
+ * Request/job context (LLD §2). Built only from server-side sources (session, API key,
+ * job definition); never from client-supplied tenant IDs (TEN-002).
+ */
+export type Actor =
+  | { kind: 'user'; userId: string; sessionId: string; mfaVerified: boolean; reauthAt?: Date }
+  | { kind: 'platform_admin'; userId: string; sessionId: string; reauthAt?: Date }
+  | { kind: 'system'; job: string };
+
+export interface TenantContext {
+  organizationId: Types.ObjectId;
+  role: Role;
+  membershipId: Types.ObjectId;
+}
+
+export interface RequestContext {
+  actor: Actor;
+  tenant?: TenantContext;
+  correlationId: string;
+}
+
+const storage = new AsyncLocalStorage<RequestContext>();
+
+/**
+ * Runs `fn` with the given context. The result is awaited *inside* the context: Mongoose
+ * queries are lazy thenables, so returning `Model.find(...)` unawaited would otherwise
+ * execute outside the context and bypass tenant checks (found in 5a testing).
+ */
+export function runWithContext<T>(ctx: RequestContext, fn: () => T | PromiseLike<T>): Promise<T> {
+  return storage.run(ctx, async () => await fn());
+}
+
+export function currentContext(): RequestContext | undefined {
+  return storage.getStore();
+}

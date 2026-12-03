@@ -51,6 +51,8 @@ erDiagram
 
 ### 3.1 Identity and tenancy
 
+> **Phase 5a change (ADR-004 spike):** identity collections are owned by Better Auth: `user` (replaces `users`), `session` (replaces `sessions`), `account` (credential hashes), `verification` (replaces `auth_tokens` for verify/reset), `twoFactor`, `rateLimit`. Our own fields (super-admin flag, re-auth timestamps, lockout counters) are added in 5b via Better Auth's `additionalFields` or a `user_security` side collection. Org audit entries live in `audit_logs` (tenant-guarded, insert-only); platform-scope entries in a separate `platform_audit_logs` collection instead of a mixed `scope` field.
+
 | Collection | Class | Key fields | Indexes (U = unique) | Retention |
 |---|---|---|---|---|
 | `users` | G | email (lowercased), emailVerifiedAt, passwordHash (argon2id), status (active, suspended, deleted), mfa {totpSecretEnc, enabledAt, recoveryCodeHashes[]}, isPlatformSuperAdmin, lastLoginAt | U `{email}` (partial: status ≠ deleted) | Until account deletion (AUTH-014); pseudonymised ID kept in audit |

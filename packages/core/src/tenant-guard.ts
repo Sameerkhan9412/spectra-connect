@@ -1,0 +1,211 @@
+import { AppError } from '@spectra/shared-types';
+import { Types, type Aggregate, type Query, type Schema } from 'mongoose';
+import { currentContext } from './context';
+
+/**
+ * Tenant isolation guard (TEN-007, LLD §3, review findings AR-10/RC-04).
+ * Registered on every tenant-owned schema. Every query, aggregate, insert, save and
+ * bulk write must carry `organizationId` as an equality match with the tenant in the
+ * AsyncLocalStorage context. A cross-tenant escape hatch exists only for platform admins
+ * and allow-listed system jobs, and every use is reported to the audit hook.
+ */
+
+/** System jobs allowed to bypass tenant scoping (code-reviewed list). */
+export const CROSS_TENANT_SYSTEM_JOBS: ReadonlySet<string> = new Set([
+  'tenant-resolution',
+  'membership-directory',
+  'outbox-dispatcher',
+  'scheduler',
+  'reconciliation',
+  'retention',
+  'erasure-propagation',
+]);
+
+/** Global, read-only reference collections that tenant pipelines may $lookup into. */
+const GLOBAL_LOOKUP_ALLOW = new Set([
+  'pricing_versions',
+  'plans',
+  'provider_limits',
+  'feature_flags',
+]);
+
+type CrossTenantObserver = (info: { model: string; reason: string; actor: string }) => void;
+let observer: CrossTenantObserver | undefined;
+
+/** Lets the app log/audit every cross-tenant access. */
+export function onCrossTenantAccess(fn: CrossTenantObserver | undefined): void {
+  observer = fn;
+}
+
+export class TenantScopeError extends AppError {
+  constructor(model: string, reason: string) {
+    super('INTERNAL', `Tenant scope violation on ${model}: ${reason}`, { model });
+    this.name = 'TenantScopeError';
+  }
+}
+
+const tenantCollections = new Set<string>();
+
+function crossTenantAllowed(model: string, reason: unknown): boolean {
+  if (typeof reason !== 'string' || reason.length === 0) return false;
+  const ctx = currentContext();
+  if (!ctx) return false;
+  const { actor } = ctx;
+  const allowed =
+    actor.kind === 'platform_admin' ||
+    (actor.kind === 'system' && CROSS_TENANT_SYSTEM_JOBS.has(actor.job));
+  if (allowed) {
+    observer?.({
+      model,
+      reason,
+      actor: actor.kind === 'system' ? `system:${actor.job}` : `platform_admin:${actor.userId}`,
+    });
+  }
+  return allowed;
+}
+
+function expectedOrg(model: string): Types.ObjectId {
+  const org = currentContext()?.tenant?.organizationId;
+  if (!org) throw new TenantScopeError(model, 'no tenant in context');
+  return org;
+}
+
+function sameId(value: unknown, expected: Types.ObjectId): boolean {
+  if (value instanceof Types.ObjectId) return value.equals(expected);
+  if (typeof value === 'string') return Types.ObjectId.isValid(value) && expected.equals(value);
+  return false;
+}
+
+/** organizationId must be a plain equality (or {$eq}) on the context tenant. */
+function assertFilterScoped(model: string, filter: Record<string, unknown> | undefined): void {
+  const expected = expectedOrg(model);
+  const raw = filter?.organizationId;
+  if (raw === undefined) throw new TenantScopeError(model, 'filter lacks organizationId');
+  if (sameId(raw, expected)) return;
+  if (raw && typeof raw === 'object' && !(raw instanceof Types.ObjectId)) {
+    const keys = Object.keys(raw);
+    if (keys.length === 1 && keys[0] === '$eq' && sameId((raw as { $eq: unknown }).$eq, expected))
+      return;
+    throw new TenantScopeError(model, 'organizationId must be an equality match');
+  }
+  throw new TenantScopeError(model, 'organizationId does not match the tenant context');
+}
+
+function assertDocScoped(model: string, doc: { organizationId?: unknown } | undefined): void {
+  const expected = expectedOrg(model);
+  if (!doc || !sameId(doc.organizationId, expected)) {
+    throw new TenantScopeError(model, 'document organizationId does not match the tenant context');
+  }
+}
+
+function assertPipelineScoped(
+  model: string,
+  pipeline: Record<string, unknown>[],
+  nested = false,
+): void {
+  const first = pipeline[0];
+  if (!nested && (!first || !('$match' in first))) {
+    throw new TenantScopeError(model, 'aggregate must start with a tenant $match');
+  }
+  if (!nested) assertFilterScoped(model, first!.$match as Record<string, unknown>);
+  for (const stage of pipeline) {
+    if ('$merge' in stage || '$out' in stage)
+      throw new TenantScopeError(model, '$merge/$out not allowed');
+    if ('$unionWith' in stage || '$graphLookup' in stage) {
+      throw new TenantScopeError(model, '$unionWith/$graphLookup not allowed on tenant models');
+    }
+    if ('$facet' in stage) {
+      for (const sub of Object.values(stage.$facet as Record<string, Record<string, unknown>[]>)) {
+        assertPipelineScoped(model, sub, true);
+      }
+    }
+    if ('$lookup' in stage) {
+      const lookup = stage.$lookup as { from?: string; pipeline?: Record<string, unknown>[] };
+      const from = lookup.from ?? '';
+      if (GLOBAL_LOOKUP_ALLOW.has(from)) continue;
+      if (!tenantCollections.has(from)) {
+        throw new TenantScopeError(model, `$lookup into "${from}" is not allowed`);
+      }
+      const sub = lookup.pipeline;
+      if (!sub?.[0] || !('$match' in sub[0])) {
+        throw new TenantScopeError(model, `$lookup into "${from}" needs a tenant $match pipeline`);
+      }
+      assertFilterScoped(model, sub[0].$match as Record<string, unknown>);
+    }
+  }
+}
+
+const QUERY_OPS = [
+  'countDocuments',
+  'deleteMany',
+  'deleteOne',
+  'distinct',
+  'estimatedDocumentCount',
+  'find',
+  'findOne',
+  'findOneAndDelete',
+  'findOneAndReplace',
+  'findOneAndUpdate',
+  'replaceOne',
+  'updateMany',
+  'updateOne',
+] as const;
+
+export function tenantGuardPlugin(
+  schema: Schema,
+  opts: { modelName: string; collection: string },
+): void {
+  const model = opts.modelName;
+  tenantCollections.add(opts.collection);
+
+  function guardQuery(this: Query<unknown, unknown>): void {
+    const options = this.getOptions() as { crossTenant?: unknown; populate?: unknown };
+    if (crossTenantAllowed(model, options.crossTenant)) return;
+    if ((this as unknown as { op?: string }).op === 'estimatedDocumentCount') {
+      throw new TenantScopeError(model, 'estimatedDocumentCount is unscoped');
+    }
+    const mongooseOptions = (this as unknown as { _mongooseOptions?: { populate?: unknown } })
+      ._mongooseOptions;
+    if (mongooseOptions?.populate) throw new TenantScopeError(model, 'populate is disabled');
+    assertFilterScoped(model, this.getFilter());
+    // Updates may not move a document to another tenant.
+    const update = this.getUpdate() as Record<string, unknown> | null;
+    if (update) {
+      const set = (update.$set ?? {}) as Record<string, unknown>;
+      if ('organizationId' in update || 'organizationId' in set) {
+        throw new TenantScopeError(model, 'organizationId cannot be updated');
+      }
+    }
+  }
+  for (const op of QUERY_OPS) schema.pre(op as 'find', guardQuery);
+
+  schema.pre('aggregate', function (this: Aggregate<unknown>) {
+    const options = this.options as { crossTenant?: unknown };
+    if (crossTenantAllowed(model, options.crossTenant)) return;
+    assertPipelineScoped(model, this.pipeline() as unknown as Record<string, unknown>[]);
+  });
+
+  schema.pre('validate', function () {
+    if (crossTenantAllowed(model, (this.$locals as { crossTenant?: unknown }).crossTenant)) return;
+    assertDocScoped(model, this as unknown as { organizationId?: unknown });
+  });
+
+  schema.pre('insertMany', function (this: unknown, ...args: unknown[]) {
+    const docs = args.find((a) => Array.isArray(a)) as { organizationId?: unknown }[] | undefined;
+    for (const d of docs ?? []) assertDocScoped(model, d);
+  });
+
+  schema.pre('bulkWrite', function (this: unknown, ...args: unknown[]) {
+    const ops = (args.find((a) => Array.isArray(a)) ?? []) as Record<
+      string,
+      Record<string, unknown>
+    >[];
+    for (const op of ops) {
+      const [kind, body] = Object.entries(op)[0] ?? [];
+      if (!kind || !body) continue;
+      if (kind === 'insertOne')
+        assertDocScoped(model, body.document as { organizationId?: unknown });
+      else assertFilterScoped(model, body.filter as Record<string, unknown>);
+    }
+  });
+}

@@ -32,3 +32,18 @@ Configuration requirements, each to be proven in a Phase 4 spike before Gate 3:
 - + Most AUTH requirements come from a maintained library instead of custom crypto/session code.
 - − Library coupling; mitigated by keeping authorization and tenancy outside it and wrapping it in `packages/auth`.
 - Fallback if the spike fails: Auth.js is not chosen (maintenance mode); the fallback is a small custom session layer on well-known primitives (argon2, otplib-style TOTP), at higher effort. Any switch returns to you for approval.
+
+## Spike result (Phase 5a, 03-12-2026)
+
+Executed: `packages/auth/src/auth.integration.test.ts` (Better Auth 1.7.28, MongoDB adapter, in-memory replica set) — **7/7 PASS**:
+- argon2id via `emailAndPassword.password.hash/verify` hooks (`@node-rs/argon2`, prebuilt, no install scripts); stored hash starts with `$argon2id$`, plaintext never stored (AUTH-002).
+- Minimum password length 12 enforced (AUTH-002).
+- Sign-in blocked (403) until email verification; database session created after (AUTH-001).
+- Identical response for unknown email and wrong password (AUTH-003, response level).
+- Cookie cache disabled → `revokeSessions` takes effect immediately (AUTH-007).
+- Password reset revokes all sessions; reset tokens expire in 60 min (AUTH-006).
+- TOTP 2FA with 10 backup codes; after enrolment, password sign-in returns `twoFactorRedirect` and no session (AUTH-004/005); TOTP verified with an independent RFC 6238 implementation.
+
+Still to build on top (5b): per-account progressive lockout (AUTH-003), idle timeout (AUTH-009), our own `reauthAt` re-auth flow (AUTH-010; Better Auth `freshAge` is not equivalent), routing Better Auth logs through the redacting logger (its server logs distinguish "User not found" from "Invalid password"; never sent to clients).
+
+Data model note: Better Auth uses its own collections (`user`, `session`, `account`, `verification`, `twoFactor`, `rateLimit`) instead of the DATA_MODEL §3.1 `users`/`sessions`/`auth_tokens` names; DATA_MODEL is updated accordingly (recorded as a Phase 5 data-model change).

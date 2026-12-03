@@ -1,0 +1,20 @@
+{
+  "name": "@spectra/core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@spectra/database": "workspace:*",
+    "@spectra/shared-types": "workspace:*",
+    "mongoose": "^9.0.0",
+    "zod": "^4.5.4"
+  }
+}

@@ -1,0 +1,14 @@
+# Phase 4 Decisions
+
+| Field | Value |
+|---|---|
+| Date | 03-12-2026 |
+| Decision maker | Project owner (user) |
+| Source | User message: "Phase 4 approved with proposed defaults, proceed to Phase 5" |
+
+| ID | Decision |
+|---|---|
+| D-040 | Phase 4 foundation approved; Phase 5 (core features) authorized. |
+| D-041 | Proposed defaults adopted: Phase 5 starts with the ADR-004 Better Auth spike, then follows the dependency order identity/tenancy/authz → contacts/consent → WhatsApp mock → templates → wallet → campaigns → inbox → media → admin/reporting. |
+| D-042 | Phase 5 is delivered in increments, each ending at a checkpoint with tests, an independent review and a short report: **5a** security core (auth spike, identity, tenant guard, authorization matrix, organizations/memberships/invitations, audit); **5b** auth + onboarding + team UI; **5c** contacts/consent/import; **5d** WhatsApp mock adapter, webhooks, templates; **5e** billing (wallet, ledger, pricing, payments test mode); **5f** campaigns; **5g** inbox + realtime; **5h** media; **5i** admin + reporting. |
+| D-043 | Atlas/Redis checks run when the owner provides `MONGODB_URI` / `REDIS_URL` in `.env.local`; until then tests use the in-memory replica set and mocks. |
