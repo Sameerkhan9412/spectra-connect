@@ -102,14 +102,20 @@ export async function reauthenticateAction(
     if (!session) throw new AppError('UNAUTHENTICATED', 'Please sign in again');
     const rt = await getRuntime();
     const code = str(fd, 'code');
-    const ok = await verifyReauthentication({
+    const result = await verifyReauthentication({
       db: rt.db,
       authSecret: rt.authSecret,
+      tokenKey: rt.tokenKey,
       userId: session.userId,
       password: str(fd, 'password'),
       ...(code ? { totpCode: code } : {}),
     });
-    if (!ok) throw new AppError('FORBIDDEN', 'The password or code is incorrect');
+    if (!result.ok) {
+      rt.log.warn({ reason: result.locked ? 'locked' : 'mismatch' }, 're-authentication failed');
+      if (result.locked)
+        throw new AppError('RATE_LIMITED', 'Too many attempts. Please try again later.');
+      throw new AppError('FORBIDDEN', 'The password or code is incorrect');
+    }
     await markReauthenticated(session.sessionId);
     return { ok: true, message: 'Confirmed' };
   });
@@ -127,8 +133,7 @@ export async function inviteMemberAction(
     );
     // Dev/test: the invitation link goes to the email sink (NOTIF-001).
     const url = `${rt.config.APP_BASE_URL}/invite/${token}`;
-    const { createEmailSink } = await import('./email-sink');
-    await createEmailSink(rt.config.EMAIL_SINK_DIR, rt.log).send({
+    await rt.mailer.send({
       to: str(fd, 'email').toLowerCase(),
       subject: `You're invited to join a team on ${rt.config.BRAND_NAME}`,
       url,
@@ -228,4 +233,26 @@ export async function myOrganizations() {
   const rt = await getRuntime();
   const orgs = await listMyOrganizations(rt.tenancy, session.userId, 'org-switcher');
   return orgs.map((o) => ({ id: o.organizationId.toString(), name: o.name, role: o.role }));
+}
+
+/**
+ * 5b R6: once two-factor authentication is on, every other session of the user is revoked,
+ * so no session that predates 2FA keeps working (mfaVerified is derived from the user flag).
+ */
+export async function completeMfaSetupAction(): Promise<ActionResult> {
+  return run(async () => {
+    const session = await getSessionInfo();
+    if (!session) throw new AppError('UNAUTHENTICATED', 'Please sign in again');
+    if (!session.twoFactorEnabled)
+      throw new AppError('CONFLICT', 'Two-factor authentication is not enabled yet');
+    const rt = await getRuntime();
+    const { ObjectId } = await import('mongodb');
+    await rt.db.collection('session').deleteMany({
+      userId: new ObjectId(session.userId),
+      token: { $exists: true },
+      _id: { $ne: new ObjectId(session.sessionId) },
+    });
+    rt.log.info({ reason: 'mfa_enabled' }, 'other sessions revoked after enabling two-factor');
+    return { ok: true };
+  });
 }

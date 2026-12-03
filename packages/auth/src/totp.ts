@@ -13,13 +13,19 @@ export function totpAt(key: Buffer, timeMs: number): string {
   return code.toString().padStart(6, '0');
 }
 
-/** Accepts the current step and ±1 step for clock drift; constant-time comparison. */
-export function verifyTotp(key: Buffer, code: string, now = Date.now()): boolean {
-  if (!/^\d{6}$/.test(code)) return false;
+/** Returns the matching time step (current or ±1 for drift), or null. Constant-time compare. */
+export function matchTotpStep(key: Buffer, code: string, now = Date.now()): number | null {
+  if (!/^\d{6}$/.test(code)) return null;
   const given = Buffer.from(code);
-  return [-1, 0, 1].some((step) =>
-    timingSafeEqual(Buffer.from(totpAt(key, now + step * 30_000)), given),
-  );
+  for (const delta of [0, -1, 1]) {
+    const t = now + delta * 30_000;
+    if (timingSafeEqual(Buffer.from(totpAt(key, t)), given)) return Math.floor(t / 1000 / 30);
+  }
+  return null;
+}
+
+export function verifyTotp(key: Buffer, code: string, now = Date.now()): boolean {
+  return matchTotpStep(key, code, now) !== null;
 }
 
 /** Decodes an RFC 4648 base32 string (as used in otpauth URIs). */

@@ -124,49 +124,51 @@ describe('password change revokes other sessions (AUTH-007, F11)', () => {
   });
 });
 
-describe('re-authentication (AUTH-010)', () => {
-  it('checks the password, and the TOTP code once 2FA is enabled', async () => {
+describe('re-authentication (AUTH-010, 5b R1/R8)', () => {
+  const TOKEN_KEY = 'token-key-5b-'.padEnd(40, 'k');
+  const reauth = (userId: string, password: string, totpCode?: string, now?: number) =>
+    verifyReauthentication({
+      db,
+      authSecret: SECRET,
+      tokenKey: TOKEN_KEY,
+      userId,
+      password,
+      ...(totpCode ? { totpCode } : {}),
+      ...(now ? { now } : {}),
+    });
+
+  it('checks the password, and a single-use TOTP code once 2FA is enabled', async () => {
     const email = 'reauth@example.test';
     await verifiedUser(email);
     const headers = cookies(await signIn(email));
     const session = await auth.api.getSession({ headers });
     const userId = session!.user.id;
 
-    expect(
-      await verifyReauthentication({ db, authSecret: SECRET, userId, password: PASSWORD }),
-    ).toBe(true);
-    expect(
-      await verifyReauthentication({ db, authSecret: SECRET, userId, password: 'nope nope nope' }),
-    ).toBe(false);
+    expect((await reauth(userId, PASSWORD)).ok).toBe(true);
+    expect((await reauth(userId, 'nope nope nope')).ok).toBe(false);
 
     const enabled = await auth.api.enableTwoFactor({ body: { password: PASSWORD }, headers });
     if (enabled.method !== 'totp') throw new Error('expected TOTP');
     const key = base32Decode(new URL(enabled.totpURI).searchParams.get('secret')!);
     await auth.api.verifyTOTP({ body: { code: totpAt(key, Date.now()) }, headers });
 
-    const now = Date.now();
-    expect(
-      await verifyReauthentication({ db, authSecret: SECRET, userId, password: PASSWORD }),
-    ).toBe(false);
-    expect(
-      await verifyReauthentication({
-        db,
-        authSecret: SECRET,
-        userId,
-        password: PASSWORD,
-        totpCode: totpAt(key, now),
-        now,
-      }),
-    ).toBe(true);
-    expect(
-      await verifyReauthentication({
-        db,
-        authSecret: SECRET,
-        userId,
-        password: PASSWORD,
-        totpCode: '000000',
-        now,
-      }),
-    ).toBe(false);
+    const now = Date.now() + 90_000; // a fresh time step
+    const code = totpAt(key, now);
+    expect((await reauth(userId, PASSWORD)).ok).toBe(false); // code required now
+    expect((await reauth(userId, PASSWORD, code, now)).ok).toBe(true);
+    expect((await reauth(userId, PASSWORD, code, now)).ok).toBe(false); // replay rejected
+    expect((await reauth(userId, PASSWORD, '000000', now)).ok).toBe(false);
+  });
+
+  it('shares the per-account lockout with sign-in (no unlimited guessing)', async () => {
+    const email = 'reauth-lock@example.test';
+    await verifiedUser(email);
+    const headers = cookies(await signIn(email));
+    const userId = (await auth.api.getSession({ headers }))!.user.id;
+    let last = await reauth(userId, 'wrong guess 0');
+    for (let i = 1; i <= LOCKOUT_POLICY.lockAfter; i++)
+      last = await reauth(userId, `wrong guess ${i}`);
+    expect(last).toEqual({ ok: false, locked: true });
+    expect(await reauth(userId, PASSWORD)).toEqual({ ok: false, locked: true });
   });
 });

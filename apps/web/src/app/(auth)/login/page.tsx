@@ -4,12 +4,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState, type FormEvent } from 'react';
 import { Alert, Button, Card, Field } from '@/components/ui';
 import { authClient } from '@/lib/auth-client';
-
-function safeNext(value: string | null): string {
-  if (!value || !value.startsWith('/') || value.startsWith('//') || value.includes('\\'))
-    return '/app';
-  return value;
-}
+import { safeNext } from '@/lib/safe-path';
 
 /** AUTH-003/004: password step, then a TOTP (or recovery code) step when 2FA is on. */
 function LoginForm() {

@@ -3,7 +3,7 @@ import { mongodbAdapter } from 'better-auth/adapters/mongodb';
 import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { twoFactor } from 'better-auth/plugins/two-factor';
 import type { Db, MongoClient } from 'mongodb';
-import { checkLockout, lockoutKey, recordFailure, recordSuccess } from './lockout';
+import { lockoutKey, recordSuccess, refundAttempt, reserveAttempt } from './lockout';
 import { hashPassword, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, verifyPassword } from './password';
 
 export interface AuthMailer {
@@ -54,7 +54,7 @@ export function createAuth(opts: CreateAuthOptions) {
     if (ctx.path === '/sign-in/email') {
       const email = (ctx.body as { email?: unknown } | undefined)?.email;
       if (typeof email !== 'string') return;
-      const state = await checkLockout(opts.db, lockoutKey(opts.tokenKey, email), now());
+      const state = await reserveAttempt(opts.db, lockoutKey(opts.tokenKey, email), now());
       if (state.locked) {
         // Same response for existing and unknown accounts (AUTH-003).
         throw new APIError('TOO_MANY_REQUESTS', {
@@ -79,7 +79,8 @@ export function createAuth(opts: CreateAuthOptions) {
     const key = lockoutKey(opts.tokenKey, email);
     const returned = ctx.context.returned;
     if (returned instanceof APIError) {
-      if (returned.status === 'UNAUTHORIZED') await recordFailure(opts.db, key, now());
+      // The attempt was counted before verification; refund it unless the credentials were wrong.
+      if (returned.status !== 'UNAUTHORIZED') await refundAttempt(opts.db, key);
     } else {
       await recordSuccess(opts.db, key);
     }
@@ -109,8 +110,9 @@ export function createAuth(opts: CreateAuthOptions) {
       sendVerificationEmail: async ({ user, url }) => opts.mailer.sendVerification(user.email, url),
     },
     session: {
-      // Absolute 7-day cap and 12-hour idle timeout are enforced by the web session guard (AUTH-009, F8).
-      expiresIn: 7 * 24 * 60 * 60,
+      // Sliding 12 h lifetime refreshed hourly = native idle timeout (AUTH-009, 5b R3); the 7-day
+      // absolute cap is enforced by the web session guard and the /api/auth route.
+      expiresIn: 12 * 60 * 60,
       updateAge: 60 * 60,
       // No cookie cache: every request reads the database session, so revocation is immediate (AUTH-007).
       cookieCache: { enabled: false },

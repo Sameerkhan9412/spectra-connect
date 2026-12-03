@@ -2,10 +2,11 @@ import { createHmac } from 'node:crypto';
 import type { Db } from 'mongodb';
 
 /**
- * Per-account brute-force protection (AUTH-003, 5a review F9). Keyed by an HMAC of the
- * normalised email, so it applies equally to existing and non-existing accounts (no
- * enumeration) and stores no email address. Defaults: progressive delay after 5 failures
- * within 15 min; 15-minute lock after 10 failures.
+ * Per-account brute-force protection (AUTH-003; 5a F9, 5b R1/R7). Keyed by an HMAC of the
+ * normalised email (no email stored, same behaviour for unknown accounts). Each attempt is
+ * reserved atomically *before* the password is checked, so concurrent attempts cannot all
+ * slip under the limit; a success clears the counter, a non-credential error refunds it.
+ * Defaults: progressive delay after 5 attempts within 15 min; 15-minute lock after 10.
  */
 export const LOCKOUT_POLICY = {
   windowMs: 15 * 60 * 1000,
@@ -28,44 +29,53 @@ export function lockoutKey(tokenKey: string, email: string): string {
   return createHmac('sha256', tokenKey).update(email.trim().toLowerCase()).digest('hex');
 }
 
-export async function checkLockout(
+/**
+ * Atomically counts this attempt and returns whether it may proceed. `failures` before
+ * this attempt decides the delay; reaching the limit sets a lock.
+ */
+export async function reserveAttempt(
   db: Db,
   key: string,
   now: Date,
 ): Promise<{ locked: boolean; delayMs: number }> {
-  const doc = await db.collection<AttemptDoc>(COLLECTION).findOne({ _id: key });
-  if (!doc) return { locked: false, delayMs: 0 };
-  if (doc.lockedUntil && doc.lockedUntil > now) return { locked: true, delayMs: 0 };
-  if (now.getTime() - doc.windowStart.getTime() > LOCKOUT_POLICY.windowMs)
-    return { locked: false, delayMs: 0 };
-  const over = doc.failures - LOCKOUT_POLICY.delayAfter + 1;
+  const col = db.collection<AttemptDoc>(COLLECTION);
+  const existing = await col.findOne({ _id: key });
+  if (existing?.lockedUntil && existing.lockedUntil > now) return { locked: true, delayMs: 0 };
+  // Start a fresh window when the old one expired.
+  if (existing && now.getTime() - existing.windowStart.getTime() > LOCKOUT_POLICY.windowMs) {
+    await col.updateOne(
+      { _id: key, windowStart: existing.windowStart },
+      { $set: { failures: 0, windowStart: now }, $unset: { lockedUntil: '' } },
+    );
+  }
+  const after = await col.findOneAndUpdate(
+    { _id: key },
+    { $inc: { failures: 1 }, $setOnInsert: { windowStart: now } },
+    { upsert: true, returnDocument: 'after' },
+  );
+  const attempts = after?.failures ?? 1;
+  if (attempts > LOCKOUT_POLICY.lockAfter) {
+    await col.updateOne(
+      { _id: key, lockedUntil: { $exists: false } },
+      { $set: { lockedUntil: new Date(now.getTime() + LOCKOUT_POLICY.lockMs) } },
+    );
+    return { locked: true, delayMs: 0 };
+  }
+  const over = attempts - LOCKOUT_POLICY.delayAfter;
   return {
     locked: false,
     delayMs: over > 0 ? Math.min(over * 1000, LOCKOUT_POLICY.maxDelayMs) : 0,
   };
 }
 
-export async function recordFailure(db: Db, key: string, now: Date): Promise<void> {
-  const col = db.collection<AttemptDoc>(COLLECTION);
-  const windowStartLimit = new Date(now.getTime() - LOCKOUT_POLICY.windowMs);
-  // Reset an expired window, then count atomically.
-  await col.updateOne(
-    { _id: key, windowStart: { $lt: windowStartLimit } },
-    { $set: { failures: 0, windowStart: now }, $unset: { lockedUntil: '' } },
-  );
-  const updated = await col.findOneAndUpdate(
-    { _id: key },
-    { $inc: { failures: 1 }, $setOnInsert: { windowStart: now } },
-    { upsert: true, returnDocument: 'after' },
-  );
-  if (updated && updated.failures >= LOCKOUT_POLICY.lockAfter) {
-    await col.updateOne(
-      { _id: key },
-      { $set: { lockedUntil: new Date(now.getTime() + LOCKOUT_POLICY.lockMs) } },
-    );
-  }
-}
-
+/** Successful authentication: clear the counter. */
 export async function recordSuccess(db: Db, key: string): Promise<void> {
   await db.collection<AttemptDoc>(COLLECTION).deleteOne({ _id: key });
+}
+
+/** The attempt ended for a reason other than wrong credentials (e.g. unverified email): refund it. */
+export async function refundAttempt(db: Db, key: string): Promise<void> {
+  await db
+    .collection<AttemptDoc>(COLLECTION)
+    .updateOne({ _id: key, failures: { $gt: 0 } }, { $inc: { failures: -1 } });
 }

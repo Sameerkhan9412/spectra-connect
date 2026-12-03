@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
 import { Alert, Button, Card, Field } from '@/components/ui';
 import { authClient } from '@/lib/auth-client';
+import { completeMfaSetupAction } from '@/server/actions';
 
 type Step = 'password' | 'scan' | 'codes';
 
@@ -63,6 +64,8 @@ export function MfaSetup({ alreadyEnabled }: { alreadyEnabled: boolean }) {
       setError('That code is not valid. Check the time on your phone and try again.');
       return;
     }
+    // 5b R6: revoke every other session now that two-factor authentication is on.
+    await completeMfaSetupAction();
     setStep('codes');
   }
 

@@ -46,9 +46,10 @@ export async function getSessionInfo(): Promise<SessionInfo | null> {
     now - new Date(session.createdAt).getTime() > SESSION_ABSOLUTE_MS ||
     now - lastSeen > SESSION_IDLE_MS;
   if (expired) {
-    await rt.auth.api
-      .revokeSession({ headers: h, body: { token: session.token } })
-      .catch(() => undefined);
+    // 5b R3: delete the session row directly (no silently ignored revoke errors).
+    const removed = await rt.db.collection('session').deleteOne({ token: session.token });
+    if (removed.deletedCount !== 1)
+      rt.log.warn({ reason: 'session_timeout' }, 'expired session row not found');
     await states.deleteOne({ sessionId: session.id });
     rt.log.info({ reason: 'session_timeout' }, 'session expired by guard');
     return null;
@@ -72,10 +73,18 @@ export async function getSessionInfo(): Promise<SessionInfo | null> {
   };
 }
 
-function clientMeta(h: Headers): { ip?: string; userAgent?: string } {
-  const ip = h.get('x-forwarded-for')?.split(',')[0]?.trim();
+function clientMeta(h: Headers, ipHeaders: string[]): { ip?: string; userAgent?: string } {
+  // 5b R9: only headers the proxy is configured to set, and only single values (no spoofed chains).
+  let ip: string | undefined;
+  for (const name of ipHeaders) {
+    const v = h.get(name)?.trim();
+    if (v && !v.includes(',') && /^[0-9a-fA-F:.]{2,45}$/.test(v)) {
+      ip = v;
+      break;
+    }
+  }
   const ua = h.get('user-agent') ?? undefined;
-  return { ...(ip ? { ip } : {}), ...(ua ? { userAgent: ua } : {}) };
+  return { ...(ip ? { ip } : {}), ...(ua ? { userAgent: ua.slice(0, 300) } : {}) };
 }
 
 export type ContextResult =
@@ -93,7 +102,7 @@ export async function getRequestContext(): Promise<ContextResult> {
   if (!session) return { kind: 'anonymous' };
   const rt = await getRuntime();
   const h = await headers();
-  const correlationId = h.get('x-request-id') ?? randomUUID();
+  const correlationId = randomUUID(); // server-generated (5b R9)
   const base: RequestContext = {
     actor: {
       kind: 'user',
@@ -104,7 +113,7 @@ export async function getRequestContext(): Promise<ContextResult> {
       ...(session.state?.reauthAt ? { reauthAt: session.state.reauthAt } : {}),
     },
     correlationId,
-    ...clientMeta(h),
+    ...clientMeta(h, rt.ipHeaders),
   };
 
   let resolved = session.state?.activeOrganizationId
@@ -146,13 +155,14 @@ export async function setActiveOrganization(
   organizationId: string,
 ) {
   const rt = await getRuntime();
-  await rt.db
-    .collection<SessionStateDoc>('session_state')
-    .updateOne(
-      { sessionId },
-      { $set: { userId, activeOrganizationId: organizationId, lastSeenAt: new Date() } },
-      { upsert: true },
-    );
+  await rt.db.collection<SessionStateDoc>('session_state').updateOne(
+    { sessionId },
+    {
+      $set: { userId, activeOrganizationId: organizationId, lastSeenAt: new Date() },
+      $unset: { reauthAt: '' },
+    },
+    { upsert: true },
+  );
 }
 
 export async function markReauthenticated(sessionId: string) {
@@ -163,8 +173,4 @@ export async function markReauthenticated(sessionId: string) {
 }
 
 /** Accepts only same-site relative paths for post-login redirects (no open redirects). */
-export function safeNext(value: string | null | undefined, fallback = '/app'): string {
-  if (!value || !value.startsWith('/') || value.startsWith('//') || value.includes('\\'))
-    return fallback;
-  return value;
-}
+export { isSafeRelativePath, safeNext } from '@/lib/safe-path';

@@ -97,6 +97,9 @@ test('owner journey: sign up, verify, onboard, enrol MFA, invite; marketer accep
 test('repeated wrong passwords show the lockout message (AUTH-003)', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop', 'runs once');
   test.setTimeout(120_000);
+  // Own client IP so the per-IP rate limit shared by other tests does not interfere;
+  // this test exercises the per-account lockout (AUTH-003).
+  await page.setExtraHTTPHeaders({ 'x-forwarded-for': '198.51.100.23' });
   const email = uniqueEmail('locked');
   for (let i = 0; i < 10; i++) {
     await signIn(page, email, 'not the right password');

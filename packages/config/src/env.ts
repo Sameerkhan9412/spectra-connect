@@ -44,9 +44,9 @@ const serverSchema = z
     /** Key for keyed hashes: invitation tokens, lockout keys (LLD §13); ≥ 32 characters. */
     TOKEN_HMAC_KEY: z.string().min(32).optional(),
     /** Comma-separated client-IP headers set (and overwritten) by your proxy (5a F10). */
-    AUTH_IP_HEADERS: z.string().default('x-forwarded-for'),
+    AUTH_IP_HEADERS: z.string().optional(),
     /** Comma-separated trusted proxy IPs/CIDRs; empty = trust single-value headers only. */
-    AUTH_TRUSTED_PROXIES: z.string().default(''),
+    AUTH_TRUSTED_PROXIES: z.string().optional(),
     /** Dev/test email sink folder (NOTIF-001); never used in production. */
     EMAIL_SINK_DIR: z.string().default('.email-sink'),
   })
@@ -98,6 +98,23 @@ const serverSchema = z
           ctx.addIssue({ code: 'custom', path: [key], message: 'required outside development' });
       }
     }
+    // 5b R4/R5: no dev email sink and explicit client-IP configuration outside development.
+    if (cfg.APP_ENV === 'production' || cfg.APP_ENV === 'staging') {
+      if (cfg.EMAIL === 'sink') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['EMAIL'],
+          message: 'the dev email sink is not allowed outside development',
+        });
+      }
+      if (!cfg.AUTH_IP_HEADERS) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['AUTH_IP_HEADERS'],
+          message: 'required outside development (headers your proxy overwrites)',
+        });
+      }
+    }
     // Mock adapters are never allowed in production.
     if (cfg.APP_ENV === 'production') {
       for (const key of [
@@ -133,6 +150,15 @@ export class ConfigError extends Error {
 export function loadServerConfig(
   env: Record<string, string | undefined> = process.env,
 ): ServerConfig {
+  // 5b R11: a production process must state its environment explicitly.
+  // (The Next.js build step also runs with NODE_ENV=production; it is not a running process.)
+  if (
+    env.NODE_ENV === 'production' &&
+    !env.APP_ENV &&
+    env.NEXT_PHASE !== 'phase-production-build'
+  ) {
+    throw new ConfigError(['APP_ENV: required when NODE_ENV=production']);
+  }
   const result = serverSchema.safeParse(env);
   if (!result.success) {
     throw new ConfigError(

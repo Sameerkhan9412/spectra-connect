@@ -23,6 +23,11 @@ export interface Runtime {
   models: CoreModels;
   auth: Auth;
   authSecret: string;
+  tokenKey: string;
+  /** Account email transport (dev sink only until a provider adapter exists, ADR-007). */
+  mailer: { send(msg: { to: string; subject: string; url: string }): Promise<void> };
+  /** Client-IP header list as configured (5b R5/R9). */
+  ipHeaders: string[];
   tenancy: TenancyDeps;
 }
 
@@ -64,7 +69,17 @@ async function createRuntime(): Promise<Runtime> {
 
   const authSecret = devSecret(config.BETTER_AUTH_SECRET, config);
   const tokenKey = devSecret(config.TOKEN_HMAC_KEY, config);
+  // 5b R4: the file sink is only for development/test; any other mode fails closed until a
+  // provider adapter exists (ADR-007). Config validation also forbids the sink in production.
+  if (config.EMAIL !== 'sink') throw new Error('No email provider adapter is configured');
   const sink = createEmailSink(config.EMAIL_SINK_DIR, log);
+  const split = (v: string | undefined) =>
+    (v ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  // Development default: a single-value X-Forwarded-For (production must configure explicitly).
+  const ipHeaders = config.AUTH_IP_HEADERS ? split(config.AUTH_IP_HEADERS) : ['x-forwarded-for'];
   const auth = createAuth({
     db,
     client: conn.getClient() as never,
@@ -73,12 +88,8 @@ async function createRuntime(): Promise<Runtime> {
     baseURL: config.APP_BASE_URL,
     brandName: config.BRAND_NAME,
     production: config.APP_ENV === 'production',
-    ipAddressHeaders: config.AUTH_IP_HEADERS.split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
-    trustedProxies: config.AUTH_TRUSTED_PROXIES.split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
+    ipAddressHeaders: ipHeaders,
+    trustedProxies: split(config.AUTH_TRUSTED_PROXIES),
     log: (level, message) => {
       const lvl = level === 'success' ? 'info' : level;
       log[lvl]({ source: 'better-auth' }, message);
@@ -105,7 +116,19 @@ async function createRuntime(): Promise<Runtime> {
 
   await db.collection('session_state').createIndex({ sessionId: 1 }, { unique: true });
   log.info({ whatsappProvider: config.WHATSAPP_PROVIDER }, 'web runtime ready');
-  return { config, log, conn, db, models, auth, authSecret, tenancy };
+  return {
+    config,
+    log,
+    conn,
+    db,
+    models,
+    auth,
+    authSecret,
+    tokenKey,
+    mailer: sink,
+    ipHeaders,
+    tenancy,
+  };
 }
 
 /** Process-wide runtime (cached across dev hot reloads). */

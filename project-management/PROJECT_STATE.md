@@ -4,7 +4,7 @@
 |---|---|
 | Project | Spectra Connect (repo name `spectra-connect`, Spectra Technologies) |
 | Execution mode | Phase-wise (approval required at every gate) |
-| Current phase | 5 — Core features: increment **5b in progress** (auth, onboarding, team UI) |
+| Current phase | 5 — Core features: increment **5c in progress** (contacts, consent, import) |
 | Next step | 5b — auth, onboarding and team UI (after 5a approval) |
 | Last updated | 03-12-2026 |
 
@@ -54,7 +54,8 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | 03-12-2026 | Phase 4 | Completed and **approved** (D-040…D-043, `docs/decisions/PHASE4_DECISIONS.md`) |
 | 03-12-2026 | Phase 5a | Completed and **approved** (D-044) |
 | 03-12-2026 | CR-006 | Platform UI theme (owner request) implemented |
-| 03-12-2026 | Phase 5b | Authorized; in progress |
+| 03-12-2026 | Phase 5b | Completed and **approved** (D-045); security review findings handled in 5c |
+| 03-12-2026 | Phase 5c | Authorized; in progress |
 
 ## Blocked / open
 - B2 / PG-1: partner-managed billing eligibility (production blocker)

@@ -14,6 +14,7 @@
 | D-043 | Atlas/Redis checks run when the owner provides `MONGODB_URI` / `REDIS_URL` in `.env.local`; until then tests use the in-memory replica set and mocks. |
 
 | D-044 | 03-12-2026: increment 5a approved with proposed defaults; 5b authorized (carried-over findings F8–F11 first, then auth/onboarding/team UI). |
+| D-045 | 03-12-2026: increment 5b approved with proposed defaults (approval given while its independent security review was still running; review findings are handled at the start of 5c); 5c (contacts, consent, import) authorized. |
 
 ## Change control during Phase 5
 

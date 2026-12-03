@@ -56,4 +56,24 @@ describe('loadServerConfig', () => {
   it('rejects non-boolean flag values', () => {
     expect(() => loadServerConfig({ LIVE_SENDING_ENABLED: 'yes' })).toThrow(ConfigError);
   });
+  it('forbids the dev email sink and requires explicit IP headers outside development (5b R4/R5)', () => {
+    const issues = (() => {
+      try {
+        loadServerConfig({
+          APP_ENV: 'staging',
+          BETTER_AUTH_SECRET: 'x'.repeat(32),
+          TOKEN_HMAC_KEY: 'y'.repeat(32),
+        });
+      } catch (e) {
+        return (e as ConfigError).issues;
+      }
+      return [];
+    })();
+    expect(issues.some((i) => i.startsWith('EMAIL'))).toBe(true);
+    expect(issues.some((i) => i.startsWith('AUTH_IP_HEADERS'))).toBe(true);
+  });
+
+  it('requires APP_ENV when NODE_ENV=production (5b R11)', () => {
+    expect(() => loadServerConfig({ NODE_ENV: 'production' })).toThrow(/APP_ENV/);
+  });
 });
