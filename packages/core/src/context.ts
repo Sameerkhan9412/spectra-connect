@@ -48,8 +48,16 @@ export interface RequestContext {
  */
 const STORE_KEY = Symbol.for('spectra.core.requestContext');
 const g = globalThis as unknown as Record<symbol, AsyncLocalStorage<RequestContext> | undefined>;
-const storage: AsyncLocalStorage<RequestContext> = (g[STORE_KEY] ??=
-  new AsyncLocalStorage<RequestContext>());
+if (!g[STORE_KEY]) {
+  // Defined once, non-writable: other code cannot swap the store to forge a context (C5c-11).
+  Object.defineProperty(globalThis, STORE_KEY, {
+    value: new AsyncLocalStorage<RequestContext>(),
+    writable: false,
+    configurable: false,
+    enumerable: false,
+  });
+}
+const storage: AsyncLocalStorage<RequestContext> = g[STORE_KEY]!;
 
 /**
  * Runs `fn` with the given context. The result is awaited *inside* the context: Mongoose

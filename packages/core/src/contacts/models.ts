@@ -43,6 +43,7 @@ export interface ConsentRecordDoc {
   evidenceNote?: string;
   actorId: string;
   at: Date;
+  recordedAt?: Date;
 }
 
 export interface SuppressionDoc {
@@ -215,21 +216,35 @@ function consentSchema() {
       },
       evidenceNote: { type: String, maxlength: 1000 },
       actorId: { type: String, required: true },
+      /** When consent was given (as declared); `recordedAt` is when we stored it (C5c-03). */
       at: { type: Date, required: true },
+      recordedAt: { type: Date },
     },
     { ...base, collection: 'consents' },
   );
   s.index({ organizationId: 1, contactId: 1, scope: 1, at: -1 });
   guard(s, 'ConsentRecord', 'consents');
-  // CRM-008: append-only.
+  // CRM-008: append-only. The single exception is erasure removing free-text notes
+  // (`{ erasure: true }` option, `$unset: { evidenceNote }` only), 5c review C5c-10.
+  for (const op of ['updateOne', 'updateMany', 'findOneAndUpdate'] as const) {
+    s.pre(op as 'updateOne', function () {
+      const erasure = (this.getOptions() as { erasure?: unknown }).erasure === true;
+      const update = this.getUpdate() as Record<string, unknown> | null;
+      const keys = Object.keys(update ?? {});
+      const unset = (update?.$unset ?? {}) as Record<string, unknown>;
+      const onlyNoteRemoval =
+        keys.length === 1 && keys[0] === '$unset' && Object.keys(unset).join() === 'evidenceNote';
+      if (!(erasure && onlyNoteRemoval)) throw new Error('consents are append-only');
+    });
+  }
   for (const op of [
-    'updateOne',
-    'updateMany',
-    'findOneAndUpdate',
     'replaceOne',
     'findOneAndReplace',
+    'deleteOne',
+    'deleteMany',
+    'findOneAndDelete',
   ] as const) {
-    s.pre(op as 'updateOne', function () {
+    s.pre(op as 'deleteOne', function () {
       throw new Error('consents are append-only');
     });
   }

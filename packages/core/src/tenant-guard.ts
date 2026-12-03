@@ -50,9 +50,16 @@ export class TenantScopeError extends AppError {
 }
 
 const COLLECTIONS_KEY = Symbol.for('spectra.core.tenantCollections');
-const tenantCollections: Set<string> = ((
-  globalThis as unknown as Record<symbol, Set<string> | undefined>
-)[COLLECTIONS_KEY] ??= new Set<string>());
+const registry = globalThis as unknown as Record<symbol, Set<string> | undefined>;
+if (!registry[COLLECTIONS_KEY]) {
+  Object.defineProperty(globalThis, COLLECTIONS_KEY, {
+    value: new Set<string>(),
+    writable: false,
+    configurable: false,
+    enumerable: false,
+  });
+}
+const tenantCollections: Set<string> = registry[COLLECTIONS_KEY]!;
 
 function crossTenantAllowed(model: string, reason: unknown): boolean {
   if (typeof reason !== 'string' || reason.length === 0) return false;

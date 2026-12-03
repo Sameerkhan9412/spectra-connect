@@ -3,6 +3,8 @@ import { securityHeaders } from './src/lib/security-headers';
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  // CSV imports up to 10 MB (CRM-003) are posted to a server action (5c review C5c-07).
+  experimental: { serverActions: { bodySizeLimit: '11mb' } },
   reactStrictMode: true,
   // Internal workspace packages ship TypeScript source.
   transpilePackages: [

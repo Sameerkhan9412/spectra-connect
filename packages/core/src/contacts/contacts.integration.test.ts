@@ -361,11 +361,12 @@ describe('import (CRM-003/005/014, FS-22)', () => {
     const small = { ...deps, contactQuota: 2 };
     const preview = await as('o1', org, () => previewImport(small, { fileName: 'c.csv', csv }));
     expect(preview.overQuota).toBe(true);
+    // Over-quota previews keep no rows, so they cannot be committed at all (5c review C5c-05/07).
     expect(
       await code(
         as('o1', org, () => commitImport(small, { jobId: preview.jobId, duplicatePolicy: 'skip' })),
       ),
-    ).toBe('CONFLICT');
+    ).toBe('NOT_FOUND');
     expect(
       await as('o1', org, () => contacts.Contact.countDocuments({ organizationId: org }).exec()),
     ).toBe(0);

@@ -91,6 +91,7 @@ export function ImportWizard() {
                   name="consentDate"
                   type="date"
                   label="Date consent was given"
+                  hint="Required when you tick a message type. Cannot be in the future."
                 />
               </div>
               <Field

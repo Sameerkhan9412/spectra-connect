@@ -202,6 +202,7 @@ export async function inviteMember(deps: TenancyDeps, input: unknown) {
   const { actor, tenant } = assertCan(ctx, 'members.manage', {
     constraints: { manageable_role: () => manageableRoles(ctx!.tenant!.role).has(data.role) },
     reauth: REAUTH_TO_GRANT.has(data.role),
+    now: deps.now(), // same clock as the rest of the service (tests were wall-clock dependent)
   });
   if (!manageableRoles(tenant.role).has(data.role)) {
     throw new AppError('FORBIDDEN', 'You cannot grant this role', { role: data.role });
@@ -428,6 +429,7 @@ export async function changeMemberRole(
   const { actor, tenant } = assertCan(ctx, 'members.manage', {
     constraints: { manageable_role: () => manageableRoles(preTenant!.role).has(role) },
     reauth: REAUTH_TO_GRANT.has(role),
+    now: deps.now(),
   });
   const target = await loadTarget(deps, tenant, args.membershipId);
   if (target.userId === actor.userId) {

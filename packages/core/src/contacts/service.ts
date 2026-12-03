@@ -62,6 +62,25 @@ function oid(id: string, what = 'Contact'): Types.ObjectId {
 /** Support agents may only touch contacts in their conversations (inbox arrives in 5g). */
 const SUPPORT_CONSTRAINTS = { contact_in_conversation: () => false };
 
+/**
+ * Per-contact authorization: when the role could act on *some* contacts but this one is not
+ * visible to it, answer 404 rather than 403 (SEC-001 status policy, 5c review C5c-09).
+ */
+function assertContactAccess(
+  ctx: RequestContext | undefined,
+  action: Parameters<typeof assertCan>[1],
+  constraints: Record<string, () => boolean> = SUPPORT_CONSTRAINTS,
+) {
+  try {
+    return assertCan(ctx, action, { constraints });
+  } catch (err) {
+    if (err instanceof AppError && err.code === 'FORBIDDEN' && err.details?.constraint) {
+      throw new AppError('NOT_FOUND', 'Contact not found');
+    }
+    throw err;
+  }
+}
+
 const tagSchema = z.string().trim().min(1).max(40);
 const contactInput = z.strictObject({
   phone: z.string().min(1, 'Phone number is required'),
@@ -75,6 +94,15 @@ const contactInput = z.strictObject({
 });
 
 /** Phase 5c: India default (A-02); per-organization default countries arrive with org settings. */
+/**
+ * Serialises quota-relevant writes per organization (5c review C5c-04): bumping the
+ * organization's version inside the transaction makes concurrent creates/imports conflict,
+ * so the retried transaction sees the true contact count.
+ */
+async function lockOrganization(deps: ContactsDeps, orgId: Types.ObjectId, session: ClientSession) {
+  await deps.core.Organization.updateOne({ _id: orgId }, { $inc: { version: 1 } }, { session });
+}
+
 function orgCountry(): 'IN' {
   return 'IN';
 }
@@ -142,6 +170,7 @@ export async function createContact(deps: ContactsDeps, input: unknown) {
   const now = deps.now();
   try {
     return await withTxn(deps.conn, async (session) => {
+      await lockOrganization(deps, tenant.organizationId, session);
       if (
         (await activeContactCount(deps, tenant.organizationId, session)) >=
         (deps.contactQuota ?? DEFAULT_QUOTA)
@@ -203,7 +232,7 @@ export async function updateContact(
   args: { contactId: string; data: unknown },
 ) {
   const ctx = currentContext();
-  const { tenant } = assertCan(ctx, 'contacts.edit', { constraints: SUPPORT_CONSTRAINTS });
+  const { tenant } = assertContactAccess(ctx, 'contacts.edit');
   const data = parse(updateInput, args.data);
   const id = oid(args.contactId);
   const customFields = data.customFields
@@ -303,7 +332,7 @@ export async function listContacts(deps: ContactsDeps, input: unknown = {}) {
 /** Contact detail with consent history (CRM-008). */
 export async function getContact(deps: ContactsDeps, contactId: string) {
   const ctx = currentContext();
-  const { tenant } = assertCan(ctx, 'contacts.view', { constraints: SUPPORT_CONSTRAINTS });
+  const { tenant } = assertContactAccess(ctx, 'contacts.view');
   const id = oid(contactId);
   const doc = await deps.contacts.Contact.findOne({
     _id: id,
@@ -365,11 +394,13 @@ async function loadForUpdate(
 export async function recordOptIn(deps: ContactsDeps, args: { contactId: string; data: unknown }) {
   const ctx = currentContext();
   const data = parse(consentInput, args.data);
-  const { actor, tenant } = assertCan(ctx, 'contacts.record_consent', {
-    // Support agents: customer-stated opt-in with evidence only.
-    constraints: {
-      customer_stated_consent: () => Boolean(data.evidenceNote) && data.source === 'manual',
-    },
+  const { actor, tenant } = assertContactAccess(ctx, 'contacts.record_consent', {
+    // Support agents: customer-stated opt-in with evidence, and only for contacts they can see
+    // (conversation contacts; the inbox arrives in 5g, so none yet) — 5c review C5c-02.
+    customer_stated_consent: () =>
+      SUPPORT_CONSTRAINTS.contact_in_conversation() &&
+      Boolean(data.evidenceNote) &&
+      data.source === 'manual',
   });
   if (data.source === 'manual' && !data.evidenceNote) {
     throw new AppError('VALIDATION_FAILED', 'Describe how the customer gave consent', {
@@ -401,10 +432,24 @@ export async function recordOptIn(deps: ContactsDeps, args: { contactId: string;
       { session },
     );
     if (doc.phoneHash) {
-      await deps.contacts.Suppression.deleteOne(
-        { organizationId: tenant.organizationId, phoneHash: doc.phoneHash },
-        { session },
-      );
+      const suppressed = await deps.contacts.Suppression.exists({
+        organizationId: tenant.organizationId,
+        phoneHash: doc.phoneHash,
+      }).session(session);
+      if (suppressed) {
+        // CRM-009: re-opting-in a number that opted out overrides the customer's request;
+        // only owners and admins may do that, with documented evidence (5c review C5c-02).
+        if (tenant.role !== 'organization_owner' && tenant.role !== 'organization_admin') {
+          throw new AppError(
+            'FORBIDDEN',
+            'This number opted out. Only an owner or admin can record a new opt-in for it.',
+          );
+        }
+        await deps.contacts.Suppression.deleteOne(
+          { organizationId: tenant.organizationId, phoneHash: doc.phoneHash },
+          { session },
+        );
+      }
     }
     await recordAudit(
       deps.core,
@@ -508,8 +553,22 @@ export async function eraseContact(deps: ContactsDeps, args: { contactId: string
       },
       { session },
     );
-    // Consent records are append-only and keep scope/status/source/time and the phone hash
-    // as evidence; their free-text notes are retained pending legal review (CRM-013, PRIV-006).
+    // Consent records keep scope/status/source/time and the phone hash as minimal evidence;
+    // free-text notes may contain personal data and are removed (5c review C5c-10). This is the
+    // only update the append-only consent model allows, and only with the erasure option.
+    await deps.contacts.ConsentRecord.updateMany(
+      { organizationId: tenant.organizationId, contactId: id },
+      { $unset: { evidenceNote: '' } },
+      { session, erasure: true } as never,
+    );
+    // Pending import previews must not keep the erased number (PRIV-006, C5c-05).
+    if (doc.phoneE164) {
+      await deps.contacts.ImportJob.updateMany(
+        { organizationId: tenant.organizationId, status: 'previewed' },
+        { $pull: { rows: { phoneE164: doc.phoneE164 } } },
+        { session },
+      );
+    }
     await recordAudit(
       deps.core,
       ctx!,
@@ -715,12 +774,24 @@ export async function deleteCustomField(deps: ContactsDeps, args: { key: string 
 
 // ---- Import (CRM-003/005/022) and export (CRM-004/012) -------------------------------
 
+const IMPORT_SOURCES = ['form', 'manual', 'import'] as const;
+const MAX_IMPORT_COLUMNS = 200;
+const MAX_IMPORT_ROWS = 50_000;
+const PREVIEW_TTL_MS = 60 * 60 * 1000; // previewed rows live 1 h (C5c-05)
+const IMPORT_BATCH = 100; // contacts per transaction (+ up to 3 consent records each)
+const UPLOADS_PER_HOUR = 60; // SEC-004
+
+/** CRM-005 (5c review C5c-03): source, scope(s) and date are required; no future dates. */
 const consentDeclaration = z
   .strictObject({
     scopes: z.array(z.enum(CONSENT_SCOPES)).min(1),
-    source: z.enum(CONSENT_SOURCES),
-    date: z.iso.date().optional(),
+    source: z.enum(IMPORT_SOURCES),
+    date: z.iso.date(),
     evidenceNote: z.string().trim().max(1000).optional(),
+  })
+  .refine((c) => c.source !== 'manual' || Boolean(c.evidenceNote), {
+    message: 'Describe how consent was recorded',
+    path: ['evidenceNote'],
   })
   .nullable();
 
@@ -742,19 +813,41 @@ function guessColumn(headers: string[], re: RegExp): string | undefined {
   return headers.find((h) => re.test(h));
 }
 
-/** Parses, validates and classifies rows; stores normalised rows for commit. Nothing is imported yet. */
+/** Parses, validates and classifies rows; stores normalised rows (1 h) for commit. Nothing is imported yet. */
 export async function previewImport(deps: ContactsDeps, input: unknown) {
   const ctx = currentContext();
   const { actor, tenant } = assertCan(ctx, 'contacts.import');
   const data = parse(previewInput, input);
-  if (Buffer.byteLength(data.csv, 'utf8') > MAX_IMPORT_BYTES)
+  const now = deps.now();
+  if (data.consent && new Date(data.consent.date).getTime() > now.getTime()) {
+    throw new AppError('VALIDATION_FAILED', 'The consent date cannot be in the future', {
+      fields: ['consent.date'],
+    });
+  }
+  if (Buffer.byteLength(data.csv, 'utf8') > MAX_IMPORT_BYTES) {
     throw new AppError('VALIDATION_FAILED', 'The file is larger than 10 MB');
+  }
+  const recentUploads = await deps.contacts.ImportJob.countDocuments({
+    organizationId: tenant.organizationId,
+    createdBy: actor.userId,
+    createdAt: trusted({ $gte: new Date(now.getTime() - 60 * 60 * 1000) }) as unknown as Date,
+  });
+  if (recentUploads >= UPLOADS_PER_HOUR) {
+    throw new AppError('RATE_LIMITED', 'Too many uploads in the last hour. Try again later.');
+  }
   const parsed = Papa.parse<Record<string, string>>(data.csv.replace(/^\uFEFF/, ''), {
     header: true,
     skipEmptyLines: 'greedy',
+    preview: MAX_IMPORT_ROWS + 1,
   });
   const headers = parsed.meta.fields ?? [];
   if (headers.length === 0) throw new AppError('VALIDATION_FAILED', 'The file has no header row');
+  if (headers.length > MAX_IMPORT_COLUMNS) {
+    throw new AppError('VALIDATION_FAILED', `The file has more than ${MAX_IMPORT_COLUMNS} columns`);
+  }
+  if (parsed.data.length > MAX_IMPORT_ROWS) {
+    throw new AppError('VALIDATION_FAILED', `The file has more than ${MAX_IMPORT_ROWS} rows`);
+  }
   const mapping = data.mapping ?? {
     phone: guessColumn(headers, /phone|mobile|whatsapp|number|msisdn/i) ?? '',
     name: guessColumn(headers, /name/i),
@@ -764,7 +857,6 @@ export async function previewImport(deps: ContactsDeps, input: unknown) {
   if (!mapping.phone || !headers.includes(mapping.phone)) {
     throw new AppError('VALIDATION_FAILED', 'Choose which column contains the phone number', {
       fields: ['mapping.phone'],
-      headers: headers.join(','),
     });
   }
   const country = orgCountry();
@@ -786,23 +878,25 @@ export async function previewImport(deps: ContactsDeps, input: unknown) {
     seen.add(phone.e164);
     const email = mapping.email ? String(r[mapping.email] ?? '').trim() : '';
     const emailOk = !email || z.email().safeParse(email).success;
-    if (!emailOk && errors.length < 1000)
+    if (!emailOk && errors.length < 1000) {
       errors.push({ row: rowNo, reason: 'Email ignored: not a valid address' });
+    }
+    const tags =
+      mapping.tags && r[mapping.tags]
+        ? String(r[mapping.tags])
+            .split(/[;,|]/)
+            .map((t) => tagSchema.safeParse(t))
+            .filter((t) => t.success)
+            .map((t) => t.data)
+            .slice(0, 20)
+        : [];
     rows.push({
       phoneE164: phone.e164,
       ...(mapping.name && r[mapping.name]
         ? { name: String(r[mapping.name]).trim().slice(0, 200) }
         : {}),
-      ...(email && emailOk ? { email: email.toLowerCase() } : {}),
-      ...(mapping.tags && r[mapping.tags]
-        ? {
-            tags: String(r[mapping.tags])
-              .split(/[;,|]/)
-              .map((t) => t.trim())
-              .filter(Boolean)
-              .slice(0, 20),
-          }
-        : {}),
+      ...(email && emailOk ? { email: email.toLowerCase().slice(0, 254) } : {}),
+      ...(tags.length ? { tags } : {}),
     });
   });
   const invalid = parsed.data.length - rows.length - duplicateInFile;
@@ -817,7 +911,7 @@ export async function previewImport(deps: ContactsDeps, input: unknown) {
   }
   const remaining =
     (deps.contactQuota ?? DEFAULT_QUOTA) - (await activeContactCount(deps, tenant.organizationId));
-  const now = deps.now();
+  const overQuota = rows.length - existing > remaining;
   const counts = {
     total: parsed.data.length,
     valid: rows.length,
@@ -837,15 +931,16 @@ export async function previewImport(deps: ContactsDeps, input: unknown) {
         ? {
             scopes: data.consent.scopes,
             source: data.consent.source,
-            ...(data.consent.date ? { date: new Date(data.consent.date) } : {}),
+            date: new Date(data.consent.date),
             ...(data.consent.evidenceNote ? { evidenceNote: data.consent.evidenceNote } : {}),
           }
         : null,
       counts,
       errors,
-      rows,
+      // Rows are only kept when the import can proceed, and only for one hour (CRM-003, C5c-05/07).
+      ...(overQuota ? {} : { rows }),
       createdBy: actor.userId,
-      expiresAt: new Date(now.getTime() + IMPORT_TTL_MS),
+      expiresAt: new Date(now.getTime() + PREVIEW_TTL_MS),
     },
   ]);
   return {
@@ -853,13 +948,16 @@ export async function previewImport(deps: ContactsDeps, input: unknown) {
     counts,
     errors: errors.slice(0, 20),
     mapping,
-    headers,
-    overQuota: rows.length - existing > remaining,
+    overQuota,
     remaining,
   };
 }
 
-/** Commits a previewed import (CRM-003/005/014). Rows are removed from the job afterwards. */
+/**
+ * Commits a previewed import (CRM-003/005/014). Each batch is one transaction that locks the
+ * organization, re-checks the quota and writes the contacts *and* their consent records
+ * together (5c review C5c-01/04). Rows are removed from the job on every outcome.
+ */
 export async function commitImport(
   deps: ContactsDeps,
   args: { jobId: string; duplicatePolicy: 'skip' | 'update' },
@@ -875,33 +973,19 @@ export async function commitImport(
   if (!job || !job.rows) throw new AppError('NOT_FOUND', 'Import not found or already processed');
   const rows = job.rows;
   const now = deps.now();
-  const remaining =
-    (deps.contactQuota ?? DEFAULT_QUOTA) - (await activeContactCount(deps, tenant.organizationId));
-  const existingPhones = new Set<string>();
-  for (let i = 0; i < rows.length; i += 1000) {
-    const chunk = rows.slice(i, i + 1000).map((r) => r.phoneE164);
-    const found = await deps.contacts.Contact.find(
-      {
-        organizationId: tenant.organizationId,
-        phoneE164: trusted({ $in: chunk }),
-      },
-      { phoneE164: 1 },
-    ).lean();
-    for (const f of found) if (f.phoneE164) existingPhones.add(f.phoneE164);
-  }
-  const newRows = rows.filter((r) => !existingPhones.has(r.phoneE164));
-  if (newRows.length > remaining) {
+  const quota = deps.contactQuota ?? DEFAULT_QUOTA;
+  const finish = async (status: 'completed' | 'failed', counts: Record<string, number>) => {
     await deps.contacts.ImportJob.updateOne(
       { _id: jobId, organizationId: tenant.organizationId },
-      { $set: { status: 'failed' } },
+      {
+        $set: { status, counts, expiresAt: new Date(now.getTime() + IMPORT_TTL_MS) },
+        $unset: { rows: '' },
+      },
     );
-    throw new AppError(
-      'CONFLICT',
-      `This import would exceed your contact limit by ${newRows.length - remaining}`,
-      { reason: 'quota' },
-    );
-  }
-  const suppressed = new Set(
+  };
+
+  const consent = job.consent;
+  const suppressedHashes = new Set(
     (
       await deps.contacts.Suppression.find(
         { organizationId: tenant.organizationId },
@@ -910,85 +994,116 @@ export async function commitImport(
     ).map((s) => s.phoneHash),
   );
   let imported = 0;
-  let skipped = 0;
   let updated = 0;
-  const consent = job.consent;
-  for (let i = 0; i < newRows.length; i += 500) {
-    const batch = newRows.slice(i, i + 500).map((r) => {
-      const hash = phoneHash(deps.tokenKey, r.phoneE164);
-      const isSuppressed = suppressed.has(hash);
-      const summary = {
-        marketing: 'unknown',
-        utility: 'unknown',
-        authentication: 'unknown',
-      } as Record<ConsentScope, ConsentStatus>;
-      if (isSuppressed) for (const s of CONSENT_SCOPES) summary[s] = 'opted_out';
-      else if (consent) for (const s of consent.scopes) summary[s] = 'opted_in';
-      return {
-        organizationId: tenant.organizationId,
-        phoneE164: r.phoneE164,
-        phoneHash: hash,
-        ...(r.name ? { name: r.name } : {}),
-        ...(r.email ? { email: r.email } : {}),
-        tags: r.tags ?? [],
-        customFields: {},
-        consent: summary,
-        createdBy: actor.userId,
-      };
-    });
-    try {
-      const inserted = await deps.contacts.Contact.insertMany(batch, { ordered: false });
-      imported += inserted.length;
-      if (consent) {
-        const records = inserted
-          .filter((d) => !suppressed.has(d.phoneHash ?? ''))
-          .flatMap((d) =>
-            consent.scopes.map((scope) => ({
-              organizationId: tenant.organizationId,
-              contactId: d._id,
-              ...(d.phoneHash ? { phoneHash: d.phoneHash } : {}),
-              scope,
-              status: 'opted_in' as const,
-              source: consent.source,
-              ...(consent.evidenceNote ? { evidenceNote: consent.evidenceNote } : {}),
-              actorId: actor.userId,
-              at: consent.date ? new Date(consent.date) : now,
-            })),
+  let skipped = 0;
+  try {
+    for (let i = 0; i < rows.length; i += IMPORT_BATCH) {
+      const batch = rows.slice(i, i + IMPORT_BATCH);
+      const res = await withTxn(deps.conn, async (session) => {
+        await lockOrganization(deps, tenant.organizationId, session);
+        const existingDocs = await deps.contacts.Contact.find(
+          {
+            organizationId: tenant.organizationId,
+            phoneE164: trusted({ $in: batch.map((r) => r.phoneE164) }),
+          },
+          { phoneE164: 1 },
+          { session },
+        ).lean();
+        const existing = new Set(existingDocs.map((d) => d.phoneE164));
+        const fresh = batch.filter((r) => !existing.has(r.phoneE164));
+        const active = await activeContactCount(deps, tenant.organizationId, session);
+        if (active + fresh.length > quota) {
+          throw new AppError(
+            'CONFLICT',
+            `This import would exceed your contact limit of ${quota}`,
+            {
+              reason: 'quota',
+            },
           );
-        if (records.length)
-          await deps.contacts.ConsentRecord.insertMany(records, { ordered: false });
-      }
-    } catch (err) {
-      // Concurrent creation of the same phone: count as skipped, keep the rest.
-      const inserted = (err as { insertedDocs?: unknown[] }).insertedDocs?.length ?? 0;
-      imported += inserted;
-      skipped += batch.length - inserted;
+        }
+        const docs = fresh.map((r) => {
+          const hash = phoneHash(deps.tokenKey, r.phoneE164);
+          const summary = {
+            marketing: 'unknown',
+            utility: 'unknown',
+            authentication: 'unknown',
+          } as Record<ConsentScope, ConsentStatus>;
+          if (suppressedHashes.has(hash)) for (const s of CONSENT_SCOPES) summary[s] = 'opted_out';
+          else if (consent) for (const s of consent.scopes) summary[s] = 'opted_in';
+          return {
+            _id: new Types.ObjectId(),
+            organizationId: tenant.organizationId,
+            phoneE164: r.phoneE164,
+            phoneHash: hash,
+            ...(r.name ? { name: r.name } : {}),
+            ...(r.email ? { email: r.email } : {}),
+            tags: r.tags ?? [],
+            customFields: {},
+            consent: summary,
+            createdBy: actor.userId,
+          };
+        });
+        if (docs.length) await deps.contacts.Contact.insertMany(docs, { session, ordered: true });
+        if (consent && docs.length) {
+          const records = docs
+            .filter((d) => !suppressedHashes.has(d.phoneHash))
+            .flatMap((d) =>
+              consent.scopes.map((scope) => ({
+                organizationId: tenant.organizationId,
+                contactId: d._id,
+                phoneHash: d.phoneHash,
+                scope,
+                status: 'opted_in' as const,
+                source: consent.source,
+                ...(consent.evidenceNote ? { evidenceNote: consent.evidenceNote } : {}),
+                actorId: actor.userId,
+                at: consent.date ? new Date(consent.date) : now,
+                recordedAt: now,
+              })),
+            );
+          if (records.length) {
+            await deps.contacts.ConsentRecord.insertMany(records, { session, ordered: true });
+          }
+        }
+        let batchUpdated = 0;
+        const dupRows = batch.filter((r) => existing.has(r.phoneE164));
+        if (args.duplicatePolicy === 'update') {
+          for (const r of dupRows) {
+            const $set: Record<string, unknown> = {};
+            if (r.name) $set.name = r.name;
+            if (r.email) $set.email = r.email;
+            const u = await deps.contacts.Contact.updateOne(
+              {
+                organizationId: tenant.organizationId,
+                phoneE164: r.phoneE164,
+                erasedAt: notErased(),
+              },
+              {
+                $set,
+                ...(r.tags?.length ? { $addToSet: { tags: { $each: r.tags } } } : {}),
+                $inc: { version: 1 },
+              },
+              { session },
+            );
+            batchUpdated += u.modifiedCount;
+          }
+        }
+        return {
+          imported: docs.length,
+          updated: batchUpdated,
+          skipped: args.duplicatePolicy === 'update' ? 0 : dupRows.length,
+        };
+      });
+      imported += res.imported;
+      updated += res.updated;
+      skipped += res.skipped;
     }
-  }
-  const dupRows = rows.filter((r) => existingPhones.has(r.phoneE164));
-  if (args.duplicatePolicy === 'update') {
-    for (const r of dupRows) {
-      const $set: Record<string, unknown> = {};
-      if (r.name) $set.name = r.name;
-      if (r.email) $set.email = r.email;
-      const res = await deps.contacts.Contact.updateOne(
-        { organizationId: tenant.organizationId, phoneE164: r.phoneE164, erasedAt: notErased() },
-        {
-          $set,
-          ...(r.tags?.length ? { $addToSet: { tags: { $each: r.tags } } } : {}),
-          $inc: { version: 1 },
-        },
-      );
-      updated += res.modifiedCount;
-    }
-  } else {
-    skipped += dupRows.length;
+  } catch (err) {
+    await finish('failed', { ...job.counts, imported, updated, skipped });
+    throw err;
   }
   const counts = { ...job.counts, imported, updated, skipped };
-  await deps.contacts.ImportJob.updateOne(
-    { _id: jobId, organizationId: tenant.organizationId },
-    { $set: { counts }, $unset: { rows: '' } },
-  );
+  await finish('completed', counts);
   await withTxn(deps.conn, (session) =>
     recordAudit(
       deps.core,
@@ -1014,12 +1129,28 @@ export async function exportContactsCsv(deps: ContactsDeps): Promise<string> {
   const { tenant } = assertCan(ctx, 'contacts.export', {
     constraints: { marketer_export_enabled: () => Boolean(org?.settings.marketerExportEnabled) },
   });
+  // SEC-004 (5c review C5c-06): at most 10 exports per organization per hour.
+  const recentExports = await deps.core.AuditLog.countDocuments({
+    organizationId: tenant.organizationId,
+    action: 'contacts.exported',
+    at: trusted({ $gte: new Date(deps.now().getTime() - 60 * 60 * 1000) }) as unknown as Date,
+  });
+  if (recentExports >= 10) {
+    throw new AppError('RATE_LIMITED', 'Too many exports in the last hour. Try again later.');
+  }
+  const total = await deps.contacts.Contact.countDocuments({
+    organizationId: tenant.organizationId,
+    erasedAt: notErased(),
+  });
+  if (total > 100_000) {
+    // Never truncate silently; larger exports arrive with the async export job (CRM-012).
+    throw new AppError('CONFLICT', 'This export is too large for a direct download');
+  }
   const docs = await deps.contacts.Contact.find({
     organizationId: tenant.organizationId,
     erasedAt: notErased(),
   })
     .sort({ _id: 1 })
-    .limit(100_000)
     .lean();
   const header = [
     'phone',

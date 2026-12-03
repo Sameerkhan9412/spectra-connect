@@ -12,6 +12,7 @@ export const dynamic = 'force-dynamic';
  */
 export async function GET(): Promise<Response> {
   const r = await getRequestContext();
+  if (r.kind === 'anonymous') return new Response('Sign in required', { status: 401 });
   if (r.kind !== 'ready') return new Response('Not found', { status: 404 });
   const rt = await getRuntime();
   try {

@@ -59,6 +59,7 @@ test('contacts: add, consent, opt-out, import with consent, export, erase', asyn
   await axeClean(page);
   await page.getByLabel('CSV file (required)').setInputFiles(csvPath);
   await page.getByLabel('utility').check();
+  await page.getByLabel('Date consent was given').fill('2026-11-15');
   await page.getByLabel('Evidence').fill('Checkout checkbox v3');
   await page.getByRole('button', { name: 'Check file' }).click();
   await expect(page.getByRole('heading', { name: 'Review before importing' })).toBeVisible();
