@@ -4,8 +4,8 @@
 |---|---|
 | Project | Spectra Connect (repo name `spectra-connect`, Spectra Technologies) |
 | Execution mode | Phase-wise (approval required at every gate) |
-| Current phase | 5 — Core features: increment **5d in progress** (mock WhatsApp adapter, webhooks, templates, queued import/export) |
-| Next step | 5d checkpoint, then 5e billing |
+| Current phase | 5 — Core features: increment **5d complete, awaiting approval** (mock WhatsApp adapter, webhooks, templates, queued import/export) |
+| Next step | 5e — billing (after 5d approval) |
 | Last updated | 03-12-2026 |
 
 ## Stack baseline (D-020; final choices at Gate 2)
@@ -32,7 +32,8 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | `project-management/PHASE5A_REPORT.md` | Phase 5a checkpoint report |
 | `docs/reviews/PHASE5A_SECURITY_REVIEW.md` | 5a security review (19 findings) |
 | `project-management/PHASE5B_REPORT.md` / `PHASE5C_REPORT.md` | 5b and 5c checkpoint reports |
-| `docs/reviews/PHASE5B_SECURITY_REVIEW.md` / `PHASE5C_SECURITY_REVIEW.md` | 5b (R1–R12) and 5c (C5c-01…12) security reviews |
+| `docs/reviews/PHASE5B_SECURITY_REVIEW.md` / `PHASE5C_SECURITY_REVIEW.md` / `PHASE5D_SECURITY_REVIEW.md` | 5b (R1–R12), 5c (C5c-01…12) and 5d (5d-01…15) security reviews |
+| `project-management/PHASE5D_REPORT.md` | 5d checkpoint report |
 | `docs/decisions/PHASE4_DECISIONS.md` | Phase 4 decisions D-040…D-043 (increment plan 5a–5i) |
 | `docs/decisions/PHASE3_DECISIONS.md` | Phase 3 / Gate 3 decisions D-035…D-039 |
 | `docs/ux/` | Phase 3: UX_SPEC, DESIGN_SYSTEM, WIREFRAMES, ACCESSIBILITY_PLAN, PHASE3_READINESS_REPORT |
@@ -58,7 +59,7 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | 03-12-2026 | CR-006 | Platform UI theme (owner request) implemented |
 | 03-12-2026 | Phase 5b | Completed and **approved** (D-045); security review findings handled in 5c |
 | 03-12-2026 | Phase 5c | Authorized; completed (commits `a696419`, `c27bf9b`); security review 12 findings, all fixed; **approved** (D-046) |
-| 03-12-2026 | Phase 5d | Authorized; in progress (mock provider only) |
+| 03-12-2026 | Phase 5d | Authorized (D-046); completed (commits `3ec872a`, `e21a25f`, `bfc243b`, `5ad4f50`); security review 15 findings, all addressed; **awaiting approval** |
 
 ## Blocked / open
 - B2 / PG-1: partner-managed billing eligibility (production blocker)
@@ -80,4 +81,4 @@ Windows Server 2022 Eval, 16 GB RAM · Node 24.22.1, npm 12.2.1, corepack 0.36.0
 - Phase 4: `pnpm verify` PASS (39 tests), E2E 10/10 PASS, audit clean; Atlas/Redis checks NOT EXECUTED (no credentials); CI NOT EXECUTED (no remote). Details: `project-management/PHASE4_REPORT.md`
 
 ## Next action
-User reviews the 5c checkpoint (`project-management/PHASE5C_REPORT.md`) → on approval, 5d starts: mock WhatsApp adapter, webhooks, templates, and moving import/export to queues. Optional anytime: provide MONGODB_URI and REDIS_URL in `.env.local`.
+User reviews the 5d checkpoint (`project-management/PHASE5D_REPORT.md`, 4 proposed decisions) → on approval, 5e (billing) starts. For local development run `pnpm dev:secrets` once. Optional anytime: provide MONGODB_URI and REDIS_URL in `.env.local`.
