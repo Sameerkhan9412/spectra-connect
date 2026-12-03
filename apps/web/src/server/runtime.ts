@@ -3,6 +3,7 @@ import { createAuth, type Auth } from '@spectra/auth';
 import { billingSettings, type ServerConfig } from '@spectra/config';
 import {
   createBillingDeps,
+  createCampaignDeps,
   ensureDefaultPlan,
   onCrossTenantAccess,
   registerContactModels,
@@ -12,6 +13,7 @@ import {
   secretBoxFromConfig,
   seedSyntheticPricing,
   type BillingDeps,
+  type CampaignDeps,
   type ContactsDeps,
   type CoreModels,
   type TenancyDeps,
@@ -42,6 +44,7 @@ export interface Runtime {
   contacts: ContactsDeps;
   whatsapp: WhatsAppDeps;
   billing: BillingDeps;
+  campaigns: CampaignDeps;
   /** GET handshake token for the webhook endpoint (WA-006). */
   webhookVerifyToken: string;
 }
@@ -175,6 +178,8 @@ async function createRuntime(): Promise<Runtime> {
     log,
   };
 
+  const campaigns = createCampaignDeps(whatsapp, billing);
+  if (config.APP_ENV !== 'production') await conn.syncIndexes();
   await db.collection('session_state').createIndex({ sessionId: 1 }, { unique: true });
   // Development fixtures: the provisional R1 plan and clearly synthetic message prices (only
   // with BILLING_ALLOW_SYNTHETIC_PRICING, which configuration refuses in production).
@@ -202,6 +207,7 @@ async function createRuntime(): Promise<Runtime> {
     contacts,
     whatsapp,
     billing,
+    campaigns,
     webhookVerifyToken: secret(config, 'META_WEBHOOK_VERIFY_TOKEN'),
   };
 }

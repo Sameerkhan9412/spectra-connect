@@ -19,7 +19,8 @@ import type {
  * |---|---|
  * | recipient ending 0429 | not accepted, retryable (throughput, 130429) |
  * | recipient ending 0026 | not accepted, permanent (undeliverable, 131026) |
- * | recipient ending 0408 | ambiguous (timeout after send) |
+ * | recipient ending 0408 | ambiguous (timeout after send); status webhooks still arrive, matched by callback data |
+ * | recipient ending 0131 | accepted, then a `failed` status after `sent` (not billable) |
  * | any other recipient | accepted with a deterministic `wamid.MOCK…` ID |
  * | template name containing `reject` | review outcome REJECTED (INVALID_FORMAT) |
  * | any other template | review outcome APPROVED |
@@ -31,6 +32,7 @@ export const MOCK_SCENARIOS = Object.freeze({
   throughputSuffix: '0429',
   undeliverableSuffix: '0026',
   ambiguousSuffix: '0408',
+  deliveryFailSuffix: '0131',
   rejectMarker: 'reject',
 });
 
@@ -259,6 +261,76 @@ export function metaTemplateCategoryPayload(args: {
               message_template_id: args.providerTemplateId,
               previous_category: args.previous.toUpperCase(),
               new_category: args.next.toUpperCase(),
+            },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+/**
+ * Status webhooks the mock "sends" after an outbound message (MSG-002, BILL-014): `sent`, then
+ * `delivered` with pricing (billable, category) or `failed` for the delivery-failure scenario.
+ * Field names follow Meta's statuses payload [VERIFY field-level shapes before live use].
+ */
+export function mockStatusSequence(args: { to: string; category: TemplateCategory }): {
+  status: 'sent' | 'delivered' | 'failed';
+  billable?: boolean;
+  category?: string;
+  errorCode?: string;
+}[] {
+  const digits = args.to.replace(/\D/g, '');
+  if (digits.endsWith(MOCK_SCENARIOS.deliveryFailSuffix)) {
+    return [{ status: 'sent' }, { status: 'failed', billable: false, errorCode: '131026' }];
+  }
+  return [
+    { status: 'sent', billable: true, category: args.category },
+    { status: 'delivered', billable: true, category: args.category },
+  ];
+}
+
+export function metaStatusPayload(args: {
+  wabaId?: string;
+  phoneNumberId: string;
+  providerMessageId: string;
+  recipient: string;
+  status: string;
+  at: Date;
+  callbackData?: string;
+  billable?: boolean;
+  category?: string;
+  errorCode?: string;
+}): object {
+  return {
+    object: 'whatsapp_business_account',
+    entry: [
+      {
+        ...(args.wabaId ? { id: args.wabaId } : {}),
+        changes: [
+          {
+            field: 'messages',
+            value: {
+              messaging_product: 'whatsapp',
+              metadata: { display_phone_number: '15550100', phone_number_id: args.phoneNumberId },
+              statuses: [
+                {
+                  id: args.providerMessageId,
+                  status: args.status,
+                  timestamp: ts(args.at),
+                  recipient_id: args.recipient,
+                  ...(args.callbackData ? { biz_opaque_callback_data: args.callbackData } : {}),
+                  ...(args.billable !== undefined || args.category
+                    ? {
+                        pricing: {
+                          ...(args.billable !== undefined ? { billable: args.billable } : {}),
+                          ...(args.category ? { category: args.category } : {}),
+                        },
+                      }
+                    : {}),
+                  ...(args.errorCode ? { errors: [{ code: Number(args.errorCode) }] } : {}),
+                },
+              ],
             },
           },
         ],

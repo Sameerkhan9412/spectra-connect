@@ -8,6 +8,17 @@ import { submitRefund } from '../billing/refunds';
 import { expireReservationLines } from '../billing/reservations';
 import { runSubscriptionRenewals } from '../billing/subscriptions';
 import type { BillingDeps } from '../billing/wallet';
+import type { CampaignDeps } from '../campaigns/deps';
+import {
+  finishCancelled,
+  maybeFinanciallyClose,
+  runBatch,
+  runCampaignMaintenance,
+  runLaunch,
+  runRepricing,
+  settlePending,
+} from '../campaigns/engine';
+import { deliverMockMetaWebhook } from '../campaigns/factory';
 import { purgeExportFile, runExportJob } from '../contacts/queued';
 import { commitImport } from '../contacts/service';
 import { runWithContext, systemTenantContext, type RequestContext } from '../context';
@@ -21,6 +32,8 @@ export interface JobDeps {
   tenancy: TenancyDeps;
   /** Optional so test harnesses without billing can build handlers; the worker always passes it. */
   billing?: BillingDeps;
+  /** Campaign engine (5f); optional for test harnesses that do not run campaigns. */
+  campaigns?: CampaignDeps;
 }
 
 const str = (p: Record<string, unknown>, k: string): string => {
@@ -68,7 +81,63 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
     if (!deps.billing) throw new PermanentJobError('billing is not configured in this process');
     return deps.billing;
   };
+  const campaigns = (): CampaignDeps => {
+    if (!deps.campaigns)
+      throw new PermanentJobError('campaigns are not configured in this process');
+    return deps.campaigns;
+  };
+  const corr = (ev: { _id: Types.ObjectId }) => `outbox:${ev._id.toString()}`;
   return Object.freeze({
+    // ------------------------------------------------------------------ campaigns (5f)
+    'campaign.launch': (p, ev) =>
+      runLaunch(
+        campaigns(),
+        {
+          organizationId: orgOf(p),
+          campaignId: str(p, 'campaignId'),
+          attemptId: str(p, 'attemptId'),
+          by: str(p, 'by'),
+        },
+        corr(ev),
+      ),
+    'campaign.run': (p, ev) =>
+      runBatch(
+        campaigns(),
+        { organizationId: orgOf(p), campaignId: str(p, 'campaignId') },
+        corr(ev),
+      ),
+    'campaign.finish': (p, ev) =>
+      finishCancelled(
+        campaigns(),
+        { organizationId: orgOf(p), campaignId: str(p, 'campaignId') },
+        corr(ev),
+      ),
+    'campaign.reprice': (p, ev) =>
+      runRepricing(
+        campaigns(),
+        { organizationId: orgOf(p), campaignId: str(p, 'campaignId') },
+        corr(ev),
+      ),
+    'campaign.check_close': async (p, ev) => {
+      const org = orgOf(p);
+      const id = str(p, 'campaignId');
+      if (!Types.ObjectId.isValid(id)) throw new PermanentJobError('bad payload: campaignId');
+      await runWithContext(systemTenantContext('campaign-runner', org, corr(ev)), () =>
+        maybeFinanciallyClose(campaigns(), org, new Types.ObjectId(id)),
+      );
+    },
+    'billing.settle': async (p, ev) => {
+      await settlePending(campaigns(), orgOf(p), corr(ev));
+    },
+    'campaigns.maintenance': async () => {
+      await runCampaignMaintenance(campaigns());
+    },
+    'mock.meta_webhook': async (p) => {
+      const r = await deliverMockMetaWebhook(deps.wa, p);
+      if (r.status === 'rejected')
+        throw new PermanentJobError(`mock delivery rejected: ${r.reason}`);
+    },
+
     // ------------------------------------------------------------------ billing (5e)
     'payments.webhook_process': (p) =>
       processPaymentWebhook(billing(), str(p, 'eventId'), str(p, 'providerEventId')),

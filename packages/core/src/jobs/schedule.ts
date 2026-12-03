@@ -6,6 +6,7 @@ import { enqueue, type OutboxModel } from './outbox';
  * restarts never run a bucket twice. MongoDB is the source of truth, as for all outbox work.
  */
 const RECURRING: readonly { type: string; everyMs: number }[] = [
+  { type: 'campaigns.maintenance', everyMs: 60_000 },
   { type: 'payments.sweep', everyMs: 5 * 60_000 },
   { type: 'subscriptions.renewals', everyMs: 60 * 60_000 },
   { type: 'billing.expire_lines', everyMs: 60 * 60_000 },

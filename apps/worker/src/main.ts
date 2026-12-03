@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { billingSettings, ConfigError, loadServerConfig, type ServerConfig } from '@spectra/config';
 import {
   createBillingDeps,
+  createCampaignDeps,
   createJobHandlers,
   onCrossTenantAccess,
   registerContactModels,
@@ -9,6 +10,7 @@ import {
   registerOutboxModel,
   registerWhatsAppModels,
   registerBillingModels,
+  registerCampaignModels,
   runDueEvents,
   safeErrorText,
   scheduleRecurringJobs,
@@ -81,6 +83,7 @@ async function main(): Promise<void> {
   const wa = registerWhatsAppModels(conn);
   const outbox = registerOutboxModel(conn);
   registerBillingModels(conn);
+  registerCampaignModels(conn);
   if (config.APP_ENV !== 'production') await conn.syncIndexes();
   onCrossTenantAccess((info) => log.info({ crossTenant: info }, 'cross-tenant access'));
 
@@ -102,22 +105,26 @@ async function main(): Promise<void> {
     settings: billingSettings(config),
     log,
   });
+  const waDeps = {
+    conn,
+    core,
+    wa,
+    outbox,
+    contacts,
+    provider: createWhatsAppProvider(config.WHATSAPP_PROVIDER),
+    providerName: config.WHATSAPP_PROVIDER,
+    box,
+    now,
+    metaAppSecret: required(config, 'META_APP_SECRET'),
+    log,
+  };
+  // Campaign engine (5f); also wires message-status and template-category webhook effects.
+  const campaigns = createCampaignDeps(waDeps, billing);
   const handlers = createJobHandlers({
     billing,
+    campaigns,
     tenancy: { conn, models: core, now, tokenKey, onAccessReduced: () => Promise.resolve() },
-    wa: {
-      conn,
-      core,
-      wa,
-      outbox,
-      contacts,
-      provider: createWhatsAppProvider(config.WHATSAPP_PROVIDER),
-      providerName: config.WHATSAPP_PROVIDER,
-      box,
-      now,
-      metaAppSecret: required(config, 'META_APP_SECRET'),
-      log,
-    },
+    wa: waDeps,
   });
 
   // Recurring jobs are enqueued at most every 30 s; each runs once per time bucket (dedup key).

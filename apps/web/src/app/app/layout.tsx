@@ -46,7 +46,6 @@ const NAV: {
     label: 'Campaigns',
     action: 'campaigns.view',
     icon: MegaphoneIcon,
-    soon: true,
   },
   {
     href: '/app/billing',

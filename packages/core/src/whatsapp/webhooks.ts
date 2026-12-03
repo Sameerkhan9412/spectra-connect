@@ -196,7 +196,7 @@ async function processChange(
   correlationId: string,
 ): Promise<{ result: Outcome; organizationId?: Types.ObjectId }> {
   if (change.kind === 'unknown') return { result: 'ignored' };
-  if (change.kind === 'message_status') return { result: 'deferred' }; // outbound messages: 5f
+  if (change.kind === 'message_status' && !deps.hooks?.messageStatus) return { result: 'deferred' };
   const mapping = await resolveOrg(deps, change, correlationId);
   if (!mapping) return { result: 'quarantined' };
   const { organizationId } = mapping;
@@ -219,6 +219,21 @@ async function processChange(
         }
       };
       switch (change.kind) {
+        case 'message_status': {
+          // MSG-002/003, BILL-014 (5f): message status and billing, inside this transaction.
+          if (!mapping.numberId) return 'quarantined';
+          if (!(await claim('status'))) return 'duplicate';
+          const r = await deps.hooks!.messageStatus!(
+            session,
+            ctx,
+            {
+              organizationId,
+              numberId: mapping.numberId,
+            },
+            change,
+          );
+          return r === 'parked' ? 'deferred' : r;
+        }
         case 'template_status':
         case 'template_category':
           if (!(await claim('template'))) return 'duplicate';
@@ -299,7 +314,8 @@ async function applyTemplateChange(
       { session },
     ).lean();
   } else {
-    // TPL-008: record the provider's category. Pausing campaigns and re-pricing arrive in 5f/5e.
+    // TPL-008: record the provider's category and pause campaigns that use the template
+    // (re-pricing runs on resume).
     res = await deps.wa.Template.findOneAndUpdate(
       filter,
       {
@@ -308,6 +324,9 @@ async function applyTemplateChange(
       },
       { session },
     ).lean();
+    if (res && deps.hooks?.templateCategoryChanged) {
+      await deps.hooks.templateCategoryChanged(session, organizationId, res._id);
+    }
   }
   if (!res) return 'unmatched';
   await recordAudit(

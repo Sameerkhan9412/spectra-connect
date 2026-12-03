@@ -2,16 +2,17 @@ import { isDuplicateKeyError, trusted, withTxn } from '@spectra/database';
 import { AppError } from '@spectra/shared-types';
 import {
   mockProvisionNumber,
+  type NormalizedEvent,
   type ProviderAccountRef,
   type ProviderName,
   type WhatsAppProvider,
 } from '@spectra/whatsapp';
 import { randomBytes } from 'node:crypto';
-import { Types, type Connection } from 'mongoose';
+import { Types, type ClientSession, type Connection } from 'mongoose';
 import { recordAudit } from '../audit';
 import { assertCan } from '../authz/policy';
 import type { ContactsDeps } from '../contacts/service';
-import { currentContext } from '../context';
+import { currentContext, type RequestContext } from '../context';
 import type { OutboxModel } from '../jobs/outbox';
 import type { CoreModels } from '../models';
 import type { SecretBox } from '../secret-box';
@@ -31,6 +32,22 @@ export interface WhatsAppDeps {
   /** Verifies webhook signatures; with the mock provider it also signs simulated deliveries. */
   metaAppSecret: string;
   log?: { warn(obj: object, msg: string): void; info(obj: object, msg: string): void };
+  /** Effects owned by other modules (campaigns, 5f), called inside the webhook transaction. */
+  hooks?: WebhookHooks;
+}
+
+export interface WebhookHooks {
+  messageStatus?: (
+    session: ClientSession,
+    ctx: RequestContext,
+    mapping: { organizationId: Types.ObjectId; numberId: Types.ObjectId },
+    change: Extract<NormalizedEvent, { kind: 'message_status' }>,
+  ) => Promise<'applied' | 'parked' | 'ignored'>;
+  templateCategoryChanged?: (
+    session: ClientSession,
+    organizationId: Types.ObjectId,
+    templateId: Types.ObjectId,
+  ) => Promise<number>;
 }
 
 /** Numbers that still map to the organization (WA-004 partial index). */

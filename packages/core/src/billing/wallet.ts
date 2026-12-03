@@ -164,10 +164,66 @@ export async function postInTxn(
   ops: readonly Op[],
   meta: PostMeta,
 ): Promise<PostResult> {
+  if (ops.length !== 1) {
+    // Several ops under one key would share follow-up keys; use postItemsInTxn instead.
+    return postItemsInTxn(
+      deps,
+      session,
+      wallet,
+      ops.map((op, i) => ({
+        op,
+        idempotencyKey: i === 0 ? meta.idempotencyKey : `${meta.idempotencyKey}@${i}`,
+        ref: meta.ref,
+      })),
+      meta.ctx,
+      meta.reason,
+    );
+  }
+  return postItemsInTxn(
+    deps,
+    session,
+    wallet,
+    [{ op: ops[0]!, idempotencyKey: meta.idempotencyKey, ref: meta.ref }],
+    meta.ctx,
+    meta.reason,
+  );
+}
+
+export interface PostItem {
+  op: Op;
+  /** Unique per wallet (e.g. `settle:{messageId}`); outstanding follow-ups get `#i:TYPE`. */
+  idempotencyKey: string;
+  ref: { kind: string; id: string; label?: string };
+}
+
+/**
+ * Posts several independently keyed items in one transaction (batched settlement and releases,
+ * BILLING_DESIGN §5.1): one ledger entry per item (plus outstanding-rule follow-ups) and a
+ * single version-matched wallet update.
+ */
+export async function postItemsInTxn(
+  deps: BillingDeps,
+  session: ClientSession,
+  wallet: WalletDoc,
+  items: readonly PostItem[],
+  ctx: RequestContext,
+  reason?: string,
+): Promise<PostResult> {
   const before = balancesOf(wallet);
-  let result: { postings: Posting[]; after: Balances };
+  const postings: { p: Posting; key: string; ref: PostItem['ref'] }[] = [];
+  let cur = before;
   try {
-    result = postAll(before, ops);
+    for (const item of items) {
+      const r = postAll(cur, [item.op]);
+      r.postings.forEach((p, i) =>
+        postings.push({
+          p,
+          key: i === 0 ? item.idempotencyKey : `${item.idempotencyKey}#${i}:${p.type}`,
+          ref: item.ref,
+        }),
+      );
+      cur = r.after;
+    }
   } catch (err) {
     if (err instanceof PostingError) {
       if (err.code === 'INSUFFICIENT_FUNDS')
@@ -178,10 +234,12 @@ export async function postInTxn(
     }
     throw err;
   }
+  const result = { postings: postings.map((x) => x.p), after: cur };
+  const meta = { ctx, ...(reason ? { reason } : {}) };
   const actor = actorRef(meta.ctx.actor);
   const firstSeq = wallet.ledgerSeq + 1;
   const now = deps.now();
-  const docs = result.postings.map((p, i) => ({
+  const docs = postings.map(({ p, key, ref }, i) => ({
     organizationId: wallet.organizationId,
     walletId: wallet._id,
     seq: firstSeq + i,
@@ -189,12 +247,13 @@ export async function postInTxn(
     amountPaise: p.amount,
     deltas: toStored(p.deltas),
     balancesAfter: toStored(p.after),
-    idempotencyKey: i === 0 ? meta.idempotencyKey : `${meta.idempotencyKey}#${i}:${p.type}`,
-    ref: meta.ref,
+    idempotencyKey: key,
+    ref,
     actor,
     ...(meta.reason ? { reason: meta.reason.slice(0, 500) } : {}),
     createdAt: now,
   }));
+  if (docs.length === 0) return { ...result, firstSeq, wallet };
   await deps.billing.LedgerEntry.insertMany(docs, { session, ordered: true });
 
   // BILL-017: one alert per downward crossing of the threshold; reset when back above it.
