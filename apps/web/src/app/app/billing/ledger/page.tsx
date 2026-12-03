@@ -105,7 +105,9 @@ export default async function LedgerPage({ searchParams }: { searchParams: Promi
       </Card>
       {error && <Alert tone="danger">{error}</Alert>}
       <Card className="p-0">
-        {/* Scrollable on small screens; focusable so keyboard users can scroll it (axe). */}
+        {/* Scrollable on small screens; focusable so keyboard users can scroll it (WCAG 2.1.1,
+            axe scrollable-region-focusable), which jsx-a11y does not know about. */}
+        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
         <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Ledger entries">
           <table className="w-full min-w-[640px] text-sm">
             <caption className="sr-only">Wallet ledger, newest first</caption>
