@@ -4,8 +4,8 @@
 |---|---|
 | Project | Spectra Connect (repo name `spectra-connect`, Spectra Technologies) |
 | Execution mode | Phase-wise (approval required at every gate) |
-| Current phase | 2 — Architecture: **complete, stopped at Gate 2 awaiting approval** |
-| Next phase | 3 — UI/UX (only after Gate 2 approval) |
+| Current phase | 3 — UI/UX: **in progress** (stop at the Phase 3 approval checkpoint) |
+| Next phase | 4 — Foundation (only after Phase 3 approval and Gate 3 readiness) |
 | Last updated | 02-12-2026 |
 
 ## Stack baseline (D-020; final choices at Gate 2)
@@ -20,7 +20,8 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | `CLAUDE.md` | Session instructions |
 | `docs/discovery/PHASE0_DISCOVERY_REPORT.md` | Phase 0 deliverable |
 | `docs/decisions/PHASE0_DECISIONS.md` | User decisions D-001…D-021 |
-| `docs/decisions/GATE1_DECISIONS.md` | Gate 1 decisions D-022…D-027 |
+| `docs/decisions/GATE1_DECISIONS.md` | Gate 1 decisions D-022…D-027 + change control CR-001…003 |
+| `docs/decisions/GATE2_DECISIONS.md` | Gate 2 decisions D-028…D-034 |
 | `docs/requirements/PRD.md` | Product requirements, journeys, 59 stories |
 | `docs/requirements/SRS.md` | 280 requirements, business rules, NFRs, failure scenarios, assumptions, unresolved decisions |
 | `docs/requirements/PERMISSION_MATRIX.md` | Role × resource × action |
@@ -38,12 +39,13 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | 02-12-2026 | Phase 1 | Authorized; completed |
 | 02-12-2026 | Gate 1 | **PASSED**: approved with proposed defaults (D-022…D-027, `docs/decisions/GATE1_DECISIONS.md`) |
 | 02-12-2026 | Phase 2 | Authorized; completed |
-| — | Gate 2 | Pending user review (`docs/architecture/GATE2_READINESS_REPORT.md`) |
+| 02-12-2026 | Gate 2 | **PASSED**: approved with proposed defaults (D-028…D-034, `docs/decisions/GATE2_DECISIONS.md`) |
+| 02-12-2026 | Phase 3 | Authorized; in progress |
+| — | Phase 3 checkpoint | Pending |
 
 ## Blocked / open
 - B2 / PG-1: partner-managed billing eligibility (production blocker)
 - PG-2/PG-4: legal and tax review (production blocker)
-- Gate 2 decisions pending: G2-1 billing mode / Meta partner path, G2-2 dev Redis provider, ADR approval (esp. ADR-004 Better Auth), U-21 proposal, user_preferences handling, CR-001/CR-002/CR-003 confirmation
 - Re-check of the 20 architecture-review fixes: NOT EXECUTED (recommended before Gate 3)
 
 ## Environment facts (verified 02-12-2026)
@@ -58,4 +60,4 @@ Windows Server 2022 Eval, 16 GB RAM · Node 24.22.1, npm 12.2.1, corepack 0.36.0
 - No application tests exist yet.
 
 ## Next action
-User reviews Gate 2 → on approval, start Phase 3 (UI/UX specification) and stop at the Phase 3 approval checkpoint. No implementation before Gate 3.
+Phase 3: re-check of architecture-review fixes (background) → UX spec, design system, screen specs, accessibility plan in `docs/ux/` → independent UX review → Phase 3 checkpoint report; stop. No implementation before Gate 3.

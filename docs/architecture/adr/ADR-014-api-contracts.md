@@ -1,6 +1,6 @@
 # ADR-014: Zod-first contracts with generated OpenAPI 3.1
 
-**Status:** Proposed · **Date:** 02-12-2026 · **Requirements:** API-001/005, SEC-002
+**Status:** Accepted (Gate 2, D-031) · **Date:** 02-12-2026 · **Requirements:** API-001/005, SEC-002
 
 ## Decision
 - Request/response schemas are defined once in Zod (`packages/validation`), used for runtime validation in handlers and jobs, and converted to OpenAPI 3.1 for the public API (R2) with a generator (library chosen in Phase 4).

@@ -1,6 +1,6 @@
 # ADR-009: Subscription payments via per-period Razorpay Orders in R1
 
-**Status:** Proposed · **Date:** 02-12-2026 · **Requirements:** BILL-002/003, SM-004, U-08; PROVIDER_FACTS P1–P4
+**Status:** Accepted (Gate 2, D-031) · **Date:** 02-12-2026 · **Requirements:** BILL-002/003, SM-004, U-08; PROVIDER_FACTS P1–P4
 
 ## Context
 ₹1,999/month per org (GST-exclusive, provisional). Razorpay offers Orders (one-off payments) and a Subscriptions API (plans, mandates via card/UPI AutoPay/eMandate, events authenticated, activated, charged, pending, halted, …). UPI AutoPay limits were not verified.

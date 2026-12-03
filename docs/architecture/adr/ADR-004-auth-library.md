@@ -1,6 +1,6 @@
 # ADR-004: Better Auth for identity; own tenancy and authorization
 
-**Status:** Proposed · **Date:** 02-12-2026 · **Requirements:** AUTH-001…014, TEN-002/004, SEC-001, D-017; PROVIDER_FACTS A1–A3
+**Status:** Accepted (Gate 2, D-031) · **Date:** 02-12-2026 · **Requirements:** AUTH-001…014, TEN-002/004, SEC-001, D-017; PROVIDER_FACTS A1–A3
 
 ## Context
 D-017 asked for a comparison of Auth.js and Better Auth at Gate 2. Requirements: email + password with argon2id, email verification, reset, TOTP MFA with recovery codes, revocable DB sessions with revocation within 60 s, re-auth for sensitive actions, brute-force protection, MongoDB storage.

@@ -1,6 +1,6 @@
 # ADR-013: Transactional outbox in MongoDB with BullMQ delivery
 
-**Status:** Proposed · **Date:** 02-12-2026 · **Requirements:** MSG-004/005, NFR-013/014/015, FS-31/48/50/51
+**Status:** Accepted (Gate 2, D-031) · **Date:** 02-12-2026 · **Requirements:** MSG-004/005, NFR-013/014/015, FS-31/48/50/51
 
 ## Context
 Side effects (sends, notifications, realtime events) must not be lost or duplicated when processes or Redis fail. Redis is a delivery mechanism, not a source of truth (A10.2).

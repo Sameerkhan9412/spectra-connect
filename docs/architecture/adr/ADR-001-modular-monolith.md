@@ -1,6 +1,6 @@
 # ADR-001: Modular monolith with separate web and worker processes
 
-**Status:** Proposed · **Date:** 02-12-2026 · **Requirements:** NFR-016, NFR-021, D-020
+**Status:** Accepted (Gate 2, D-031) · **Date:** 02-12-2026 · **Requirements:** NFR-016, NFR-021, D-020
 
 ## Context
 One developer, 228 R1 Must requirements, strong consistency needs around money, and D-020 asks for a modular monolith with independent workers.

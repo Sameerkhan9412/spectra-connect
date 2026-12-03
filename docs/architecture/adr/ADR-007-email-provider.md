@@ -1,6 +1,6 @@
 # ADR-007: Email adapter with a dev sink; vendor chosen in Phase 6
 
-**Status:** Proposed · **Date:** 02-12-2026 · **Requirements:** NOTIF-001, FS-46, U-16, A-09
+**Status:** Accepted (Gate 2, D-031) · **Date:** 02-12-2026 · **Requirements:** NOTIF-001, FS-46, U-16, A-09
 
 ## Context
 Account emails (verification, invitations, resets, alerts) are required. Dev and test must not send real email (NOTIF-001). No vendor facts were verified in this phase.

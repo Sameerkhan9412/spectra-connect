@@ -1,6 +1,6 @@
 # ADR-002: pnpm workspaces + Turborepo monorepo
 
-**Status:** Proposed · **Date:** 02-12-2026 · **Requirements:** NFR-021, D-015 (pnpm via Corepack authorized for Phase 4), master prompt A10.2
+**Status:** Accepted (Gate 2, D-031) · **Date:** 02-12-2026 · **Requirements:** NFR-021, D-015 (pnpm via Corepack authorized for Phase 4), master prompt A10.2
 
 ## Context
 Two apps share many packages (domain, adapters, validation, UI). The master prompt proposes pnpm + Turborepo, "subject to review".

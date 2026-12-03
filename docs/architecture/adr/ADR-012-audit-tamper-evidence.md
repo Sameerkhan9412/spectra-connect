@@ -1,6 +1,6 @@
 # ADR-012: Audit tamper evidence with daily hash digests
 
-**Status:** Proposed · **Date:** 02-12-2026 · **Requirements:** AUDIT-003, BR-002, THREAT_MODEL T25
+**Status:** Accepted (Gate 2, D-031) · **Date:** 02-12-2026 · **Requirements:** AUDIT-003, BR-002, THREAT_MODEL T25
 
 ## Context
 AUDIT-003 asks to evaluate hash-chaining. A per-entry hash chain (`prevHash`) serializes all audit writes per scope, adding contention to every audited action.

@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Project | Spectra Connect |
-| Phase | 2 — Architecture (complete, awaiting approval) |
+| Phase | 2 — Architecture: **Gate 2 PASSED 02-12-2026** (D-028…D-034, `docs/decisions/GATE2_DECISIONS.md`) |
 | Date | 02-12-2026 |
 | Recommendation | **Approve Gate 2** with the decisions in §4. The independent review verdict was 'Ready for Gate 2 after fixes'; all 20 findings are applied (re-check of those fixes not yet executed) |
 

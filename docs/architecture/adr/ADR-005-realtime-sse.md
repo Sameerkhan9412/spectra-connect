@@ -1,6 +1,6 @@
 # ADR-005: Realtime via Server-Sent Events + Redis pub/sub
 
-**Status:** Proposed · **Date:** 02-12-2026 · **Requirements:** INBOX-002, NFR-005, AUTH-007, U-15, A-12
+**Status:** Accepted (Gate 2, D-031) · **Date:** 02-12-2026 · **Requirements:** INBOX-002, NFR-005, AUTH-007, U-15, A-12
 
 ## Context
 The shared inbox needs server→client updates within 3 s (p95). Client→server actions (reply, assign) are ordinary authorized HTTP requests. Revoked sessions must lose their stream within 60 s.

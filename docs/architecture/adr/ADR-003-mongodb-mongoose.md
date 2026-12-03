@@ -1,6 +1,6 @@
 # ADR-003: MongoDB access with Mongoose, transactions and an in-process replica set for tests
 
-**Status:** Proposed · **Date:** 02-12-2026 · **Requirements:** BILL-010, TEN-007, NFR-016, D-012, D-020; PROVIDER_FACTS D1–D4
+**Status:** Accepted (Gate 2, D-031) · **Date:** 02-12-2026 · **Requirements:** BILL-010, TEN-007, NFR-016, D-012, D-020; PROVIDER_FACTS D1–D4
 
 ## Context
 MongoDB is mandatory (no database replacement without approval). Money operations need multi-document transactions on a replica set. Atlas Free gives a 3-node replica set but only 0.5 GB, 100 ops/s and no backups (verified 02-12-2026), so it is suitable only for development. Tests must exercise real transactions.

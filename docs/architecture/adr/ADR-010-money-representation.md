@@ -1,6 +1,6 @@
 # ADR-010: Integer money: paise, micro-paise and basis points
 
-**Status:** Proposed · **Date:** 02-12-2026 · **Requirements:** BR-004, BILL-022/023
+**Status:** Accepted (Gate 2, D-031) · **Date:** 02-12-2026 · **Requirements:** BR-004, BILL-022/023
 
 ## Decision
 - Wallet, ledger, orders, payments, refunds: **paise** stored as MongoDB `Long` (Int64), handled as TypeScript `bigint` in `packages/billing-math` and the billing module. JSON APIs serialize amounts as integer strings or safe integers with an explicit `…Paise` suffix (values stay far below 2^53, but the type stays explicit).

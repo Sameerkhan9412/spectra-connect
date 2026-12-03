@@ -1,6 +1,6 @@
 # ADR-006: Redis provider for development
 
-**Status:** Proposed, **decision needed from you (Gate 2 item G2-2)** · **Date:** 02-12-2026 · **Requirements:** NFR-013, SEC-006, D-012; PROVIDER_FACTS Q1–Q3
+**Status:** Accepted (Gate 2, D-030: option 1) · **Date:** 02-12-2026 · **Requirements:** NFR-013, SEC-006, D-012; PROVIDER_FACTS Q1–Q3
 
 ## Context
 BullMQ needs Redis ≥ 6.2 with `maxmemory-policy noeviction` (verified). D-012 chose cloud dev services and asked us to verify Redis for BullMQ (TLS, limits, eviction). Verified 02-12-2026:

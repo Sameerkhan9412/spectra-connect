@@ -1,6 +1,6 @@
 # ADR-011: Message archival and body redaction
 
-**Status:** Proposed · **Date:** 02-12-2026 · **Requirements:** NFR-016, PRIV-004, D-026 (retention provisional)
+**Status:** Accepted (Gate 2, D-031) · **Date:** 02-12-2026 · **Requirements:** NFR-016, PRIV-004, D-026 (retention provisional)
 
 ## Context
 ~36.5 M messages/year at D-011 load. Bodies are retained 12 months (D-026, provisional), metadata longer for billing and reporting.
