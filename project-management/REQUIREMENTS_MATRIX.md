@@ -7,9 +7,9 @@ Test levels: U unit · I integration · E e2e · S security · C concurrency · 
 
 ## Summary
 
-- Requirements: **280** · User stories: **59** · Cross-reference errors: **0**
-- By release/priority: R1 Could: 1, R1 Must: 228, R1 Should: 17, R2 Could: 1, R2 Must: 31, R2 Should: 2
-- By module: ADMIN: 10, API: 9, AUDIT: 3, AUTH: 14, AUTO: 11, BILL: 24, BR: 29, CAM: 17, CRM: 15, HOOK: 3, INBOX: 11, INV: 2, MEDIA: 12, MSG: 9, NFR: 22, NOTIF: 2, OTP: 4, PLAT: 5, PRIV: 8, REPORT: 7, SEC: 13, SM: 8, TEN: 12, TEST: 9, TPL: 7, WA: 14
+- Requirements: **281** · User stories: **59** · Cross-reference errors: **0**
+- By release/priority: R1 Could: 1, R1 Must: 229, R1 Should: 17, R2 Could: 1, R2 Must: 31, R2 Should: 2
+- By module: ADMIN: 10, API: 9, AUDIT: 3, AUTH: 14, AUTO: 11, BILL: 24, BR: 29, CAM: 17, CRM: 15, HOOK: 3, INBOX: 11, INV: 2, MEDIA: 12, MSG: 9, NFR: 22, NOTIF: 2, OTP: 4, PLAT: 5, PRIV: 8, REPORT: 7, SEC: 13, SM: 9, TEN: 12, TEST: 9, TPL: 7, WA: 14
 
 ## Matrix
 
@@ -211,6 +211,7 @@ Test levels: U unit · I integration · E e2e · S security · C concurrency · 
 | SM-003 | R1 | Must | US-052 | SRS SM-003 AC | docs/specifications/<module>.md (Phase 2+) | T-SM-003 [U,C] | — | Specified |
 | SM-004 | R1 | Must | US-060, US-064 | SRS SM-004 AC | docs/specifications/<module>.md (Phase 2+) | T-SM-004 [U] | — | Specified |
 | SM-005 | R1 | Must | US-061, US-065 | SRS SM-005 AC | docs/specifications/<module>.md (Phase 2+) | T-SM-005 [U,C] | — | Specified |
+| SM-009 | R1 | Must | US-061, US-065, US-093 | SRS SM-009 AC | docs/specifications/<module>.md (Phase 2+) | T-SM-009 [U,C] | — | Specified |
 | SM-006 | R1 | Must | US-070 | SRS SM-006 AC | docs/specifications/<module>.md (Phase 2+) | T-SM-006 [U] | — | Specified |
 | SM-007 | R1 | Must | US-031 | SRS SM-007 AC | docs/specifications/<module>.md (Phase 2+) | T-SM-007 [U] | — | Specified |
 | SM-008 | R1 | Must | US-005, US-090 | SRS SM-008 AC | docs/specifications/<module>.md (Phase 2+) | T-SM-008 [U] | — | Specified |

@@ -9,7 +9,7 @@
 | Reviewer verdict | "Ready for Gate 1 after fixes": no architectural rework needed |
 | Findings | 25 (2 Critical, 12 High, 9 Medium, 1 Low, 1 suggestion-only) |
 | Disposition | All 25 accepted and applied to the documents on 02-12-2026 |
-| Re-review of fixes | **NOT EXECUTED.** Fixes were applied by the author; only the automated cross-reference check was re-run (0 errors). An independent re-review is recommended at the start of Phase 2. |
+| Re-review of fixes | **EXECUTED 02-12-2026** by a second independent subagent (read-only): 24 FIXED, 1 PARTIAL (RV-21), 11 new findings NF-01…NF-11 (2 High, 6 Medium, 3 Low), all applied as change CR-001 (see below). A re-check of the CR-001 edits is part of the Phase 2 architecture review. |
 
 ## Findings and dispositions
 
@@ -43,3 +43,23 @@
 
 ## Items the reviewer praised (kept as-is)
 VERIFY/legal markers and production gates; core wallet design (atomic reservation, append-only ledger, paise/bps, snapshots); honest `unknown` handling with outbox; tenant derivation from server-side sources only; media fail-closed pipeline and SSRF rules.
+
+## Re-review (02-12-2026) and change CR-001
+
+Verdict: "24 of the 25 fixes are applied, and RV-21 is partial. The fixes introduced state-machine gaps (NF-01, NF-02) and money-model ambiguities (NF-03…NF-06) that should be fixed before the Gate 2 data design. None of them needs architectural rework."
+
+| ID | Sev | Finding | Resolution (CR-001, applied 02-12-2026) |
+|---|---|---|---|
+| NF-01 | High | SM-005 mixed order and payment states; refunds/disputes impossible from `credited`; no repeated partial refunds; no late capture after expiry | SM-005 rewritten as order SM (incl. expired/failed→paid); new **SM-009** payment SM with refund_pending, partially_refunded, disputed |
+| NF-02 | High | No `scheduled→paused` although TEN-009/WA-010 pause scheduled campaigns | SM-001: scheduled→paused and paused→scheduled / failed_missed / failed_insufficient_funds |
+| NF-03 | Medium | `failed_unreconciled` missing from MSG-002, no exit; late settlement after release not modelled | MSG-002 state list; SM-002 exit transition; SM-003 + BILL-016 late settlement with the same per-message key, without reopening the line |
+| NF-04 | Medium | `pending_reconciliation` trigger and fund status unclear | SM-003: entered when the message becomes unknown, funds stay held, released at window expiry |
+| NF-05 | Medium | Refunds/disputes could debit the GST portion from the wallet; subscription disputes touched the wallet | BILL-019 credit-portion mapping + proportional tax [NEEDS LEGAL REVIEW]; BILL-021 credit-portion holds; subscription disputes never touch the wallet |
+| NF-06 | Medium | Ledger signs undefined; stale BR-002/BILL-010/§5 text | §5 normative posting table with per-bucket deltas and total effect; BR-002 and BILL-010 updated; §5 ranges fixed |
+| NF-07 | Medium | API scopes vs UI matrix; TEN-004 rationale wrong about API-key powers | PERMISSION_MATRIX states API capability is deliberately separate; TEN-004 rationale corrected |
+| NF-08 | Medium | §4.1 allowed authentication templates on utility-only consent | §4.1 evaluated per consent scope; CRM-009 opt-out sets all scopes |
+| NF-09 | Low | SM-006 missing quarantined→rejected and public promotion | SM-006 updated |
+| NF-10 | Low | Admin suspend/remove scope unclear; PRD persona conflicted | TEN-004, PERMISSION_MATRIX and PRD persona aligned |
+| NF-11 | Low | "outstanding_charge" vs "outstanding"; hold-release and refund-while-outstanding rules; HOOK-002 replay window | Term unified (BR-011, FS-15/18); outstanding rule in §5; refunds blocked while outstanding > 0; HOOK-002 ±5 min |
+
+Traceability regenerated after CR-001: 281 requirements, 59 stories, 0 errors.

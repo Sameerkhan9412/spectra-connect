@@ -46,7 +46,7 @@ SMBs, ecommerce brands and support teams want WhatsApp's reach. Using the Meta C
 |---|---|---|
 | `platform_super_admin` | Spectra operations staff | Manage tenants, plans, pricing versions, reconciliation, incidents, refunds and adjustments. Fully audited. |
 | `organization_owner` | Business founder or manager | Sign up, subscribe, connect WhatsApp, manage team, owns billing and data. |
-| `organization_admin` | Operations lead | Manage team (except owners), settings, templates, campaigns and inbox. |
+| `organization_admin` | Operations lead | Manage marketer and support-agent members, settings, templates, campaigns and inbox. |
 | `marketer` | Marketing executive | Contacts, segments, templates and campaigns; sees cost estimates. |
 | `support_agent` | Support staff | Shared inbox: reply, assign, notes, record opt-outs. |
 | `developer` | Integration engineer | API keys, webhooks and API docs (Release 2). |
@@ -126,14 +126,15 @@ Create a scoped API key, call `POST /api/v1/otp/send` with an idempotency key (s
 
 ## 8. Business workflows (state machines)
 
-The authoritative transition tables are **SRS §3.16 (SM-001…SM-008)**, and any transition not listed there is rejected. The happy paths below are informative only.
+The authoritative transition tables are **SRS §3.16 (SM-001…SM-009)**, and any transition not listed there is rejected. The happy paths below are informative only.
 
 ```
 Campaign:     draft → (pending_approval → approved) → scheduled → running → completed → financially_closed
-Message:      queued → submitted → sent → delivered → read      (ambiguous → unknown → reconciled)
+Message:      queued → submitted → sent → delivered → read      (ambiguous → unknown → provider-reported state, or failed_unreconciled after the window)
 Reservation:  per-message lines: held → settled | released | pending_reconciliation
 Subscription: pending_payment → active → past_due → suspended → active (on payment)
-Payment:      created → attempted → captured → credited
+Order:        created → attempted → paid → credited
+Payment:      created → authorized → captured (→ refund_pending → partially_refunded / refunded; → disputed)
 Media asset:  pending_upload → quarantined → scanning → available
 Template:     draft → pending → approved
 Membership:   invited → active ;  Organization: active → pending_deletion → deleted

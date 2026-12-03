@@ -195,6 +195,7 @@ SM-002,R1,Must,US-054,SRS SM-002 AC,docs/specifications/<module>.md (Phase 2+),"
 SM-003,R1,Must,US-052,SRS SM-003 AC,docs/specifications/<module>.md (Phase 2+),"T-SM-003 [U,C]",—,Specified
 SM-004,R1,Must,"US-060, US-064",SRS SM-004 AC,docs/specifications/<module>.md (Phase 2+),T-SM-004 [U],—,Specified
 SM-005,R1,Must,"US-061, US-065",SRS SM-005 AC,docs/specifications/<module>.md (Phase 2+),"T-SM-005 [U,C]",—,Specified
+SM-009,R1,Must,"US-061, US-065, US-093",SRS SM-009 AC,docs/specifications/<module>.md (Phase 2+),"T-SM-009 [U,C]",—,Specified
 SM-006,R1,Must,US-070,SRS SM-006 AC,docs/specifications/<module>.md (Phase 2+),T-SM-006 [U],—,Specified
 SM-007,R1,Must,US-031,SRS SM-007 AC,docs/specifications/<module>.md (Phase 2+),T-SM-007 [U],—,Specified
 SM-008,R1,Must,"US-005, US-090",SRS SM-008 AC,docs/specifications/<module>.md (Phase 2+),T-SM-008 [U],—,Specified

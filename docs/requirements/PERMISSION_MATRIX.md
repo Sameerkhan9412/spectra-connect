@@ -27,7 +27,7 @@
 | Edit settings, branding, business hours | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | |
 | Delete organization / transfer ownership | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | Re-auth (AUTH-010) |
 | **Members** view list | ✅ | ✅ | 👁 | 👁 | 👁 | 👁 | |
-| Invite / change role / suspend / remove | ✅ | ⚙ | ❌ | ❌ | ❌ | ❌ | ⚙ Admin: only MKT/SUP roles. Only owners grant ADM/BIL/DEV/second owner, with re-auth (TEN-004) |
+| Invite / change role / suspend / remove | ✅ | ⚙ | ❌ | ❌ | ❌ | ❌ | ⚙ Admin: invite, change, suspend and remove MKT/SUP members only. Only owners grant, suspend or remove ADM/BIL/DEV and grant a second owner, with re-auth (TEN-004) |
 | Org security policy (require MFA for all) | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | |
 | Opt-out/opt-in keyword configuration | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | |
 | Campaign-approval setting | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | |
@@ -100,7 +100,7 @@
 | messages:send, messages:read, templates:read, otp:*, wallet:read, webhooks:manage, contacts:read | ✅ | ✅ | ✅ |
 | contacts:write, campaigns:write, campaigns:read | ✅ | ✅ | ❌ |
 
-Keys are org-owned and act only within their organization. Their sends pass all guards (API-009). If the creator is removed or demoted, the keys are flagged; they must be re-owned or revoked within 24 h, otherwise they are suspended automatically (API-002).
+**API capability is deliberately separate from UI capability.** A key's scopes are capped by its creator's role in the table above, not by the UI matrix: for example a developer cannot view contacts or send from the inbox UI, but may create a key with `contacts:read` and `messages:send` for a system integration. This is intended, owner-controlled (only owners grant the developer role), audited and re-auth protected. Keys are org-owned and act only within their organization. Their sends pass all guards (API-009). If the creator is removed or demoted, the keys are flagged; they must be re-owned or revoked within 24 h, otherwise they are suspended automatically (API-002).
 
 ## Testing requirement
 SEC-010: every ✅ / ⚙ / ❌ cell above becomes at least one automated permission test (tenant × role × resource × action), including a cross-tenant variant per resource.
