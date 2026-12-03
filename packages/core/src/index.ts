@@ -44,3 +44,7 @@ export * from './campaigns/factory';
 export * from './inbox/models';
 export * from './inbox/service';
 export * from './inbox/factory';
+export * from './media/models';
+export * from './media/service';
+export * from './media/factory';
+export * from './media/adapters';

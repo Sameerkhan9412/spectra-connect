@@ -110,7 +110,14 @@ function templateFromForm(fd: FormData) {
     category: s(fd, 'category'),
     ...(headerType === 'text' && s(fd, 'headerText')
       ? { header: { type: 'text', text: s(fd, 'headerText') } }
-      : {}),
+      : headerType === 'image' || headerType === 'video' || headerType === 'document'
+        ? {
+            header: {
+              type: headerType,
+              ...(s(fd, 'headerMediaRef') ? { mediaRef: s(fd, 'headerMediaRef') } : {}),
+            },
+          }
+        : {}),
     body: s(fd, 'body'),
     ...(s(fd, 'footer') ? { footer: s(fd, 'footer') } : {}),
     ...(buttons.length ? { buttons } : {}),

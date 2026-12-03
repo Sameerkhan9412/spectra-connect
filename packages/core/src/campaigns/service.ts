@@ -383,6 +383,18 @@ export async function campaignBlocker(
   if (!template || template.status !== 'approved') {
     return { reason: 'template_not_approved', message: 'The template is not approved' };
   }
+  const h = template.definition.header;
+  if (h && h.type !== 'text') {
+    const ok =
+      !!h.mediaRef &&
+      !!deps.media &&
+      !!(await deps.media.sendable(c.organizationId, h.mediaRef, {
+        categories: ['library'],
+        kinds: [h.type],
+      }));
+    if (!ok)
+      return { reason: 'media_unavailable', message: 'The template header file is not available' };
+  }
   if (c.pricedCategory && category !== c.pricedCategory) {
     return {
       reason: 'template_category_changed',

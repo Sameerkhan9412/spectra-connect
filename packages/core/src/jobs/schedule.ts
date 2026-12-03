@@ -8,6 +8,7 @@ import { enqueue, type OutboxModel } from './outbox';
 const RECURRING: readonly { type: string; everyMs: number }[] = [
   { type: 'campaigns.maintenance', everyMs: 60_000 },
   { type: 'payments.sweep', everyMs: 5 * 60_000 },
+  { type: 'media.maintenance', everyMs: 5 * 60_000 },
   { type: 'subscriptions.renewals', everyMs: 60 * 60_000 },
   { type: 'billing.expire_lines', everyMs: 60 * 60_000 },
   { type: 'billing.reconcile', everyMs: 24 * 60 * 60_000 },

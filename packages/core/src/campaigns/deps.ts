@@ -1,4 +1,4 @@
-import type { WhatsAppProvider } from '@spectra/whatsapp';
+import type { ProviderAccountRef, WhatsAppProvider } from '@spectra/whatsapp';
 import type { ClientSession, Connection, Types } from 'mongoose';
 import type { BillingDeps } from '../billing/wallet';
 import type { ContactsDeps } from '../contacts/service';
@@ -36,4 +36,27 @@ export interface CampaignDeps {
   ) => Promise<void>;
   /** Delay before mock status webhooks are delivered (ms). */
   mockStatusDelayMs?: number;
+  /** Media (5h), set by the media factory: only scanned, available files are ever sent. */
+  media?: CampaignMediaHooks;
+}
+
+export interface CampaignMediaHooks {
+  /** The asset when it may be sent (available, same organization, allowed category/kind). */
+  sendable(
+    organizationId: Types.ObjectId,
+    assetId: string,
+    allowed: {
+      categories: readonly ('library' | 'attachment' | 'inbound')[];
+      kinds?: readonly string[];
+    },
+  ): Promise<{ kind: string; originalName: string; ext: string } | null>;
+  /** Current statuses of assets (for message views). */
+  statuses(organizationId: Types.ObjectId, assetIds: string[]): Promise<Map<string, string>>;
+  /** Provider media ID for the asset on a number (uploaded and cached, MEDIA-007). */
+  providerMediaId(
+    organizationId: Types.ObjectId,
+    assetId: string,
+    numberId: Types.ObjectId,
+    acc: ProviderAccountRef,
+  ): Promise<string>;
 }

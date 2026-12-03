@@ -165,10 +165,36 @@ async function requireAccount(deps: WhatsAppDeps, orgId: Types.ObjectId) {
   return acc;
 }
 
+/** TPL-005 (5h): header media must be an available library file of the header's kind. */
+async function checkHeaderMedia(
+  deps: WhatsAppDeps,
+  org: Types.ObjectId,
+  def: TemplateDefinition,
+  required: boolean,
+) {
+  const h = def.header;
+  if (!h || h.type === 'text') return;
+  if (!h.mediaRef) {
+    if (required) throw new AppError('CONFLICT', 'Choose a header file from the media library');
+    return;
+  }
+  const ok = deps.hooks?.headerMediaOk
+    ? await deps.hooks.headerMediaOk(org, h.mediaRef, h.type)
+    : false;
+  if (!ok) {
+    throw new AppError(
+      'VALIDATION_FAILED',
+      `Choose a ready ${h.type} from the media library for the header`,
+      { fields: ['header'] },
+    );
+  }
+}
+
 export async function createTemplate(deps: WhatsAppDeps, input: unknown) {
   const ctx = currentContext();
   const { actor, tenant } = assertCan(ctx, 'templates.manage');
   const def = parseDefinition(input);
+  await checkHeaderMedia(deps, tenant.organizationId, def, false);
   const acc = await requireAccount(deps, tenant.organizationId);
   const now = deps.now();
   try {
@@ -226,6 +252,7 @@ export async function updateTemplate(
     name: current.name,
     language: current.language,
   });
+  await checkHeaderMedia(deps, tenant.organizationId, def, false);
   const res = await deps.wa.Template.updateOne(
     {
       _id: id,
@@ -258,6 +285,11 @@ export async function submitTemplate(deps: WhatsAppDeps, args: { templateId: str
   if (recent >= SUBMISSIONS_PER_HOUR) {
     throw new AppError('RATE_LIMITED', 'Too many template submissions in the last hour');
   }
+  const draft = await deps.wa.Template.findOne({
+    _id: id,
+    organizationId: tenant.organizationId,
+  }).lean();
+  if (draft) await checkHeaderMedia(deps, tenant.organizationId, draft.definition, true);
   // Claim first so two clicks cannot submit twice.
   const tpl = await deps.wa.Template.findOneAndUpdate(
     {

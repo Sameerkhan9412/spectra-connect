@@ -1,0 +1,615 @@
+/** 5h integration tests: media uploads, scanning, delivery, inbound media, attachments, template header media. Synthetic data only. */
+import { createDbConnection } from '@spectra/database';
+import { startTestReplSet } from '@spectra/database/testing';
+import { MockPaymentsProvider } from '@spectra/payments';
+import type { AppError } from '@spectra/shared-types';
+import {
+  EICAR,
+  memoryMockMediaStore,
+  MOCK_SCANNER_OUTAGE_MARKER,
+  MockMediaStorage,
+  MockScanner,
+} from '@spectra/media';
+import {
+  metaInboundMediaPayload,
+  metaInboundTextPayload,
+  mockProvisionNumber,
+  MockWhatsAppProvider,
+  signMetaBody,
+} from '@spectra/whatsapp';
+import { randomBytes } from 'node:crypto';
+import { Types, type Connection } from 'mongoose';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { Role } from '../authz/roles';
+import { mockPaymentEmitter, mongoMockPaymentStore, simulateMockCheckout } from '../billing/mock';
+import { registerBillingModels, type BillingModels } from '../billing/models';
+import { createRechargeOrder, createSubscriptionOrder } from '../billing/payments';
+import { seedSyntheticPricing } from '../billing/pricing';
+import { balancesOf, type BillingDeps } from '../billing/wallet';
+import { createCampaignDeps } from '../campaigns/factory';
+import { registerContactModels } from '../contacts/models';
+import { eraseContact, recordOptIn, type ContactsDeps } from '../contacts/service';
+import { runWithContext, systemTenantContext, type RequestContext } from '../context';
+import { createJobHandlers } from '../jobs/handlers';
+import { registerOutboxModel, runDueEvents, type OutboxModel } from '../jobs/outbox';
+import { registerCoreModels, type CoreModels } from '../models';
+import { createSecretBox } from '../secret-box';
+import { onCrossTenantAccess } from '../tenant-guard';
+import {
+  acceptInvitation,
+  createOrganization,
+  inviteMember,
+  resolveTenant,
+  type TenancyDeps,
+} from '../tenancy/service';
+import { registerWhatsAppModels, type WhatsAppModels } from '../whatsapp/models';
+import { connectMockNumber, type WhatsAppDeps } from '../whatsapp/service';
+import { createTemplate, deleteTemplate, submitTemplate } from '../whatsapp/templates';
+import { ingestMetaWebhook } from '../whatsapp/webhooks';
+import { createInboxDeps } from '../inbox/factory';
+import { mongoMockMediaStore } from './adapters';
+import { createMediaDeps } from './factory';
+import {
+  confirmUpload,
+  createUploadIntent,
+  deleteMedia,
+  listMedia,
+  mediaStatus,
+  readMediaContent,
+  runMediaMaintenance,
+  type MediaDeps,
+} from './service';
+import {
+  getConversation,
+  listConversations,
+  sendReply,
+  sendTemplate,
+  type InboxDeps,
+} from '../inbox/service';
+
+let stop: () => Promise<void>;
+let conn: Connection;
+let core: CoreModels;
+let wa: WhatsAppModels;
+let billingModels: BillingModels;
+let outbox: OutboxModel;
+let tenancy: TenancyDeps;
+let contacts: ContactsDeps;
+let waDeps: WhatsAppDeps;
+let billing: BillingDeps;
+let deps: InboxDeps;
+let media: MediaDeps;
+const storage = new MockMediaStorage(
+  memoryMockMediaStore(),
+  'media-test-secret-000000',
+  '/u',
+  () => clock,
+);
+let clock: Date;
+const APP_SECRET = 'test-meta-app-secret-5h-not-real';
+const box = createSecretBox({ id: 't1', key: randomBytes(32) });
+
+beforeAll(async () => {
+  const rs = await startTestReplSet();
+  stop = rs.stop;
+  conn = await createDbConnection(rs.uri, { autoIndex: true });
+  core = registerCoreModels(conn);
+  const contactModels = registerContactModels(conn);
+  wa = registerWhatsAppModels(conn);
+  billingModels = registerBillingModels(conn);
+  outbox = registerOutboxModel(conn);
+  const now = () => clock;
+  const tokenKey = 'media-5h-token-key-'.padEnd(40, 'k');
+  tenancy = { conn, models: core, now, tokenKey, onAccessReduced: () => Promise.resolve() };
+  contacts = {
+    conn,
+    core,
+    contacts: contactModels,
+    now,
+    tokenKey,
+    outbox,
+    box,
+    contactQuota: 1000,
+  };
+  waDeps = {
+    conn,
+    core,
+    wa,
+    outbox,
+    contacts,
+    provider: new MockWhatsAppProvider('test'),
+    providerName: 'mock',
+    box,
+    now,
+    metaAppSecret: APP_SECRET,
+  };
+  billing = {
+    conn,
+    core,
+    billing: billingModels,
+    outbox,
+    webhooks: wa.WebhookEvent,
+    payments: new MockPaymentsProvider(
+      mongoMockPaymentStore(billingModels.MockPaymentState),
+      mockPaymentEmitter(outbox, now, 0),
+      now,
+    ),
+    box,
+    now,
+    config: {
+      gstRateBps: 1800,
+      rechargeMinPaise: 50_000n,
+      rechargeMaxPaise: 10_000_000n,
+      planPricePaise: 199_900n,
+      allowSyntheticPricing: true,
+      production: false,
+      webhookSecret: 'whsec_test_5g_not_real_000000',
+    },
+  };
+  const c = createCampaignDeps(waDeps, billing);
+  c.mockStatusDelayMs = 0;
+  deps = createInboxDeps(waDeps, c, { allowSimulation: true });
+  media = createMediaDeps(waDeps, c, deps, {
+    storage,
+    scanner: new MockScanner(),
+    env: 'test',
+    quotaBytes: 64 * 1024,
+    storageMaxBytes: 15 * 1024 * 1024,
+  });
+  await conn.syncIndexes();
+  onCrossTenantAccess(() => undefined);
+});
+
+afterAll(async () => {
+  await conn?.close();
+  await stop?.();
+});
+
+beforeEach(async () => {
+  clock = new Date('2026-12-03T10:00:00Z');
+  for (const c of Object.values(conn.collections)) await c.deleteMany({});
+  await seedSyntheticPricing(billing, {
+    actor: { kind: 'system', job: 'seed' },
+    correlationId: 't',
+  });
+});
+
+const handlers = () =>
+  createJobHandlers({ wa: waDeps, tenancy, billing, campaigns: deps.c, inbox: deps, media });
+async function drain(max = 60) {
+  for (let i = 0; i < max; i++) {
+    const r = await runDueEvents(outbox, handlers(), () => clock);
+    if (r.ran === 0) return;
+  }
+  throw new Error('outbox did not drain');
+}
+const ctxFor = (userId: string, tenant?: RequestContext['tenant']): RequestContext => ({
+  actor: {
+    kind: 'user',
+    userId,
+    sessionId: `s-${userId}`,
+    emailVerified: true,
+    mfaVerified: true,
+    reauthAt: clock,
+  },
+  ...(tenant ? { tenant } : {}),
+  correlationId: 't',
+});
+async function as<T>(userId: string, orgId: Types.ObjectId, fn: () => Promise<T>) {
+  const r = await resolveTenant(tenancy, userId, orgId.toString(), 't');
+  if (!r) throw new Error(`no membership for ${userId}`);
+  return runWithContext(ctxFor(userId, r.tenant), fn);
+}
+const code = (p: Promise<unknown>) =>
+  p.then(
+    () => 'ok',
+    (e: AppError) => e.code,
+  );
+const key = () => `k${randomBytes(8).toString('hex')}`;
+async function addMember(orgId: Types.ObjectId, owner: string, userId: string, role: Role) {
+  const { token } = await as(owner, orgId, () =>
+    inviteMember(tenancy, { email: `${userId}@example.test`, role }),
+  );
+  await acceptInvitation(tenancy, {
+    token,
+    userId,
+    email: `${userId}@example.test`,
+    emailVerified: true,
+    correlationId: 't',
+  });
+}
+async function wallet(org: Types.ObjectId) {
+  return balancesOf(
+    (await runWithContext(systemTenantContext('t', org, 't'), () =>
+      billingModels.Wallet.findOne({ organizationId: org }).lean(),
+    ))!,
+  );
+}
+
+async function readyOrg(owner: string) {
+  const { organizationId: org } = await runWithContext(ctxFor(owner), () =>
+    createOrganization(tenancy, { name: `Org ${owner}`, contactEmail: `${owner}@example.test` }),
+  );
+  const sub = await as(owner, org, () =>
+    createSubscriptionOrder(billing, { clientRequestKey: key() }),
+  );
+  await as(owner, org, () =>
+    simulateMockCheckout(billing, { orderId: sub.order.id, outcome: 'success' }),
+  );
+  const rc = await as(owner, org, () =>
+    createRechargeOrder(billing, { creditAmountPaise: '50000', clientRequestKey: key() }),
+  );
+  await as(owner, org, () =>
+    simulateMockCheckout(billing, { orderId: rc.order.id, outcome: 'success' }),
+  );
+  await as(owner, org, () => connectMockNumber(waDeps));
+  const { templateId } = await as(owner, org, () =>
+    createTemplate(waDeps, {
+      name: 'order_update_5h',
+      language: 'en',
+      category: 'utility',
+      body: 'Hi {{1}}, your order is ready.',
+      examples: ['Asha'],
+    }),
+  );
+  await as(owner, org, () => submitTemplate(waDeps, { templateId }));
+  await drain();
+  return { org, templateId, ids: mockProvisionNumber(org.toString()) };
+}
+
+async function inbound(
+  ids: { wabaId: string; phoneNumberId: string },
+  from: string,
+  text: string,
+  extra: Record<string, unknown> = {},
+) {
+  const payload = metaInboundTextPayload({
+    wabaId: ids.wabaId,
+    phoneNumberId: ids.phoneNumberId,
+    from,
+    id: `wamid.IN${randomBytes(6).toString('hex')}`,
+    text,
+    at: clock,
+  }) as {
+    entry: {
+      changes: {
+        value: { messages: Record<string, unknown>[]; contacts: Record<string, unknown>[] };
+      }[];
+    }[];
+  };
+  Object.assign(payload.entry[0]!.changes[0]!.value.messages[0]!, extra);
+  const body = Buffer.from(JSON.stringify(payload));
+  await ingestMetaWebhook(waDeps, body, signMetaBody(body, APP_SECRET));
+  await drain();
+  return payload;
+}
+
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  'base64',
+);
+const PDF = Buffer.from('%PDF-1.4\n% synthetic test document\n');
+const sys = <T>(org: Types.ObjectId, fn: () => Promise<T>) =>
+  runWithContext(systemTenantContext('t', org, 't'), fn);
+const assetDoc = (org: Types.ObjectId, id: string) =>
+  sys(org, () =>
+    media.media.MediaAsset.findOne({ _id: new Types.ObjectId(id), organizationId: org }).lean(),
+  );
+
+async function upload(
+  user: string,
+  org: Types.ObjectId,
+  filename: string,
+  data: Buffer,
+  category: 'library' | 'attachment' = 'library',
+) {
+  const intent = await as(user, org, () =>
+    createUploadIntent(media, { category, filename, bytes: data.length }),
+  );
+  const accepted = await storage.acceptUpload(intent.fields, data);
+  const confirmed = accepted.ok
+    ? await as(user, org, () => confirmUpload(media, intent.assetId))
+    : null;
+  await drain();
+  return { id: intent.assetId, intent, accepted, confirmed };
+}
+
+describe('media pipeline (MEDIA-001…012)', () => {
+  it('the MongoDB-backed mock store round-trips bytes exactly', async () => {
+    const store = mongoMockMediaStore(conn);
+    const big = Buffer.alloc(300_000, 7);
+    big[0] = 1;
+    await store.put({
+      publicId: 'test/x/library/1',
+      resourceType: 'image',
+      format: 'png',
+      data: PNG,
+    });
+    await store.put({
+      publicId: 'test/x/library/2',
+      resourceType: 'raw',
+      format: 'pdf',
+      data: big,
+    });
+    expect((await store.get('test/x/library/1'))!.data.equals(PNG)).toBe(true);
+    expect((await store.get('test/x/library/2'))!.data.equals(big)).toBe(true);
+    await store.delete('test/x/library/1');
+    expect(await store.get('test/x/library/1')).toBeNull();
+  });
+
+  it('signed upload → server confirmation → quarantine → scan → available; served only after the scan', async () => {
+    const { org } = await readyOrg('m1');
+    const intent = await as('m1', org, () =>
+      createUploadIntent(media, { category: 'library', filename: 'Banner.PNG', bytes: PNG.length }),
+    );
+    expect(intent.fields).toMatchObject({ type: 'authenticated', allowed_formats: 'png' });
+    expect(intent.fields.public_id).toBe(`test/${org.toString()}/library/${intent.assetId}`);
+    expect(await code(as('m1', org, () => readMediaContent(media, intent.assetId)))).toBe(
+      'CONFLICT',
+    );
+    expect(await code(as('m1', org, () => confirmUpload(media, intent.assetId)))).toBe('CONFLICT'); // nothing arrived
+    expect(await storage.acceptUpload(intent.fields, PNG)).toEqual({ ok: true });
+    const v = await as('m1', org, () => confirmUpload(media, intent.assetId));
+    expect(v.status).toBe('quarantined');
+    expect(v.statusLabel).toBe('Checking file');
+    expect(await code(as('m1', org, () => readMediaContent(media, intent.assetId)))).toBe(
+      'CONFLICT',
+    );
+    await drain();
+    const ready = await as('m1', org, () => mediaStatus(media, intent.assetId));
+    expect(ready).toMatchObject({
+      status: 'available',
+      statusLabel: 'Ready',
+      name: 'Banner.PNG',
+      bytes: PNG.length,
+    });
+    const content = await as('m1', org, () => readMediaContent(media, intent.assetId));
+    expect(content.mime).toBe('image/png');
+    expect(content.filename).toBe('Banner.png');
+    expect(content.data.equals(PNG)).toBe(true);
+    const list = await as('m1', org, () => listMedia(media, {}));
+    expect(list.assets).toHaveLength(1);
+    expect(list.storage.used).toBe(PNG.length);
+  });
+
+  it('rejects content that does not match, malware, and keeps files quarantined while the scanner is down', async () => {
+    const { org } = await readyOrg('m2');
+    // Declared PNG, actually a PDF: refused at upload by the signed format constraint.
+    const wrong = await upload('m2', org, 'photo.png', PDF);
+    expect(wrong.accepted).toEqual({ ok: false, reason: 'format' });
+    // Malware (EICAR test file) → rejected, storage object deleted, audit entry.
+    const bad = await upload('m2', org, 'invoice.pdf', Buffer.concat([PDF, Buffer.from(EICAR)]));
+    const badDoc = await assetDoc(org, bad.id);
+    expect(badDoc).toMatchObject({
+      status: 'rejected',
+      rejectReason: 'Malware detected',
+      storageDeleted: true,
+    });
+    expect(badDoc!.scan.verdict).toBe('infected');
+    expect(await storage.getAsset(badDoc!.publicId)).toBeNull();
+    expect(await code(as('m2', org, () => readMediaContent(media, bad.id)))).toBe('CONFLICT');
+    // Scanner outage → stays quarantined (fail-closed), retried, alerted after 1 h, never deleted.
+    const out = await upload(
+      'm2',
+      org,
+      'notes.pdf',
+      Buffer.concat([PDF, Buffer.from(MOCK_SCANNER_OUTAGE_MARKER)]),
+    );
+    let d = (await assetDoc(org, out.id))!;
+    expect(d.status).toBe('quarantined');
+    expect(d.scan.lastError).toContain('scanner');
+    clock = new Date(clock.getTime() + 2 * 3600_000);
+    const m = await runMediaMaintenance(media);
+    expect(m).toMatchObject({ expired: 1, requeued: 1, alerted: 1, errors: 0 }); // expired: the refused upload's intent
+    await drain();
+    d = (await assetDoc(org, out.id))!;
+    expect(d.status).toBe('quarantined');
+    expect(d.scan.attempts).toBe(2);
+    expect(d.scan.alertedAt).toBeDefined();
+    expect(await storage.getAsset(d.publicId)).not.toBeNull();
+  });
+
+  it('enforces type, size, quota and role rules; abandoned uploads expire', async () => {
+    const { org } = await readyOrg('m3');
+    await addMember(org, 'm3', 'agent3', 'support_agent');
+    await addMember(org, 'm3', 'mk3', 'marketer');
+    await addMember(org, 'm3', 'mk3b', 'marketer');
+    const intent = (
+      filename: string,
+      bytes: number,
+      category: 'library' | 'attachment' = 'library',
+    ) => createUploadIntent(media, { category, filename, bytes });
+    expect(await code(as('m3', org, () => intent('logo.svg', 100)))).toBe('VALIDATION_FAILED');
+    expect(await code(as('m3', org, () => intent('page.html', 100, 'attachment')))).toBe(
+      'VALIDATION_FAILED',
+    );
+    expect(await code(as('m3', org, () => intent('big.jpg', 6 * 1024 * 1024)))).toBe(
+      'VALIDATION_FAILED',
+    );
+    expect(await code(as('m3', org, () => intent('a.pdf', 70 * 1024)))).toBe('CONFLICT'); // quota 64 KB
+    expect(await code(as('agent3', org, () => intent('a.png', 100)))).toBe('FORBIDDEN');
+    expect(await code(as('agent3', org, () => listMedia(media, { category: 'library' })))).toBe(
+      'FORBIDDEN',
+    );
+    // Marketers delete only their own uploads; support agents cannot delete.
+    const mine = await upload('mk3', org, 'mine.png', PNG);
+    expect(await code(as('mk3b', org, () => deleteMedia(media, mine.id)))).toBe('FORBIDDEN');
+    expect(await code(as('agent3', org, () => deleteMedia(media, mine.id)))).toBe('FORBIDDEN');
+    // Another organization never sees it.
+    const other = await readyOrg('m3x');
+    expect(await code(as('m3x', other.org, () => readMediaContent(media, mine.id)))).toBe(
+      'NOT_FOUND',
+    );
+    expect(await code(as('m3x', other.org, () => deleteMedia(media, mine.id)))).toBe('NOT_FOUND');
+    await as('mk3', org, () => deleteMedia(media, mine.id));
+    await drain();
+    expect(await assetDoc(org, mine.id)).toMatchObject({ status: 'deleted', storageDeleted: true });
+    // An intent never uploaded expires after 1 h and its object is removed.
+    const late = await as('m3', org, () => intent('late.png', PNG.length));
+    await storage.acceptUpload(late.fields, PNG);
+    clock = new Date(clock.getTime() + 61 * 60_000);
+    expect(await code(as('m3', org, () => confirmUpload(media, late.assetId)))).toBe('CONFLICT');
+    await drain();
+    expect(await assetDoc(org, late.assetId)).toMatchObject({
+      status: 'expired',
+      storageDeleted: true,
+    });
+  });
+
+  it('inbound media is downloaded, stored privately, scanned; infected and expired media never reach the inbox', async () => {
+    const { org, ids } = await readyOrg('m4');
+    const send = async (mediaId: string, kind: 'image' | 'document', id: string) => {
+      const p = metaInboundMediaPayload({
+        wabaId: ids.wabaId,
+        phoneNumberId: ids.phoneNumberId,
+        from: '919876543270',
+        id,
+        mediaId,
+        kind,
+        caption: 'see this',
+        at: clock,
+      });
+      const b = Buffer.from(JSON.stringify(p));
+      await ingestMetaWebhook(waDeps, b, signMetaBody(b, APP_SECRET));
+      await drain();
+    };
+    await send('media.photo1', 'image', 'wamid.M1');
+    await send('media.eicar1', 'document', 'wamid.M2');
+    await send('media.gone1', 'image', 'wamid.M3');
+    await send('media.photo1', 'image', 'wamid.M1'); // webhook retry: deduplicated
+    const conv = (await as('m4', org, () => listConversations(deps, {}))).conversations[0]!;
+    const v = await as('m4', org, () => getConversation(deps, conv.id));
+    const ms = v.messages.filter((m) => m.direction === 'in');
+    expect(ms).toHaveLength(3);
+    expect(ms[0]!.media).toMatchObject({ kind: 'image', status: 'available' });
+    expect(ms[0]!.body).toBe('see this');
+    expect(ms[1]!.media).toMatchObject({ status: 'rejected' });
+    expect(ms[2]!.media).toMatchObject({ error: 'unavailable', assetId: null });
+    const photo = await as('m4', org, () => readMediaContent(media, ms[0]!.media!.assetId!));
+    expect(photo.mime).toBe('image/png');
+    expect(
+      await sys(org, () => media.media.MediaAsset.countDocuments({ organizationId: org })),
+    ).toBe(2);
+    // Erasure removes the person's files.
+    await as('m4', org, () => eraseContact(contacts, { contactId: v.contact!.id }));
+    await drain();
+    const left = await sys(org, () => media.media.MediaAsset.find({ organizationId: org }).lean());
+    expect(
+      left.every((a) => a.status === 'deleted' && a.storageDeleted && a.originalName === 'file'),
+    ).toBe(true);
+  });
+
+  it('attachments are sent only once scanned and charged like replies; template header media is required, cached and protected', async () => {
+    const { org, ids } = await readyOrg('m5');
+    await inbound(ids, '919876543280', 'Please send the brochure');
+    const conv = (await as('m5', org, () => listConversations(deps, {}))).conversations[0]!;
+    // Not yet scanned → refused.
+    const intent = await as('m5', org, () =>
+      createUploadIntent(media, {
+        category: 'attachment',
+        filename: 'brochure.pdf',
+        bytes: PDF.length,
+      }),
+    );
+    await storage.acceptUpload(intent.fields, PDF);
+    await as('m5', org, () => confirmUpload(media, intent.assetId));
+    expect(
+      await code(
+        as('m5', org, () =>
+          sendReply(deps, {
+            conversationId: conv.id,
+            mediaAssetId: intent.assetId,
+            text: 'Here it is',
+            clientRequestKey: key(),
+          }),
+        ),
+      ),
+    ).toBe('CONFLICT');
+    await drain();
+    await as('m5', org, () =>
+      sendReply(deps, {
+        conversationId: conv.id,
+        mediaAssetId: intent.assetId,
+        text: 'Here it is',
+        clientRequestKey: key(),
+      }),
+    );
+    await drain();
+    const v = await as('m5', org, () => getConversation(deps, conv.id));
+    const out = v.messages.find((m) => m.direction === 'out')!;
+    expect(out).toMatchObject({ type: 'document', status: 'delivered', body: 'Here it is' });
+    expect(out.media).toMatchObject({
+      kind: 'document',
+      filename: 'brochure.pdf',
+      status: 'available',
+    });
+    expect((await wallet(org)).available).toBe(50_000n - 10n);
+    // Template with an image header: a ready library image is required.
+    const { templateId } = await as('m5', org, () =>
+      createTemplate(waDeps, {
+        name: 'promo_header',
+        language: 'en',
+        category: 'utility',
+        header: { type: 'image' },
+        body: 'Hi {{1}}, here is your update.',
+        examples: ['Asha'],
+      }),
+    );
+    expect(await code(as('m5', org, () => submitTemplate(waDeps, { templateId })))).toBe(
+      'CONFLICT',
+    );
+    expect(
+      await code(
+        as('m5', org, () =>
+          createTemplate(waDeps, {
+            name: 'promo_bad',
+            language: 'en',
+            category: 'utility',
+            header: { type: 'image', mediaRef: intent.assetId },
+            body: 'Hi {{1}}',
+            examples: ['A'],
+          }),
+        ),
+      ),
+    ).toBe('VALIDATION_FAILED'); // a PDF attachment, not a library image
+    const img = await upload('m5', org, 'header.png', PNG);
+    const t2 = await as('m5', org, () =>
+      createTemplate(waDeps, {
+        name: 'promo_image',
+        language: 'en',
+        category: 'utility',
+        header: { type: 'image', mediaRef: img.id },
+        body: 'Hi {{1}}, here is your update.',
+        examples: ['Asha'],
+      }),
+    );
+    await as('m5', org, () => submitTemplate(waDeps, { templateId: t2.templateId }));
+    await drain();
+    expect(await code(as('m5', org, () => deleteMedia(media, img.id)))).toBe('CONFLICT'); // used by a template
+    expect((await as('m5', org, () => mediaStatus(media, img.id))).usage).toBe(1);
+    await as('m5', org, () =>
+      recordOptIn(contacts, {
+        contactId: v.contact!.id,
+        data: { scopes: ['utility'], source: 'manual', evidenceNote: 'Form' },
+      }),
+    );
+    await as('m5', org, () =>
+      sendTemplate(deps, {
+        contactId: v.contact!.id,
+        templateId: t2.templateId,
+        params: ['Asha'],
+        clientRequestKey: key(),
+      }),
+    );
+    await drain();
+    const doc = (await assetDoc(org, img.id))!;
+    expect(doc.providerMedia).toHaveLength(1);
+    expect(doc.providerMedia[0]!.mediaId).toMatch(/^mockmedia\./);
+    const sent = await as('m5', org, () => getConversation(deps, conv.id));
+    expect(sent.messages.filter((m) => m.type === 'template').at(-1)!.status).toBe('delivered');
+    // Removing the template frees the file.
+    await as('m5', org, () => deleteTemplate(waDeps, { templateId: t2.templateId }));
+    await drain();
+    await as('m5', org, () => deleteMedia(media, img.id));
+  });
+});

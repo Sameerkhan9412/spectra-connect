@@ -5,6 +5,7 @@ import {
   BrandMark,
   ChartIcon,
   ContactsIcon,
+  ImageIcon,
   InboxIcon,
   MegaphoneIcon,
   PhoneIcon,
@@ -41,6 +42,7 @@ const NAV: {
     action: 'templates.view',
     icon: TemplateIcon,
   },
+  { href: '/app/media', label: 'Media', action: 'media.view', icon: ImageIcon },
   {
     href: '/app/campaigns',
     label: 'Campaigns',

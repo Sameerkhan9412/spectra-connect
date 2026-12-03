@@ -186,6 +186,16 @@ export interface MessageDoc {
   /** Text, caption or summary; redactable (D-026). */
   body?: string;
   mediaId?: string;
+  /**
+   * Stored media (5h): the asset sent, or the asset an inbound file was stored as. `error`
+   * records inbound media that could not be stored (MEDIA-008).
+   */
+  media?: {
+    assetId?: Types.ObjectId;
+    kind?: string;
+    filename?: string;
+    error?: 'unsupported' | 'unavailable' | 'too_large';
+  };
   templateRef?: { id: Types.ObjectId; name: string; language: string; category: string };
   params: string[];
   origin: {
@@ -371,6 +381,17 @@ function messageSchema() {
       type: { type: String, enum: MESSAGE_TYPES, required: true },
       body: { type: String, maxlength: 4096 },
       mediaId: { type: String, maxlength: 128 },
+      media: {
+        type: new Schema(
+          {
+            assetId: { type: Schema.Types.ObjectId },
+            kind: { type: String, enum: ['image', 'video', 'audio', 'document'] },
+            filename: { type: String, maxlength: 200 },
+            error: { type: String, enum: ['unsupported', 'unavailable', 'too_large'] },
+          },
+          { _id: false },
+        ),
+      },
       templateRef: {
         type: new Schema(
           {
@@ -436,6 +457,7 @@ function messageSchema() {
   s.index({ organizationId: 1, 'origin.refId': 1, status: 1 });
   s.index({ organizationId: 1, contactId: 1, numberId: 1, createdAt: -1 }); // threads (5g)
   s.index({ organizationId: 1, conversationId: 1, direction: 1, providerAt: 1 }); // unread (5g-S04)
+  s.index({ organizationId: 1, 'media.assetId': 1 }, { sparse: true }); // media (5h)
   s.index(
     { organizationId: 1, 'billing.settlementState': 1 },
     { partialFilterExpression: { 'billing.settlementState': 'pending' } },

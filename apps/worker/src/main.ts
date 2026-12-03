@@ -4,6 +4,8 @@ import {
   createBillingDeps,
   createCampaignDeps,
   createInboxDeps,
+  createMediaAdapters,
+  createMediaDeps,
   createJobHandlers,
   onCrossTenantAccess,
   registerContactModels,
@@ -125,10 +127,21 @@ async function main(): Promise<void> {
   const campaigns = createCampaignDeps(waDeps, billing);
   // Inbox (5g): inbound message storage, single sends, realtime events.
   const inbox = createInboxDeps(waDeps, campaigns);
+  // Media (5h): storage and scanner adapters per configuration (mock in development).
+  const adapters = createMediaAdapters(config, conn, tokenKey);
+  const media = createMediaDeps(waDeps, campaigns, inbox, {
+    storage: adapters.storage,
+    scanner: adapters.scanner,
+    env: config.APP_ENV,
+    quotaBytes: config.MEDIA_QUOTA_MB * 1024 * 1024,
+    storageMaxBytes: adapters.storageMaxBytes,
+    log,
+  });
   const handlers = createJobHandlers({
     billing,
     campaigns,
     inbox,
+    media,
     tenancy: { conn, models: core, now, tokenKey, onAccessReduced: () => Promise.resolve() },
     wa: waDeps,
   });

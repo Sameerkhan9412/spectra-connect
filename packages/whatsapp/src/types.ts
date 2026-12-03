@@ -90,8 +90,11 @@ export type NormalizedEvent =
       text?: string;
       /** Plain-text description of non-text messages (buttons, reactions, location, captions). */
       summary?: string;
-      /** Provider media ID; downloading and scanning arrive with media (5h, MEDIA-008). */
+      /** Provider media ID: downloaded, stored and scanned by the media job (MEDIA-008). */
       mediaId?: string;
+      /** Provider-declared type; used only as a hint (the content is sniffed). */
+      mediaMime?: string;
+      mediaFilename?: string;
       timestamp: Date;
     }
   | {
@@ -160,6 +163,8 @@ export interface WhatsAppProvider {
     tpl: { name: string; language: string },
     params: string[],
     callbackData?: string,
+    /** Header media for templates with an image, video or document header (TPL-005). */
+    header?: { type: 'image' | 'video' | 'document'; mediaId: string },
   ): Promise<SendResult>;
   submitTemplate(
     acc: ProviderAccountRef,
@@ -172,4 +177,34 @@ export interface WhatsAppProvider {
     tpl: { name: string; providerTemplateId: string },
   ): Promise<void>;
   getNumberHealth(acc: ProviderAccountRef): Promise<NumberHealth>;
+  /** Uploads a file for sending; IDs are valid 30 days (PROVIDER_FACTS M16, MEDIA-007). */
+  uploadMedia(
+    acc: ProviderAccountRef,
+    file: { data: Buffer; mime: string; filename: string },
+  ): Promise<{ mediaId: string }>;
+  /**
+   * Downloads inbound media (MEDIA-008): webhook media IDs are valid 7 days and the download
+   * URL 5 minutes (M16); adapters fetch only from allow-listed provider hosts, bounded in size.
+   */
+  downloadMedia(
+    acc: ProviderAccountRef,
+    mediaId: string,
+    maxBytes: number,
+  ): Promise<{ data: Buffer; mime: string }>;
+  sendMedia(
+    acc: ProviderAccountRef,
+    to: string,
+    media: { kind: MediaKind; mediaId: string; caption?: string; filename?: string },
+    callbackData?: string,
+  ): Promise<SendResult>;
+}
+
+export type MediaKind = 'image' | 'video' | 'audio' | 'document';
+
+/** Raised by adapters when inbound media is gone (expired ID) and retrying cannot help. */
+export class ProviderMediaGoneError extends Error {
+  constructor() {
+    super('provider media is no longer available');
+    this.name = 'ProviderMediaGoneError';
+  }
 }

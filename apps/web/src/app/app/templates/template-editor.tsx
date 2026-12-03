@@ -1,9 +1,10 @@
 'use client';
 
 import type { TemplateDefinition } from '@spectra/whatsapp';
-import { useActionState, useMemo, useState } from 'react';
+import { useActionState, useEffect, useMemo, useState } from 'react';
 import { TemplatePreview } from '@/components/template-preview';
 import { Alert, Button, Card, Field, Select } from '@/components/ui';
+import { listMediaAction } from '@/server/media-actions';
 import { saveTemplateAction } from '@/server/whatsapp-actions';
 
 type Btn = { type: '' | 'quick_reply' | 'url' | 'phone'; text: string; value: string };
@@ -25,9 +26,30 @@ export function TemplateEditor({
 }) {
   const [state, action, pending] = useActionState(saveTemplateAction, null);
   const [category, setCategory] = useState<string>(initial?.category ?? 'utility');
+  const [headerType, setHeaderType] = useState<'' | 'text' | 'image' | 'video' | 'document'>(
+    initial?.header?.type ?? '',
+  );
   const [headerText, setHeaderText] = useState(
     initial?.header?.type === 'text' ? initial.header.text : '',
   );
+  // TPL-005 (5h): header media comes from the media library (ready files of that kind only).
+  const [headerMediaRef, setHeaderMediaRef] = useState(
+    initial?.header && initial.header.type !== 'text' ? (initial.header.mediaRef ?? '') : '',
+  );
+  const [mediaOptions, setMediaOptions] = useState<{ id: string; name: string }[] | null>(null);
+  useEffect(() => {
+    if (headerType !== 'image' && headerType !== 'video' && headerType !== 'document') return;
+    let cancelled = false;
+    void listMediaAction({ category: 'library', kind: headerType, status: 'available' }).then(
+      (r) => {
+        if (!cancelled)
+          setMediaOptions(r.ok ? r.value.assets.map((a) => ({ id: a.id, name: a.name })) : []);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [headerType]);
   const [body, setBody] = useState(initial?.body ?? '');
   const [footer, setFooter] = useState(initial?.footer ?? '');
   const [examples, setExamples] = useState<string[]>(initial?.examples ?? []);
@@ -43,7 +65,11 @@ export function TemplateEditor({
   const vars = variableCount(body);
   const def = useMemo<Partial<TemplateDefinition>>(
     () => ({
-      ...(headerText ? { header: { type: 'text' as const, text: headerText } } : {}),
+      ...(headerType === 'text' && headerText
+        ? { header: { type: 'text' as const, text: headerText } }
+        : headerType === 'image' || headerType === 'video' || headerType === 'document'
+          ? { header: { type: headerType } }
+          : {}),
       body,
       ...(footer ? { footer } : {}),
       examples: examples.slice(0, vars),
@@ -57,7 +83,7 @@ export function TemplateEditor({
               : { type: 'quick_reply' as const, text: b.text },
         ),
     }),
-    [headerText, body, footer, examples, vars, buttons],
+    [headerType, headerText, body, footer, examples, vars, buttons],
   );
 
   return (
@@ -97,15 +123,60 @@ export function TemplateEditor({
               <option value="authentication">Authentication (codes)</option>
             </Select>
           </div>
-          <input type="hidden" name="headerType" value={headerText ? 'text' : ''} />
-          <Field
-            id="headerText"
-            name="headerText"
+          <Select
+            id="headerType"
+            name="headerType"
             label="Header (optional)"
-            maxLength={limits.headerTextMax}
-            value={headerText}
-            onChange={(e) => setHeaderText(e.target.value)}
-          />
+            value={headerType}
+            onChange={(e) => {
+              setHeaderType(e.target.value as typeof headerType);
+              setMediaOptions(null);
+              setHeaderMediaRef('');
+            }}
+          >
+            <option value="">No header</option>
+            <option value="text">Text</option>
+            <option value="image">Image</option>
+            <option value="video">Video</option>
+            <option value="document">Document</option>
+          </Select>
+          {headerType === 'text' && (
+            <Field
+              id="headerText"
+              name="headerText"
+              label="Header text"
+              maxLength={limits.headerTextMax}
+              value={headerText}
+              onChange={(e) => setHeaderText(e.target.value)}
+            />
+          )}
+          {(headerType === 'image' || headerType === 'video' || headerType === 'document') && (
+            <div className="space-y-1">
+              <Select
+                id="headerMediaRef"
+                name="headerMediaRef"
+                label={`Header ${headerType} from the media library`}
+                value={headerMediaRef}
+                onChange={(e) => setHeaderMediaRef(e.target.value)}
+              >
+                <option value="">{mediaOptions === null ? 'Loading…' : 'Choose a file'}</option>
+                {mediaOptions?.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </Select>
+              {mediaOptions?.length === 0 && (
+                <p className="text-xs text-muted-foreground">
+                  No ready {headerType} files yet. Upload one in{' '}
+                  <a href="/app/media" className="text-brand underline">
+                    Media
+                  </a>
+                  .
+                </p>
+              )}
+            </div>
+          )}
           <div className="space-y-1.5">
             <label htmlFor="body" className="block text-sm font-medium">
               Message <span className="text-muted-foreground">(required)</span>

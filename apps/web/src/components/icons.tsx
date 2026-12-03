@@ -44,6 +44,13 @@ export const InboxIcon = (p: IconProps) => (
     <path d="M5.5 5h13L21 13v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5Z" />
   </Icon>
 );
+export const ImageIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <circle cx="9" cy="10" r="1.6" />
+    <path d="m4 18 5-5 4 4 3-3 4 4" />
+  </Icon>
+);
 export const TemplateIcon = (p: IconProps) => (
   <Icon {...p}>
     <rect x="4" y="3" width="16" height="18" rx="2" />

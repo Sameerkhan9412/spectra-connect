@@ -81,6 +81,19 @@ const serverSchema = z
     BILLING_RECHARGE_MAX_PAISE: z.coerce.number().int().min(100).default(10_000_000),
     /** R1 plan price in paise, GST-exclusive (BILL-001, PROVISIONAL): ₹1,999 per month. */
     BILLING_PLAN_PRICE_PAISE: z.coerce.number().int().min(0).default(199_900),
+    /** `cloudinary://key:secret@cloud` (MEDIA_STORAGE=cloudinary; secret, never logged). */
+    CLOUDINARY_URL: z
+      .string()
+      .regex(
+        /^cloudinary:\/\/[^:]+:[^@]+@[a-z0-9_-]+$/i,
+        'must look like cloudinary://key:secret@cloud',
+      )
+      .optional(),
+    /** clamd host and port (SCANNER=clamav, ADR-008): a private, isolated container. */
+    CLAMAV_HOST: z.string().min(1).optional(),
+    CLAMAV_PORT: z.coerce.number().int().min(1).max(65535).default(3310),
+    /** Media storage per organization in MB (MEDIA-009). PLACEHOLDER until plans set it. */
+    MEDIA_QUOTA_MB: z.coerce.number().int().min(1).max(1_000_000).default(1024),
     /** Port for the worker's liveness endpoint (optional). */
     WORKER_HEALTH_PORT: z.coerce.number().int().min(1).max(65535).optional(),
   })
@@ -195,6 +208,20 @@ const serverSchema = z
           message: 'required outside development (headers your proxy overwrites)',
         });
       }
+    }
+    if (cfg.MEDIA_STORAGE === 'cloudinary' && !cfg.CLOUDINARY_URL) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CLOUDINARY_URL'],
+        message: 'required with MEDIA_STORAGE=cloudinary',
+      });
+    }
+    if (cfg.SCANNER === 'clamav' && !cfg.CLAMAV_HOST) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CLAMAV_HOST'],
+        message: 'required with SCANNER=clamav',
+      });
     }
     // Mock adapters are never allowed in production.
     if (cfg.APP_ENV === 'production') {

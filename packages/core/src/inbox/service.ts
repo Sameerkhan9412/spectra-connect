@@ -293,6 +293,9 @@ export async function applyInboundMessageInTxn(
         type,
         ...(body ? { body } : {}),
         ...(change.mediaId ? { mediaId: change.mediaId } : {}),
+        ...(change.mediaId && change.mediaFilename
+          ? { media: { filename: change.mediaFilename } }
+          : {}),
         params: [],
         origin: { kind: 'inbound' },
         idempotencyKey: `in:${change.providerMessageId}`,
@@ -305,6 +308,20 @@ export async function applyInboundMessageInTxn(
     ],
     { session },
   );
+  if (change.mediaId) {
+    // MEDIA-008: downloaded right away (provider URLs expire in minutes), then scanned.
+    await enqueue(
+      deps.c.outbox,
+      session,
+      {
+        type: 'media.ingest',
+        organizationId: org,
+        dedupKey: `media.ingest:${msg!._id.toString()}`,
+        payload: { organizationId: org.toString(), messageId: msg!._id.toString() },
+      },
+      now,
+    );
+  }
   await publishInTxn(deps, session, org, {
     kind: 'message.new',
     conversationId: conv._id,
@@ -484,6 +501,10 @@ export async function getConversation(deps: InboxDeps, id: string) {
     .sort({ createdAt: 1 })
     .limit(200)
     .lean();
+  const mediaIds = messages.flatMap((m) => (m.media?.assetId ? [m.media.assetId.toString()] : []));
+  const mediaStatuses = deps.c.media
+    ? await deps.c.media.statuses(org, mediaIds)
+    : new Map<string, string>();
   const now = deps.c.now();
   // Read mark (INBOX-009).
   await deps.inbox.Conversation.updateOne(
@@ -516,7 +537,11 @@ export async function getConversation(deps: InboxDeps, id: string) {
         }
       : null,
     window: { open: w.open, expiresAt: w.expiresAt?.toISOString() ?? null },
-    messages: messages.reverse().map(messageView),
+    messages: messages.reverse().map((m) => {
+      const v = messageView(m);
+      const st = v.media?.assetId ? mediaStatuses.get(v.media.assetId) : undefined;
+      return v.media ? { ...v, media: { ...v.media, status: st ?? null } } : v;
+    }),
     notes: notes.map((n) => ({
       id: n._id.toString(),
       body: n.body,
@@ -540,7 +565,25 @@ export async function getConversation(deps: InboxDeps, id: string) {
   };
 }
 
-function messageView(m: MessageDoc) {
+function messageView(m: MessageDoc): {
+  id: string;
+  direction: 'in' | 'out';
+  type: string;
+  body: string;
+  status: string;
+  at: string;
+  origin: string;
+  authorId: string | null;
+  error: string | null;
+  templateName: string | null;
+  media: {
+    assetId: string | null;
+    kind: string;
+    filename: string | null;
+    error: string | null;
+    status?: string | null;
+  } | null;
+} {
   return {
     id: m._id.toString(),
     direction: m.direction,
@@ -552,6 +595,15 @@ function messageView(m: MessageDoc) {
     authorId: m.origin.userId ?? null,
     error: m.error?.code ?? null,
     templateName: m.templateRef?.name ?? null,
+    media:
+      m.media || m.mediaId
+        ? {
+            assetId: m.media?.assetId?.toString() ?? null,
+            kind: m.media?.kind ?? m.type,
+            filename: m.media?.filename ?? null,
+            error: m.media?.error ?? null,
+          }
+        : null,
   };
 }
 
@@ -562,11 +614,19 @@ export type ConversationView = Awaited<ReturnType<typeof getConversation>>;
 
 // ---------------------------------------------------------------- sends (MSG-001/007/008/009, BILL-029)
 
-const replyInput = z.strictObject({
-  conversationId: oid,
-  text: z.string().trim().min(1).max(4096),
-  clientRequestKey: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/),
-});
+const replyInput = z
+  .strictObject({
+    conversationId: oid,
+    /** The text, or the caption of an attachment (WhatsApp captions: 1,024 characters). */
+    text: z.string().trim().max(4096).default(''),
+    mediaAssetId: oid.optional(),
+    clientRequestKey: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/),
+  })
+  .refine((r) => r.text.length > 0 || !!r.mediaAssetId, 'Type a message or attach a file')
+  .refine(
+    (r) => !r.mediaAssetId || r.text.length <= 1024,
+    'Captions can be up to 1,024 characters',
+  );
 
 /** Queues the message, its own reservation and the send job in one transaction (T3). */
 async function queueSend(
@@ -577,8 +637,9 @@ async function queueSend(
     conv: ConversationDoc;
     contact: ContactDoc;
     category: string;
-    type: 'text' | 'template';
+    type: 'text' | 'template' | 'image' | 'video' | 'audio' | 'document';
     body?: string;
+    media?: { assetId: Types.ObjectId; kind: string; filename: string };
     template?: { id: Types.ObjectId; name: string; language: string; category: string };
     params?: string[];
     key: string;
@@ -612,7 +673,12 @@ async function queueSend(
         { line: 1 },
         { session },
       ).lean();
-      const preview = a.type === 'text' ? a.body! : `[${a.template!.name}]`;
+      const preview =
+        a.type === 'template'
+          ? `[${a.template!.name}]`
+          : a.media
+            ? `📎 ${a.body || a.media.filename}`
+            : a.body!;
       await deps.c.campaigns.Message.create(
         [
           {
@@ -630,6 +696,7 @@ async function queueSend(
             type: a.type,
             ...(a.body ? { body: a.body } : {}),
             ...(a.template ? { templateRef: a.template } : {}),
+            ...(a.media ? { media: a.media } : {}),
             params: a.params ?? [],
             origin: { kind: a.originKind, userId: a.userId },
             idempotencyKey,
@@ -721,13 +788,28 @@ export async function sendReply(deps: InboxDeps, input: unknown) {
             : 'CONFLICT',
       blocker.message,
     );
+  // 5h: only scanned, available files; support agents attach conversation files only.
+  let media: { assetId: Types.ObjectId; kind: string; filename: string } | undefined;
+  if (d.mediaAssetId) {
+    const a = await deps.c.media?.sendable(org, d.mediaAssetId, {
+      categories:
+        ctx!.tenant?.role === 'support_agent' ? ['attachment'] : ['attachment', 'library'],
+    });
+    if (!a) throw new AppError('CONFLICT', 'This file is not ready to send');
+    media = {
+      assetId: new Types.ObjectId(d.mediaAssetId),
+      kind: a.kind,
+      filename: `${a.originalName.replace(/\.[a-z0-9]{1,5}$/i, '')}.${a.ext}`,
+    };
+  }
   // BR-007: replies inside a window the contact opened stay allowed even after an opt-out.
   return queueSend(deps, ctx!, {
     org,
     conv,
     contact: contact!,
     category: 'service',
-    type: 'text',
+    type: media ? (media.kind as 'image') : 'text',
+    ...(media ? { media } : {}),
     body: d.text,
     key: d.clientRequestKey,
     originKind: 'inbox',
@@ -997,17 +1079,6 @@ export async function runSingleSend(
         return;
       }
     }
-    const now = deps.c.now();
-    const claimed = await deps.c.campaigns.Message.updateOne(
-      {
-        _id: msg._id,
-        organizationId: org,
-        status: 'queued',
-        'dispatch.attemptAt': trusted({ $exists: false }),
-      },
-      { $set: { 'dispatch.attemptAt': now } },
-    );
-    if (claimed.modifiedCount !== 1) return;
     const number = (await deps.c.wa.WhatsAppNumber.findOne({
       _id: msg.numberId,
       organizationId: org,
@@ -1022,6 +1093,51 @@ export async function runSingleSend(
       wabaId: acc?.wabaId ?? '',
       phoneNumberId: number.phoneNumberId,
     };
+    // 5h (MEDIA-007, TPL-005): media is uploaded to the provider before the send is claimed, so
+    // an upload failure never turns into an ambiguous send.
+    let mediaId: string | undefined;
+    let header: { type: 'image' | 'video' | 'document'; mediaId: string } | undefined;
+    try {
+      if (msg.type === 'template' && msg.templateRef) {
+        const tpl = await deps.c.wa.Template.findOne({
+          _id: msg.templateRef.id,
+          organizationId: org,
+        }).lean();
+        const h = tpl?.definition.header;
+        if (h && h.type !== 'text') {
+          if (!h.mediaRef || !deps.c.media) throw new PermanentJobError('header media missing');
+          header = {
+            type: h.type,
+            mediaId: await deps.c.media.providerMediaId(org, h.mediaRef, msg.numberId, accRef),
+          };
+        }
+      } else if (msg.media?.assetId) {
+        if (!deps.c.media) throw new PermanentJobError('media is not configured');
+        mediaId = await deps.c.media.providerMediaId(
+          org,
+          msg.media.assetId.toString(),
+          msg.numberId,
+          accRef,
+        );
+      }
+    } catch (err) {
+      if (err instanceof PermanentJobError || attempt >= MAX_SEND_ATTEMPTS) {
+        await failAndRelease(deps, ctx, org, msg._id, resId, 'media_unavailable');
+        return;
+      }
+      throw err; // transient: the outbox retries
+    }
+    const now = deps.c.now();
+    const claimed = await deps.c.campaigns.Message.updateOne(
+      {
+        _id: msg._id,
+        organizationId: org,
+        status: 'queued',
+        'dispatch.attemptAt': trusted({ $exists: false }),
+      },
+      { $set: { 'dispatch.attemptAt': now } },
+    );
+    if (claimed.modifiedCount !== 1) return;
     let result: SendResult;
     try {
       result =
@@ -1032,8 +1148,21 @@ export async function runSingleSend(
               { name: msg.templateRef.name, language: msg.templateRef.language },
               msg.params,
               msg.dispatch.callbackData,
+              header,
             )
-          : await deps.c.provider.sendText(accRef, to, msg.body ?? '', msg.dispatch.callbackData);
+          : mediaId
+            ? await deps.c.provider.sendMedia(
+                accRef,
+                to,
+                {
+                  kind: (msg.media?.kind ?? 'document') as 'document',
+                  mediaId,
+                  ...(msg.body ? { caption: msg.body } : {}),
+                  ...(msg.media?.filename ? { filename: msg.media.filename } : {}),
+                },
+                msg.dispatch.callbackData,
+              )
+            : await deps.c.provider.sendText(accRef, to, msg.body ?? '', msg.dispatch.callbackData);
     } catch {
       result = { kind: 'ambiguous', reason: 'adapter error' };
     }

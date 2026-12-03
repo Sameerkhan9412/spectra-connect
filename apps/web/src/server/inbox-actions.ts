@@ -51,8 +51,20 @@ export async function conversationAction(id: string): Promise<Result<Conversatio
   return attempt((rt) => getConversation(rt.inbox, typeof id === 'string' ? id : ''));
 }
 
-export async function replyAction(conversationId: string, text: string, clientRequestKey: string) {
-  return attempt((rt) => sendReply(rt.inbox, { conversationId, text, clientRequestKey }));
+export async function replyAction(
+  conversationId: string,
+  text: string,
+  clientRequestKey: string,
+  mediaAssetId?: string,
+) {
+  return attempt((rt) =>
+    sendReply(rt.inbox, {
+      conversationId,
+      text,
+      clientRequestKey,
+      ...(typeof mediaAssetId === 'string' && mediaAssetId ? { mediaAssetId } : {}),
+    }),
+  );
 }
 
 export async function templateOptionsAction(contactId: string): Promise<Result<TemplateOptions>> {

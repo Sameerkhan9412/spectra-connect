@@ -106,17 +106,34 @@ const messagesValue = z.object({
             name: z.string().optional(),
           })
           .optional(),
-        image: z.object({ caption: z.string().optional(), id: z.string().optional() }).optional(),
-        video: z.object({ caption: z.string().optional(), id: z.string().optional() }).optional(),
+        image: z
+          .object({
+            caption: z.string().optional(),
+            id: z.string().optional(),
+            mime_type: z.string().max(100).optional(),
+          })
+          .optional(),
+        video: z
+          .object({
+            caption: z.string().optional(),
+            id: z.string().optional(),
+            mime_type: z.string().max(100).optional(),
+          })
+          .optional(),
         document: z
           .object({
             caption: z.string().optional(),
             id: z.string().optional(),
             filename: z.string().optional(),
+            mime_type: z.string().max(100).optional(),
           })
           .optional(),
-        audio: z.object({ id: z.string().optional() }).optional(),
-        sticker: z.object({ id: z.string().optional() }).optional(),
+        audio: z
+          .object({ id: z.string().optional(), mime_type: z.string().max(100).optional() })
+          .optional(),
+        sticker: z
+          .object({ id: z.string().optional(), mime_type: z.string().max(100).optional() })
+          .optional(),
       }),
     )
     .optional(),
@@ -265,6 +282,10 @@ function parseChange(
           ...(m.text ? { text: m.text.body } : {}),
           ...(inboundSummary(m) ? { summary: inboundSummary(m)! } : {}),
           ...(mediaIdOf(m) ? { mediaId: mediaIdOf(m)! } : {}),
+          ...(mediaMimeOf(m) ? { mediaMime: mediaMimeOf(m)! } : {}),
+          ...(m.type === 'document' && m.document?.filename
+            ? { mediaFilename: m.document.filename.slice(0, 200) }
+            : {}),
           timestamp: tsDate(m.timestamp),
         });
       }
@@ -380,6 +401,22 @@ function inboundSummary(m: InboundRaw): string | undefined {
     default:
       return undefined;
   }
+}
+
+function mediaMimeOf(m: InboundRaw): string | undefined {
+  if (
+    m.type === 'image' ||
+    m.type === 'video' ||
+    m.type === 'document' ||
+    m.type === 'audio' ||
+    m.type === 'sticker'
+  ) {
+    const v = m[m.type]?.mime_type;
+    return v && /^[a-z]+\/[a-z0-9.+-]+(;.*)?$/i.test(v)
+      ? v.split(';')[0]!.trim().toLowerCase()
+      : undefined;
+  }
+  return undefined;
 }
 
 function mediaIdOf(m: InboundRaw): string | undefined {

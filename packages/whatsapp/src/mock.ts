@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto';
-import type {
-  NumberHealth,
-  ProviderAccountRef,
-  ProviderTemplate,
-  SendResult,
-  TemplateCategory,
-  TemplateDefinition,
-  TemplateStatus,
-  WhatsAppProvider,
+import {
+  ProviderMediaGoneError,
+  type MediaKind,
+  type NumberHealth,
+  type ProviderAccountRef,
+  type ProviderTemplate,
+  type SendResult,
+  type TemplateCategory,
+  type TemplateDefinition,
+  type TemplateStatus,
+  type WhatsAppProvider,
 } from './types';
 
 /**
@@ -24,6 +26,10 @@ import type {
  * | any other recipient | accepted with a deterministic `wamid.MOCK…` ID |
  * | template name containing `reject` | review outcome REJECTED (INVALID_FORMAT) |
  * | any other template | review outcome APPROVED |
+ * | inbound media ID containing `eicar` | download returns the EICAR test file (as a PDF) |
+ * | inbound media ID containing `gone` | download fails permanently (expired media) |
+ * | inbound media ID containing `doc` | download returns a small PDF |
+ * | any other inbound media ID | download returns a tiny PNG |
  *
  * Review outcomes are delivered as signed Meta-format webhooks (`mockTemplateReviewPayload`)
  * through the normal ingress, so the mock exercises the same verification and processing.
@@ -124,9 +130,51 @@ export class MockWhatsAppProvider implements WhatsAppProvider {
     tpl: { name: string; language: string },
     params: string[],
     callbackData?: string,
+    header?: { type: 'image' | 'video' | 'document'; mediaId: string },
   ): Promise<SendResult> {
     return Promise.resolve(
-      this.send(to, `tpl:${tpl.name}:${tpl.language}:${params.join('|')}:${callbackData ?? ''}`),
+      this.send(
+        to,
+        `tpl:${tpl.name}:${tpl.language}:${params.join('|')}:${header?.mediaId ?? ''}:${callbackData ?? ''}`,
+      ),
+    );
+  }
+
+  uploadMedia(
+    acc: ProviderAccountRef,
+    file: { data: Buffer; mime: string; filename: string },
+  ): Promise<{ mediaId: string }> {
+    const digest = createHash('sha256').update(file.data).digest('hex');
+    return Promise.resolve({
+      mediaId: `mockmedia.${h('media', acc.phoneNumberId ?? '', digest).slice(0, 24)}`,
+    });
+  }
+
+  downloadMedia(
+    _acc: ProviderAccountRef,
+    mediaId: string,
+    maxBytes: number,
+  ): Promise<{ data: Buffer; mime: string }> {
+    const id = mediaId.toLowerCase();
+    if (id.includes('gone')) return Promise.reject(new ProviderMediaGoneError());
+    let out: { data: Buffer; mime: string };
+    if (id.includes('eicar'))
+      out = { data: Buffer.from(`%PDF-1.4\n${MOCK_EICAR}`), mime: 'application/pdf' };
+    else if (id.includes('doc'))
+      out = { data: Buffer.from('%PDF-1.4\n% synthetic mock document\n'), mime: 'application/pdf' };
+    else out = { data: MOCK_PNG, mime: 'image/png' };
+    if (out.data.length > maxBytes) return Promise.reject(new Error('media too large'));
+    return Promise.resolve(out);
+  }
+
+  sendMedia(
+    _acc: ProviderAccountRef,
+    to: string,
+    media: { kind: MediaKind; mediaId: string; caption?: string; filename?: string },
+    callbackData?: string,
+  ): Promise<SendResult> {
+    return Promise.resolve(
+      this.send(to, `media:${media.kind}:${media.mediaId}:${callbackData ?? ''}`),
     );
   }
 
@@ -174,6 +222,68 @@ export class MockWhatsAppProvider implements WhatsAppProvider {
       nameStatus: 'APPROVED',
     });
   }
+}
+
+/** The EICAR anti-malware test string (harmless by design). */
+const MOCK_EICAR = 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
+/** A valid 1×1 transparent PNG. */
+const MOCK_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+/** Inbound media message (image or document) in Meta's webhook format (synthetic fixtures). */
+export function metaInboundMediaPayload(args: {
+  wabaId: string;
+  phoneNumberId: string;
+  from: string;
+  id: string;
+  mediaId: string;
+  kind: 'image' | 'document';
+  caption?: string;
+  filename?: string;
+  at: Date;
+}): object {
+  const media =
+    args.kind === 'image'
+      ? {
+          id: args.mediaId,
+          mime_type: 'image/png',
+          ...(args.caption ? { caption: args.caption } : {}),
+        }
+      : {
+          id: args.mediaId,
+          mime_type: 'application/pdf',
+          filename: args.filename ?? 'document.pdf',
+          ...(args.caption ? { caption: args.caption } : {}),
+        };
+  return {
+    object: 'whatsapp_business_account',
+    entry: [
+      {
+        id: args.wabaId,
+        changes: [
+          {
+            field: 'messages',
+            value: {
+              messaging_product: 'whatsapp',
+              metadata: { display_phone_number: '15550100', phone_number_id: args.phoneNumberId },
+              contacts: [{ wa_id: args.from, profile: { name: 'Test User' } }],
+              messages: [
+                {
+                  from: args.from,
+                  id: args.id,
+                  timestamp: String(Math.floor(args.at.getTime() / 1000)),
+                  type: args.kind,
+                  [args.kind]: media,
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
 }
 
 // ---- Meta-format payload builders (mock deliveries and synthetic test fixtures) -----------

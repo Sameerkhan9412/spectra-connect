@@ -784,6 +784,22 @@ async function sendOne(
     );
     return;
   }
+  // TPL-005 / MEDIA-007 (5h): header media is uploaded (or taken from the cache) before the
+  // attempt is persisted, so an upload failure never becomes an ambiguous send.
+  const accRef = {
+    provider: deps.providerName,
+    wabaId: refs.acc.wabaId,
+    phoneNumberId: refs.number.phoneNumberId,
+  };
+  let header: { type: 'image' | 'video' | 'document'; mediaId: string } | undefined;
+  const h = refs.template.definition.header;
+  if (h && h.type !== 'text') {
+    if (!h.mediaRef || !deps.media) throw new Error('template header media is not available');
+    header = {
+      type: h.type,
+      mediaId: await deps.media.providerMediaId(org, h.mediaRef, refs.number._id, accRef),
+    };
+  }
   // Persist the attempt BEFORE the provider call, fenced on a live lease. The delivery-wait
   // deadline is set now as well, so a crash at any later point is caught by the deadline sweep
   // (5f-B03). A reused message gets the current line's billing snapshot (BILLING_DESIGN §4.3/6).
@@ -835,6 +851,7 @@ async function sendOne(
       { name: refs.template.name, language: refs.template.language },
       r.variables,
       msg.dispatch.callbackData,
+      header,
     );
   } catch {
     result = { kind: 'ambiguous', reason: 'adapter error' };

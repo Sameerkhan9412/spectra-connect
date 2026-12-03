@@ -49,6 +49,12 @@ export interface WebhookHooks {
     mapping: { organizationId: Types.ObjectId; numberId: Types.ObjectId },
     change: Extract<NormalizedEvent, { kind: 'inbound_message' }>,
   ) => Promise<'applied' | 'duplicate' | 'ignored'>;
+  /** TPL-005 (5h): a media header must reference an available library file of that kind. */
+  headerMediaOk?: (
+    organizationId: Types.ObjectId,
+    assetId: string,
+    type: 'image' | 'video' | 'document',
+  ) => Promise<boolean>;
   templateCategoryChanged?: (
     session: ClientSession,
     organizationId: Types.ObjectId,

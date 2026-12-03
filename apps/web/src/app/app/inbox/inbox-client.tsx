@@ -4,6 +4,7 @@ import type { ConversationView } from '@spectra/core';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Badge, Button, Field } from '@/components/ui';
 import { inr } from '@/lib/money';
+import { CLIENT_RULES, uploadMedia, waitForScan } from '@/lib/upload-media';
 import {
   assignAction,
   conversationAction,
@@ -267,6 +268,41 @@ function Thread({
   const [mode, setMode] = useState<'reply' | 'note'>('reply');
   const [text, setText] = useState('');
   const [key, setKey] = useState(() => crypto.randomUUID());
+  // 5h: one attachment per message, uploaded and scanned before it can be sent.
+  const [attachment, setAttachment] = useState<{
+    assetId?: string;
+    name: string;
+    state: 'uploading' | 'checking' | 'ready' | 'failed';
+    progress: number;
+    message?: string;
+  } | null>(null);
+
+  async function attach(file: File) {
+    setAttachment({ name: file.name, state: 'uploading', progress: 0 });
+    const r = await uploadMedia(file, 'attachment', (p) =>
+      setAttachment((a) => (a ? { ...a, progress: p } : a)),
+    );
+    if (!r.ok) {
+      setAttachment({ name: file.name, state: 'failed', progress: 0, message: r.message });
+      return;
+    }
+    setAttachment({ assetId: r.assetId, name: file.name, state: 'checking', progress: 100 });
+    const v = await waitForScan(r.assetId);
+    setAttachment((a) =>
+      a?.assetId !== r.assetId
+        ? a
+        : v.status === 'available'
+          ? { ...a, state: 'ready' }
+          : {
+              ...a,
+              state: 'failed',
+              message:
+                v.status === 'rejected'
+                  ? `This file was rejected: ${v.reason ?? 'it failed the safety check'}.`
+                  : 'The file is still being checked. Try again shortly.',
+            },
+    );
+  }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [picker, setPicker] = useState(false);
@@ -289,11 +325,16 @@ function Thread({
   async function submit() {
     setBusy(true);
     setError(null);
+    const media =
+      mode === 'reply' && attachment?.state === 'ready' ? attachment.assetId : undefined;
     const r =
-      mode === 'note' ? await noteAction(conv.id, text) : await replyAction(conv.id, text, key);
+      mode === 'note'
+        ? await noteAction(conv.id, text)
+        : await replyAction(conv.id, text, key, media);
     setBusy(false);
     if (r.ok) {
       setText('');
+      if (media) setAttachment(null);
       setKey(crypto.randomUUID());
       onChanged();
     } else setError(r.message);
@@ -345,7 +386,10 @@ function Thread({
               <div
                 className={`max-w-md rounded-lg px-3 py-2 text-sm ${it.direction === 'out' ? 'bg-bubble-out text-bubble-out-foreground' : 'bg-bubble-in text-bubble-in-foreground'}`}
               >
-                <p className="whitespace-pre-wrap break-words">{it.body || `[${it.type}]`}</p>
+                {it.media && <MessageMedia media={it.media} />}
+                {(it.body || !it.media) && (
+                  <p className="whitespace-pre-wrap break-words">{it.body || `[${it.type}]`}</p>
+                )}
                 <p className="mt-1 text-xs text-bubble-meta">
                   {new Date(it.at).toLocaleTimeString('en-IN', {
                     hour: '2-digit',
@@ -426,6 +470,49 @@ function Thread({
                   ))}
                 </ul>
               )}
+              {mode === 'reply' && (
+                <div className="space-y-1 text-sm">
+                  <label htmlFor="attach-file" className="font-medium">
+                    Attach a file
+                  </label>
+                  <input
+                    id="attach-file"
+                    type="file"
+                    accept={CLIENT_RULES.attachment.accept}
+                    className="block text-sm"
+                    disabled={attachment?.state === 'uploading' || attachment?.state === 'checking'}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void attach(f);
+                      e.target.value = '';
+                    }}
+                  />
+                  {attachment && (
+                    <p
+                      data-testid="attachment-state"
+                      className={
+                        attachment.state === 'failed' ? 'text-danger' : 'text-muted-foreground'
+                      }
+                    >
+                      📎 {attachment.name} —{' '}
+                      {attachment.state === 'uploading'
+                        ? `uploading ${attachment.progress}%`
+                        : attachment.state === 'checking'
+                          ? 'checking file…'
+                          : attachment.state === 'ready'
+                            ? 'ready to send'
+                            : attachment.message}{' '}
+                      <button
+                        type="button"
+                        className="text-brand underline"
+                        onClick={() => setAttachment(null)}
+                      >
+                        Remove
+                      </button>
+                    </p>
+                  )}
+                </div>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs text-muted-foreground">
                   {mode === 'reply' && conv.send.replyEstimatePaise
@@ -434,7 +521,19 @@ function Thread({
                       ? 'Not sent to the customer'
                       : ''}
                 </span>
-                <Button onClick={() => void submit()} disabled={busy || !text.trim()}>
+                <Button
+                  onClick={() => void submit()}
+                  disabled={
+                    busy ||
+                    (mode === 'note'
+                      ? !text.trim()
+                      : !text.trim() && attachment?.state !== 'ready') ||
+                    (mode === 'reply' &&
+                      !!attachment &&
+                      attachment.state !== 'ready' &&
+                      attachment.state !== 'failed')
+                  }
+                >
                   {mode === 'note' ? 'Add note' : 'Send'}
                 </Button>
               </div>
@@ -454,6 +553,38 @@ function Thread({
         />
       )}
     </div>
+  );
+}
+
+type MediaInfo = NonNullable<ConversationView['messages'][number]['media']>;
+
+/** Attachments: shown only after the malware scan passed (BR-026); never a storage URL. */
+function MessageMedia({ media }: { media: MediaInfo }) {
+  const note = (t: string) => <p className="text-xs italic">📎 {t}</p>;
+  if (media.error === 'unavailable') return note('Attachment expired before it could be saved');
+  if (media.error === 'unsupported') return note('Attachment type not supported');
+  if (media.error === 'too_large') return note('Attachment too large to save');
+  if (
+    !media.assetId ||
+    !media.status ||
+    media.status === 'quarantined' ||
+    media.status === 'pending_upload'
+  )
+    return note('Checking file…');
+  if (media.status === 'rejected') return note('Attachment blocked: it failed the safety check');
+  if (media.status !== 'available') return note('Attachment deleted');
+  const url = `/api/media/${media.assetId}/content`;
+  if (media.kind === 'image')
+    return (
+      <a href={url} target="_blank" rel="noreferrer" className="mb-1 block">
+        {/* eslint-disable-next-line @next/next/no-img-element -- authorized proxy */}
+        <img src={url} alt={media.filename ?? 'Image attachment'} className="max-h-48 rounded" />
+      </a>
+    );
+  return (
+    <a href={`${url}?download=1`} className="mb-1 block text-xs font-semibold underline">
+      📎 {media.filename ?? `${media.kind} attachment`}
+    </a>
   );
 }
 

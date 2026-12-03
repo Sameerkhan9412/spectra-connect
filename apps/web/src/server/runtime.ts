@@ -5,6 +5,8 @@ import {
   createBillingDeps,
   createCampaignDeps,
   createInboxDeps,
+  createMediaAdapters,
+  createMediaDeps,
   ensureDefaultPlan,
   onCrossTenantAccess,
   registerContactModels,
@@ -16,6 +18,7 @@ import {
   type BillingDeps,
   type CampaignDeps,
   type InboxDeps,
+  type MediaDeps,
   type ContactsDeps,
   type CoreModels,
   type TenancyDeps,
@@ -48,6 +51,9 @@ export interface Runtime {
   billing: BillingDeps;
   campaigns: CampaignDeps;
   inbox: InboxDeps;
+  media: MediaDeps;
+  /** Mock storage (development and test only) for the mock upload route; null otherwise. */
+  mockMedia: ReturnType<typeof createMediaAdapters>['mock'];
   /** GET handshake token for the webhook endpoint (WA-006). */
   webhookVerifyToken: string;
 }
@@ -185,6 +191,15 @@ async function createRuntime(): Promise<Runtime> {
   const inbox = createInboxDeps(whatsapp, campaigns, {
     allowSimulation: config.APP_ENV === 'development' || config.APP_ENV === 'test',
   });
+  const adapters = createMediaAdapters(config, conn, tokenKey);
+  const media = createMediaDeps(whatsapp, campaigns, inbox, {
+    storage: adapters.storage,
+    scanner: adapters.scanner,
+    env: config.APP_ENV,
+    quotaBytes: config.MEDIA_QUOTA_MB * 1024 * 1024,
+    storageMaxBytes: adapters.storageMaxBytes,
+    log,
+  });
   if (config.APP_ENV !== 'production') await conn.syncIndexes();
   await db.collection('session_state').createIndex({ sessionId: 1 }, { unique: true });
   // Development fixtures: the provisional R1 plan and clearly synthetic message prices (only
@@ -215,6 +230,8 @@ async function createRuntime(): Promise<Runtime> {
     billing,
     campaigns,
     inbox,
+    media,
+    mockMedia: adapters.mock,
     webhookVerifyToken: secret(config, 'META_WEBHOOK_VERIFY_TOKEN'),
   };
 }

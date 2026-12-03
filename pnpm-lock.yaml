@@ -242,6 +242,9 @@ importers:
       '@spectra/logger':
         specifier: workspace:*
         version: link:../../packages/logger
+      '@spectra/media':
+        specifier: workspace:*
+        version: link:../../packages/media
       '@spectra/payments':
         specifier: workspace:*
         version: link:../../packages/payments
@@ -374,6 +377,9 @@ importers:
       '@spectra/database':
         specifier: workspace:*
         version: link:../database
+      '@spectra/media':
+        specifier: workspace:*
+        version: link:../media
       '@spectra/payments':
         specifier: workspace:*
         version: link:../payments
@@ -418,6 +424,12 @@ importers:
       pino:
         specifier: ^10.0.0
         version: 10.4.0
+
+  packages/media:
+    dependencies:
+      zod:
+        specifier: ^4.5.4
+        version: 4.6.7
 
   packages/payments:
     dependencies:

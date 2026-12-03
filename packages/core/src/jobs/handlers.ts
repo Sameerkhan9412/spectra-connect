@@ -20,6 +20,14 @@ import {
 } from '../campaigns/engine';
 import { deliverMockMetaWebhook } from '../campaigns/factory';
 import { runSingleSend, type InboxDeps } from '../inbox/service';
+import {
+  deleteStoredObject,
+  eraseContactMedia,
+  ingestInboundMedia,
+  runMediaMaintenance,
+  runScan,
+  type MediaDeps,
+} from '../media/service';
 import { purgeExportFile, runExportJob } from '../contacts/queued';
 import { commitImport } from '../contacts/service';
 import { runWithContext, systemTenantContext, type RequestContext } from '../context';
@@ -37,6 +45,8 @@ export interface JobDeps {
   campaigns?: CampaignDeps;
   /** Inbox (5g); optional for test harnesses without an inbox. */
   inbox?: InboxDeps;
+  /** Media (5h); optional for test harnesses without media. */
+  media?: MediaDeps;
 }
 
 const str = (p: Record<string, unknown>, k: string): string => {
@@ -90,7 +100,24 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
     return deps.campaigns;
   };
   const corr = (ev: { _id: Types.ObjectId }) => `outbox:${ev._id.toString()}`;
+  const media = (): MediaDeps => {
+    if (!deps.media) throw new PermanentJobError('media is not configured in this process');
+    return deps.media;
+  };
   return Object.freeze({
+    // ------------------------------------------------------------------ media (5h)
+    'media.scan': (p, ev) => runScan(media(), orgOf(p), str(p, 'assetId'), corr(ev)),
+    'media.ingest': (p, ev) => ingestInboundMedia(media(), orgOf(p), str(p, 'messageId'), corr(ev)),
+    'media.delete': async (p, ev) => {
+      const org = orgOf(p);
+      await runWithContext(systemTenantContext('media-delete', org, corr(ev)), () =>
+        deleteStoredObject(media(), org, str(p, 'assetId')),
+      );
+    },
+    'media.maintenance': async () => {
+      await runMediaMaintenance(media());
+    },
+
     // ------------------------------------------------------------------ inbox (5g)
     'inbox.send': async (p, ev) => {
       if (!deps.inbox) throw new PermanentJobError('inbox is not configured in this process');
@@ -311,7 +338,7 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
               { organizationId: org, contactId },
               {
                 $set: { 'recipient.phoneE164': 'erased', params: [] },
-                $unset: { body: '', mediaId: '', 'recipient.bsuid': '' },
+                $unset: { body: '', mediaId: '', 'media.filename': '', 'recipient.bsuid': '' },
                 $inc: { version: 1 },
               },
             );
@@ -330,6 +357,8 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
                 conversationId: trusted({ $in: ids }) as unknown as Types.ObjectId,
               });
             }
+            // 5h: the person's conversation files (inbound and sent attachments).
+            if (deps.media) await eraseContactMedia(deps.media, org, contactId);
           },
         );
       }
