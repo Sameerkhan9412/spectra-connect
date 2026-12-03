@@ -22,6 +22,8 @@ import type { ContactsDeps } from './service';
 export type InboundConsentSignal = 'keyword_stop' | 'keyword_start' | 'pref_stop' | 'pref_resume';
 
 const START_SCOPES: ConsentScope[] = ['marketing', 'utility'];
+/** Provider retry window (PROVIDER_FACTS M13: up to 7 days) [VERIFY]. Webhook dedup keys live 30 days. */
+export const MAX_SIGNAL_AGE_MS = 7 * 24 * 3600 * 1000;
 
 export async function applyInboundConsentSignal(
   deps: ContactsDeps,
@@ -33,7 +35,7 @@ export async function applyInboundConsentSignal(
     at: Date;
     evidence: string;
   },
-): Promise<'applied' | 'no_contact'> {
+): Promise<'applied' | 'no_contact' | 'stale' | 'blocked'> {
   const ctx = currentContext();
   const { organizationId: org, signal } = args;
   const hash = phoneHash(deps.tokenKey, args.phoneE164);
@@ -92,6 +94,27 @@ export async function applyInboundConsentSignal(
       now,
     );
 
+  // 5d review 5d-01: Meta retries for up to 7 days (M13) and signs no timestamp, so an older
+  // signal can arrive after a newer one, and a captured payload could be replayed. Ignore
+  // signals older than the retry window, or older than the latest consent fact we hold.
+  if (now.getTime() - args.at.getTime() > MAX_SIGNAL_AGE_MS) return 'stale';
+  const [latestRecord, existingSuppression] = await Promise.all([
+    deps.contacts.ConsentRecord.findOne(
+      { organizationId: org, phoneHash: hash },
+      { at: 1 },
+      { session },
+    )
+      .sort({ at: -1 })
+      .lean(),
+    deps.contacts.Suppression.findOne(
+      { organizationId: org, phoneHash: hash },
+      { at: 1, reason: 1 },
+      { session },
+    ).lean(),
+  ]);
+  const latest = Math.max(latestRecord?.at.getTime() ?? 0, existingSuppression?.at.getTime() ?? 0);
+  if (args.at.getTime() < latest) return 'stale';
+
   switch (signal) {
     case 'keyword_stop':
       await records(CONSENT_SCOPES, 'opted_out');
@@ -105,6 +128,12 @@ export async function applyInboundConsentSignal(
       await audit('contact.opted_out');
       return contact ? 'applied' : 'no_contact';
     case 'keyword_start':
+      // 5d-02: START only undoes a keyword opt-out. Suppressions from erasure or recorded by staff
+      // stay until an owner/admin records new consent [CONFIRM WITH CLIENT for staff opt-outs].
+      if (existingSuppression && existingSuppression.reason !== 'opt_out_keyword') {
+        await audit('contact.reopt_in_blocked');
+        return 'blocked';
+      }
       await deps.contacts.Suppression.deleteOne(
         { organizationId: org, phoneHash: hash },
         { session },

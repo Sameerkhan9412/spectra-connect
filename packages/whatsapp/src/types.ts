@@ -156,6 +156,10 @@ export interface WhatsAppProvider {
     def: TemplateDefinition,
   ): Promise<{ providerTemplateId: string; status: TemplateStatus }>;
   listTemplates(acc: ProviderAccountRef): Promise<ProviderTemplate[]>;
-  deleteTemplate(acc: ProviderAccountRef, name: string): Promise<void>;
+  /** Deletes one template (one language) by its provider ID; the name is sent where required. */
+  deleteTemplate(
+    acc: ProviderAccountRef,
+    tpl: { name: string; providerTemplateId: string },
+  ): Promise<void>;
   getNumberHealth(acc: ProviderAccountRef): Promise<NumberHealth>;
 }

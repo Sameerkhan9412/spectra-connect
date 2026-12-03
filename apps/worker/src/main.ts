@@ -8,6 +8,7 @@ import {
   registerOutboxModel,
   registerWhatsAppModels,
   runDueEvents,
+  safeErrorText,
   secretBoxFromConfig,
 } from '@spectra/core';
 import { createDbConnection } from '@spectra/database';
@@ -75,7 +76,12 @@ async function main(): Promise<void> {
 
   const now = () => new Date();
   const tokenKey = required(config, 'TOKEN_HMAC_KEY');
-  const contacts = { conn, core, contacts: contactModels, now, tokenKey, outbox };
+  const box = secretBoxFromConfig({
+    key: required(config, 'DATA_ENCRYPTION_KEY'),
+    keyId: config.DATA_ENCRYPTION_KEY_ID,
+    oldKeys: config.DATA_ENCRYPTION_OLD_KEYS,
+  });
+  const contacts = { conn, core, contacts: contactModels, now, tokenKey, outbox, box };
   const handlers = createJobHandlers({
     tenancy: { conn, models: core, now, tokenKey, onAccessReduced: () => Promise.resolve() },
     wa: {
@@ -86,11 +92,7 @@ async function main(): Promise<void> {
       contacts,
       provider: createWhatsAppProvider(config.WHATSAPP_PROVIDER),
       providerName: config.WHATSAPP_PROVIDER,
-      box: secretBoxFromConfig({
-        key: required(config, 'DATA_ENCRYPTION_KEY'),
-        keyId: config.DATA_ENCRYPTION_KEY_ID,
-        oldKeys: config.DATA_ENCRYPTION_OLD_KEYS,
-      }),
+      box,
       now,
       metaAppSecret: required(config, 'META_APP_SECRET'),
       log,
@@ -107,12 +109,15 @@ async function main(): Promise<void> {
               eventId,
               attempts,
               dead,
-              err: err instanceof Error ? { name: err.name, message: err.message } : String(err),
+              error: safeErrorText(err),
             },
             dead ? 'outbox event dead (needs operator replay)' : 'outbox event failed, will retry',
           ),
       }),
-    { idleMs: 500, onError: (err) => log.error({ err }, 'outbox loop error') },
+    {
+      idleMs: 500,
+      onError: (err) => log.error({ error: safeErrorText(err) }, 'outbox loop error'),
+    },
   );
   shutdown.register({ name: 'outbox-loop', close: () => loop.stop() });
 

@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { Types, type ClientSession } from 'mongoose';
 import { recordAudit } from '../audit';
 import { applyInboundConsentSignal, type InboundConsentSignal } from '../contacts/inbound';
+import { phoneHash } from '../contacts/phone';
 import { runWithContext, systemTenantContext } from '../context';
 import { enqueue, PermanentJobError } from '../jobs/outbox';
 import type { WhatsAppDeps } from './service';
@@ -98,6 +99,19 @@ export async function processWebhookEvent(deps: WhatsAppDeps, eventId: string): 
   await deps.wa.WebhookEvent.updateOne({ _id: ev._id }, { $inc: { attempts: 1 } });
 
   const changes = parseMetaWebhook(deps.box.decrypt(ev.payloadEnc));
+  // DATA_MODEL §3.8 / PRIV-006: keyed hashes of the people in this payload, so erasure can
+  // find and redact it (5d review 5d-03).
+  const contactRefs = [
+    ...new Set(
+      changes
+        .map((c) =>
+          'from' in c && c.from
+            ? phoneHash(deps.contacts.tokenKey, `+${c.from.replace(/\D/g, '')}`)
+            : null,
+        )
+        .filter((h): h is string => h !== null),
+    ),
+  ];
   const correlationId = `webhook:${eventId}`;
   const outcome: Record<string, number> = {};
   const orgs = new Set<string>();
@@ -122,6 +136,7 @@ export async function processWebhookEvent(deps: WhatsAppDeps, eventId: string): 
         status: allQuarantined ? 'quarantined' : 'processed',
         outcome,
         organizationIds: [...orgs].map((o) => new Types.ObjectId(o)),
+        contactRefs,
         processedAt: deps.now(),
         ...(allQuarantined
           ? { quarantineReason: 'no active mapping for the number or account' }
@@ -144,9 +159,19 @@ async function resolveOrg(deps: WhatsAppDeps, change: NormalizedEvent, correlati
         })
           .setOptions({ crossTenant: 'webhook tenant resolution (number mapping)' })
           .lean();
-        return num
-          ? { organizationId: num.organizationId, accountId: num.accountId, numberId: num._id }
-          : null;
+        if (!num) return null;
+        // 5d-06 (WA-008): a payload naming a different WABA than the mapped number's is a
+        // mismatch and is quarantined, not processed.
+        if ('wabaId' in change && change.wabaId) {
+          const acc = await deps.wa.WhatsAppAccount.findOne(
+            { _id: num.accountId, organizationId: num.organizationId },
+            { wabaId: 1 },
+          )
+            .setOptions({ crossTenant: 'webhook tenant resolution (WABA consistency)' })
+            .lean();
+          if (!acc || acc.wabaId !== change.wabaId) return null;
+        }
+        return { organizationId: num.organizationId, accountId: num.accountId, numberId: num._id };
       }
       if ('wabaId' in change && change.wabaId) {
         const acc = await deps.wa.WhatsAppAccount.findOne({
@@ -175,14 +200,16 @@ async function processChange(
   const mapping = await resolveOrg(deps, change, correlationId);
   if (!mapping) return { result: 'quarantined' };
   const { organizationId } = mapping;
-  const ctx = systemTenantContext('webhook-processor', organizationId, correlationId);
+  // 5d-05: effects run as webhook-effects, which is not on the cross-tenant allow-list.
+  const ctx = systemTenantContext('webhook-effects', organizationId, correlationId);
   const result = await runWithContext(ctx, () =>
     withTxn(deps.conn, async (session): Promise<Outcome> => {
       // Per-change dedup in the same transaction as the effect (WA-007).
       const claim = async (effect: string) => {
         try {
           await deps.wa.WebhookDedup.create(
-            [{ key: `${effect}:${change.dedupKey}`, at: deps.now() }],
+            // 5d-04: scoped by organization so one tenant's change never suppresses another's.
+            [{ key: `${organizationId.toString()}:${effect}:${change.dedupKey}`, at: deps.now() }],
             { session },
           );
           return true;
@@ -203,14 +230,14 @@ async function processChange(
           const signal = await keywordSignal(deps, organizationId, change.text);
           if (!signal || !change.from) return 'deferred'; // message storage arrives with the inbox (5g)
           if (!(await claim('consent'))) return 'duplicate';
-          await applyInboundConsentSignal(deps.contacts, session, {
+          const r = await applyInboundConsentSignal(deps.contacts, session, {
             organizationId,
             phoneE164: `+${change.from.replace(/\D/g, '')}`,
             signal,
             at: change.timestamp,
             evidence: `WhatsApp message "${(change.text ?? '').trim().slice(0, 20)}" (${change.providerMessageId})`,
           });
-          return 'applied';
+          return r === 'stale' || r === 'blocked' ? 'ignored' : 'applied';
         }
         case 'user_preference': {
           if (change.category !== 'marketing_messages' && change.category !== 'marketing')
@@ -224,7 +251,7 @@ async function processChange(
             at: change.timestamp,
             evidence: `WhatsApp marketing preference: ${change.value}`,
           });
-          return r === 'applied' ? 'applied' : 'unmatched';
+          return r === 'applied' ? 'applied' : r === 'no_contact' ? 'unmatched' : 'ignored';
         }
       }
     }),
@@ -285,7 +312,7 @@ async function applyTemplateChange(
   if (!res) return 'unmatched';
   await recordAudit(
     deps.core,
-    systemTenantContext('webhook-processor', organizationId, `webhook:${change.dedupKey}`),
+    systemTenantContext('webhook-effects', organizationId, `webhook:${change.dedupKey}`),
     {
       action:
         change.kind === 'template_status' ? 'template.status_changed' : 'template.category_changed',

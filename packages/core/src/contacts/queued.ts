@@ -22,6 +22,11 @@ function oid(id: string, what: string): Types.ObjectId {
   return new Types.ObjectId(id);
 }
 
+function boxOf(deps: ContactsDeps) {
+  if (!deps.box) throw new Error('ContactsDeps.box is required for export files');
+  return deps.box;
+}
+
 function outboxOf(deps: ContactsDeps) {
   if (!deps.outbox) throw new Error('ContactsDeps.outbox is required for queued work');
   return deps.outbox;
@@ -102,15 +107,22 @@ export async function requestExport(deps: ContactsDeps) {
     constraints: { marketer_export_enabled: () => enabled },
   });
   const now = deps.now();
-  const recent = await deps.contacts.ExportJob.countDocuments({
-    organizationId: tenant.organizationId,
-    createdAt: trusted({ $gte: new Date(now.getTime() - 3600_000) }) as unknown as Date,
-  });
-  if (recent >= EXPORTS_PER_HOUR) {
-    throw new AppError('RATE_LIMITED', 'Too many exports in the last hour. Try again later.');
-  }
   const exportId = new Types.ObjectId();
   await withTxn(deps.conn, async (session) => {
+    // 5d-14: count and insert under an organization lock so concurrent requests cannot exceed
+    // the limit (bumping the version makes concurrent transactions conflict and retry).
+    await deps.core.Organization.updateOne(
+      { _id: tenant.organizationId },
+      { $inc: { version: 1 } },
+      { session },
+    );
+    const recent = await deps.contacts.ExportJob.countDocuments({
+      organizationId: tenant.organizationId,
+      createdAt: trusted({ $gte: new Date(now.getTime() - 3600_000) }) as unknown as Date,
+    }).session(session);
+    if (recent >= EXPORTS_PER_HOUR) {
+      throw new AppError('RATE_LIMITED', 'Too many exports in the last hour. Try again later.');
+    }
     await deps.contacts.ExportJob.create(
       [
         {
@@ -169,17 +181,47 @@ export async function runExportJob(deps: ContactsDeps, exportId: string): Promis
     return;
   }
   const now = deps.now();
+  const expiresAt = new Date(now.getTime() + EXPORT_LINK_MS);
+  // 5d review 5d-03: the file is encrypted at rest and purged when the link expires.
+  await enqueue(
+    outboxOf(deps),
+    null,
+    {
+      type: 'contacts.export_purge',
+      organizationId: orgId,
+      dedupKey: `export-purge:${exportId}`,
+      payload: { organizationId: orgId.toString(), exportId },
+      availableAt: expiresAt,
+    },
+    now,
+  );
   await deps.contacts.ExportJob.updateOne(
     { _id: id, organizationId: orgId, status: 'queued' },
     {
       $set: {
         status: 'ready',
-        file: csv,
+        file: boxOf(deps).encrypt(csv),
         rows: Math.max(0, csv.split('\n').length - 2),
         readyAt: now,
-        expiresAt: new Date(now.getTime() + EXPORT_LINK_MS),
+        expiresAt,
       },
     },
+  );
+}
+
+/** Removes an export file once its link has expired (scheduled through the outbox). */
+export async function purgeExportFile(
+  deps: ContactsDeps,
+  organizationId: Types.ObjectId,
+  exportId: string,
+) {
+  await deps.contacts.ExportJob.updateOne(
+    {
+      _id: oid(exportId, 'Export'),
+      organizationId,
+      file: trusted({ $exists: true }),
+    },
+    { $set: { status: 'expired' }, $unset: { file: '' } },
   );
 }
 
@@ -233,5 +275,8 @@ export async function getExportDownload(deps: ContactsDeps, exportId: string) {
       now,
     ),
   );
-  return { csv: doc.file, fileName: `contacts-${doc.createdAt.toISOString().slice(0, 10)}.csv` };
+  return {
+    csv: boxOf(deps).decryptString(doc.file),
+    fileName: `contacts-${doc.createdAt.toISOString().slice(0, 10)}.csv`,
+  };
 }

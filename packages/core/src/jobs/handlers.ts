@@ -1,7 +1,7 @@
 import { trusted } from '@spectra/database';
 import { AppError } from '@spectra/shared-types';
 import { Types } from 'mongoose';
-import { runExportJob } from '../contacts/queued';
+import { purgeExportFile, runExportJob } from '../contacts/queued';
 import { commitImport } from '../contacts/service';
 import { runWithContext, systemTenantContext, type RequestContext } from '../context';
 import { resolveTenant, type TenancyDeps } from '../tenancy/service';
@@ -28,6 +28,9 @@ const orgOf = (p: Record<string, unknown>) => {
 /**
  * Queued user work runs as the requester, with their *current* membership and role
  * (re-resolved now, not copied from the request). Returns null when they lost access.
+ * Accepted snapshot (5d review 5d-15): `mfaVerified` and email verification are taken from the
+ * request that queued the job (the server wrote the payload); they only matter for roles and
+ * org policies that need MFA, and role and membership are always re-checked here.
  */
 async function requesterContext(
   deps: JobDeps,
@@ -66,7 +69,7 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
       const jobId = str(p, 'jobId');
       if (!Types.ObjectId.isValid(jobId)) throw new PermanentJobError('bad payload: jobId');
       const correlationId = `outbox:${ev._id.toString()}`;
-      const sys = systemTenantContext('outbox-dispatcher', org, correlationId);
+      const sys = systemTenantContext('queued-work', org, correlationId);
       const fail = (reason: string) =>
         runWithContext(sys, () =>
           contacts.contacts.ImportJob.updateOne(
@@ -112,6 +115,42 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
       }
     },
 
+    'contacts.export_purge': async (p, ev) => {
+      const org = orgOf(p);
+      await runWithContext(
+        systemTenantContext('queued-work', org, `outbox:${ev._id.toString()}`),
+        () => purgeExportFile(contacts, org, str(p, 'exportId')),
+      );
+    },
+
+    /**
+     * PRIV-006 / DATA_MODEL §7: after an erasure, redact stored webhook payloads that mention the
+     * person and drop prepared export files of the organization (they may contain the person).
+     */
+    'erasure.propagate': async (p, ev) => {
+      const org = orgOf(p);
+      const hash = str(p, 'phoneHash');
+      const now = deps.wa.now();
+      await deps.wa.wa.WebhookEvent.updateMany(
+        { contactRefs: hash },
+        {
+          $set: {
+            payloadEnc: deps.wa.box.encrypt('{"object":"whatsapp_business_account","entry":[]}'),
+            redactedAt: now,
+          },
+          $unset: { contactRefs: '' },
+        },
+      );
+      await runWithContext(
+        systemTenantContext('queued-work', org, `outbox:${ev._id.toString()}`),
+        () =>
+          contacts.contacts.ExportJob.updateMany(
+            { organizationId: org, file: trusted({ $exists: true }) },
+            { $set: { status: 'expired' }, $unset: { file: '' } },
+          ),
+      );
+    },
+
     'contacts.export': async (p, ev) => {
       const org = orgOf(p);
       const exportId = str(p, 'exportId');
@@ -119,7 +158,7 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
       const correlationId = `outbox:${ev._id.toString()}`;
       const ctx = await requesterContext(deps, p, correlationId);
       if (!ctx) {
-        await runWithContext(systemTenantContext('outbox-dispatcher', org, correlationId), () =>
+        await runWithContext(systemTenantContext('queued-work', org, correlationId), () =>
           contacts.contacts.ExportJob.updateOne(
             { _id: new Types.ObjectId(exportId), organizationId: org, status: 'queued' },
             {

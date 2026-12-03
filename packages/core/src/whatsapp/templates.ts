@@ -359,14 +359,25 @@ export async function deleteTemplate(deps: WhatsAppDeps, args: { templateId: str
     organizationId: tenant.organizationId,
   }).lean();
   if (!tpl) throw new AppError('NOT_FOUND', 'Template not found');
+  // 5d-10: claim first (version bump) so a concurrent edit or delete cannot interleave with the
+  // provider call; delete one language by ID rather than every language by name [VERIFY].
+  const claimed = await deps.wa.Template.updateOne(
+    { _id: id, organizationId: tenant.organizationId, version: tpl.version },
+    { $inc: { version: 1 } },
+  );
+  if (claimed.modifiedCount === 0)
+    throw new AppError('CONFLICT', 'The template changed. Try again.');
   if (tpl.providerTemplateId) {
     const acc = await accountRef(deps, tenant.organizationId, tpl.accountId);
-    await deps.provider.deleteTemplate(acc, tpl.name);
+    await deps.provider.deleteTemplate(acc, {
+      name: tpl.name,
+      providerTemplateId: tpl.providerTemplateId,
+    });
   }
   const now = deps.now();
   await withTxn(deps.conn, async (session) => {
     await deps.wa.Template.deleteOne(
-      { _id: id, organizationId: tenant.organizationId },
+      { _id: id, organizationId: tenant.organizationId, version: tpl.version + 1 },
       { session },
     );
     await recordAudit(
@@ -393,7 +404,14 @@ export async function syncTemplates(deps: WhatsAppDeps) {
   );
   let added = 0;
   let updated = 0;
+  let conflicts = 0;
   for (const r of remote) {
+    // 5d-11: provider data is validated like our own before it is stored.
+    if (!/^[a-z0-9_]{1,512}$/.test(r.name) || !/^[a-z]{2,3}(_[A-Z]{2})?$/.test(r.language)) {
+      conflicts++;
+      continue;
+    }
+    const checked = r.definition ? templateSchema().safeParse(r.definition) : null;
     const key = {
       organizationId: tenant.organizationId,
       accountId: acc._id,
@@ -413,6 +431,12 @@ export async function syncTemplates(deps: WhatsAppDeps) {
     ) {
       continue; // unchanged: no write (keeps updatedAt and the version stable)
     }
+    if (current && current.providerTemplateId !== r.providerTemplateId) {
+      // 5d-11: a local template with the same name that was never submitted (or belongs to a
+      // different provider template) keeps its own state; the conflict is reported instead.
+      conflicts++;
+      continue;
+    }
     const res = await deps.wa.Template.updateOne(
       key,
       {
@@ -424,12 +448,9 @@ export async function syncTemplates(deps: WhatsAppDeps) {
         ...(current ? { $inc: { version: 1 } } : {}),
         $setOnInsert: {
           category: r.category,
-          definition: r.definition ?? {
-            name: r.name,
-            language: r.language,
-            category: r.category,
-            body: '',
-          },
+          definition: checked?.success
+            ? checked.data
+            : { name: r.name, language: r.language, category: r.category, body: '' },
           readOnly: true,
           createdBy: actor.userId,
           ...(current ? {} : { version: 0 }),
@@ -440,5 +461,20 @@ export async function syncTemplates(deps: WhatsAppDeps) {
     if (res.upsertedCount) added++;
     else updated++;
   }
-  return { added, updated };
+  if (added || updated || conflicts) {
+    await withTxn(deps.conn, (session) =>
+      recordAudit(
+        deps.core,
+        ctx!,
+        {
+          action: 'templates.synced',
+          target: { kind: 'whatsapp_account', id: acc._id.toString() },
+          diff: { added, updated, conflicts },
+        },
+        session,
+        deps.now(),
+      ),
+    );
+  }
+  return { added, updated, conflicts };
 }

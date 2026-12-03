@@ -77,7 +77,16 @@ beforeAll(async () => {
   const tokenKey = 'whatsapp-5d-token-key-'.padEnd(40, 'k');
   const now = () => clock;
   tenancy = { conn, models: core, now, tokenKey, onAccessReduced: () => Promise.resolve() };
-  contacts = { conn, core, contacts: contactModels, now, tokenKey, outbox, contactQuota: 1000 };
+  contacts = {
+    conn,
+    core,
+    contacts: contactModels,
+    now,
+    tokenKey,
+    outbox,
+    box,
+    contactQuota: 1000,
+  };
   deps = {
     conn,
     core,
@@ -384,8 +393,16 @@ describe('templates (TPL-001…007)', () => {
     const list = await as('o1', org, () => listTemplates(deps));
     expect(list[0]).toMatchObject({ category: 'utility', providerCategory: 'marketing' });
 
-    expect(await as('o1', org, () => syncTemplates(deps))).toEqual({ added: 2, updated: 0 });
-    expect(await as('o1', org, () => syncTemplates(deps))).toEqual({ added: 0, updated: 0 });
+    expect(await as('o1', org, () => syncTemplates(deps))).toEqual({
+      added: 2,
+      updated: 0,
+      conflicts: 0,
+    });
+    expect(await as('o1', org, () => syncTemplates(deps))).toEqual({
+      added: 0,
+      updated: 0,
+      conflicts: 0,
+    });
     const synced = (await as('o1', org, () => listTemplates(deps))).filter((t) => t.readOnly);
     expect(synced.map((t) => t.name).sort()).toEqual(['order_update', 'welcome_offer']);
   });
@@ -540,10 +557,11 @@ describe('inbound consent signals (CRM-009/010, D-033)', () => {
         },
       ],
     });
-    await deliver(pref('stop', 1));
+    const sec = Math.floor(clock.getTime() / 1000);
+    await deliver(pref('stop', sec));
     let c = await as('o1', org, () => getContact(contacts, contactId));
     expect(c.consent).toMatchObject({ marketing: 'opted_out', utility: 'opted_in' });
-    await deliver(pref('resume', 2));
+    await deliver(pref('resume', sec + 1));
     c = await as('o1', org, () => getContact(contacts, contactId));
     expect(c.consent.marketing).toBe('opted_out');
   });

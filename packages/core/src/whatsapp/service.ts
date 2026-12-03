@@ -174,7 +174,13 @@ export async function refreshNumberHealth(deps: WhatsAppDeps, args: { numberId: 
   const acc = await accountRef(deps, tenant.organizationId, num.accountId, num.phoneNumberId);
   const health = await deps.provider.getNumberHealth(acc);
   await deps.wa.WhatsAppNumber.updateOne(
-    { _id: num._id, organizationId: tenant.organizationId },
+    // 5d-07: only while still mapped (and unchanged), so a concurrent disconnect wins.
+    {
+      _id: num._id,
+      organizationId: tenant.organizationId,
+      status: liveStatus(),
+      version: num.version,
+    },
     {
       $set: {
         qualityRating: health.qualityRating,

@@ -173,7 +173,10 @@ export async function syncTemplatesAction(): Promise<ActionResult> {
     const { r, rt } = await ready();
     const out = await runWithContext(r.ctx, () => syncTemplates(rt.whatsapp));
     revalidatePath('/app/templates');
-    return { ok: true, message: `Synced: ${out.added} added, ${out.updated} updated` };
+    return {
+      ok: true,
+      message: `Synced: ${out.added} added, ${out.updated} updated${out.conflicts ? `, ${out.conflicts} skipped (same name as a local template, or invalid)` : ''}`,
+    };
   });
 }
 

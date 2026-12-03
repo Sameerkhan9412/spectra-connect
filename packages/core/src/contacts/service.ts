@@ -6,7 +6,8 @@ import { z } from 'zod';
 import { recordAudit } from '../audit';
 import { assertCan } from '../authz/policy';
 import { currentContext, type RequestContext } from '../context';
-import type { OutboxModel } from '../jobs/outbox';
+import { enqueue, type OutboxModel } from '../jobs/outbox';
+import type { SecretBox } from '../secret-box';
 import type { CoreModels } from '../models';
 import {
   CONSENT_SCOPES,
@@ -30,6 +31,8 @@ export interface ContactsDeps {
   tokenKey: string;
   /** Outbox for queued import/export (5d); required by `requestImportCommit` / `requestExport`. */
   outbox?: OutboxModel;
+  /** Encrypts export files at rest (5d review 5d-03); required by queued exports. */
+  box?: SecretBox;
   /** CRM-014 default per-org contact quota (plan-configurable later). */
   contactQuota?: number;
 }
@@ -572,6 +575,21 @@ export async function eraseContact(deps: ContactsDeps, args: { contactId: string
         { session },
       );
     }
+    // Other stores (stored webhooks, prepared export files) are cleaned by a propagation job
+    // queued in this transaction (DATA_MODEL §7, PRIV-006; 5d review 5d-03).
+    if (deps.outbox && doc.phoneHash) {
+      await enqueue(
+        deps.outbox,
+        session,
+        {
+          type: 'erasure.propagate',
+          organizationId: tenant.organizationId,
+          dedupKey: `erasure:${args.contactId}`,
+          payload: { organizationId: tenant.organizationId.toString(), phoneHash: doc.phoneHash },
+        },
+        now,
+      );
+    }
     await recordAudit(
       deps.core,
       ctx!,
@@ -987,7 +1005,8 @@ export async function commitImport(
     failureReason?: string,
   ) => {
     await deps.contacts.ImportJob.updateOne(
-      { _id: jobId, organizationId: tenant.organizationId },
+      // 5d-08: only the attempt that is still running may record the outcome.
+      { _id: jobId, organizationId: tenant.organizationId, status: 'running' },
       {
         $set: {
           status,

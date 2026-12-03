@@ -53,7 +53,7 @@ const globalForRuntime = globalThis as unknown as {
 function secret(cfg: ServerConfig, key: keyof ServerConfig): string {
   const value = cfg[key];
   if (typeof value === 'string' && value) return value;
-  throw new Error(` is not set. For local development run: pnpm dev:secrets`);
+  throw new Error(`${String(key)} is not set. For local development run: pnpm dev:secrets`);
 }
 
 async function createRuntime(): Promise<Runtime> {
@@ -129,6 +129,11 @@ async function createRuntime(): Promise<Runtime> {
     },
   };
 
+  const box = secretBoxFromConfig({
+    key: secret(config, 'DATA_ENCRYPTION_KEY'),
+    keyId: config.DATA_ENCRYPTION_KEY_ID,
+    oldKeys: config.DATA_ENCRYPTION_OLD_KEYS,
+  });
   const contacts: ContactsDeps = {
     conn,
     core: models,
@@ -136,6 +141,7 @@ async function createRuntime(): Promise<Runtime> {
     now: () => new Date(),
     tokenKey,
     outbox,
+    box,
   };
   const whatsapp: WhatsAppDeps = {
     conn,
@@ -145,11 +151,7 @@ async function createRuntime(): Promise<Runtime> {
     contacts,
     provider: createWhatsAppProvider(config.WHATSAPP_PROVIDER),
     providerName: config.WHATSAPP_PROVIDER,
-    box: secretBoxFromConfig({
-      key: secret(config, 'DATA_ENCRYPTION_KEY'),
-      keyId: config.DATA_ENCRYPTION_KEY_ID,
-      oldKeys: config.DATA_ENCRYPTION_OLD_KEYS,
-    }),
+    box,
     now: () => new Date(),
     metaAppSecret: secret(config, 'META_APP_SECRET'),
     log,

@@ -72,6 +72,10 @@ export interface WebhookEventDoc {
   payloadEnc: string;
   status: 'received' | 'processed' | 'quarantined' | 'failed';
   organizationIds: Types.ObjectId[];
+  /** Keyed phone hashes of the people in the payload, for erasure (PRIV-006). */
+  contactRefs?: string[];
+  /** Set when erasure replaced the payload. */
+  redactedAt?: Date;
   outcome?: Record<string, number>;
   quarantineReason?: string;
   receivedAt: Date;
@@ -195,6 +199,8 @@ function webhookEventSchema() {
         required: true,
       },
       organizationIds: { type: [Schema.Types.ObjectId], default: [] },
+      contactRefs: { type: [String], default: undefined },
+      redactedAt: { type: Date },
       outcome: { type: Schema.Types.Mixed },
       quarantineReason: { type: String },
       receivedAt: { type: Date, required: true },
@@ -205,6 +211,7 @@ function webhookEventSchema() {
   );
   s.index({ source: 1, dedupKey: 1 }, { unique: true }); // WA-007
   s.index({ status: 1, receivedAt: 1 });
+  s.index({ contactRefs: 1 }, { partialFilterExpression: { contactRefs: { $exists: true } } });
   s.index({ receivedAt: 1 }, { expireAfterSeconds: 30 * 24 * 3600 }); // cleanup only (D-026)
   return s;
 }

@@ -1,8 +1,12 @@
 import { ingestMetaWebhook, META_MAX_BODY_BYTES } from '@spectra/core';
 import { verifyMetaChallenge } from '@spectra/whatsapp';
+import { createFixedWindowLimiter } from '@/lib/ip-rate-limit';
 import { getRuntime } from '@/server/runtime';
 
 export const dynamic = 'force-dynamic';
+
+/** Per-IP cap (Meta delivers in bursts; configurable later from platform settings). */
+const limiter = createFixedWindowLimiter(600, 60_000);
 
 const text = (body: string, status: number) =>
   new Response(body, {
@@ -44,6 +48,12 @@ async function readLimited(req: Request, limit: number): Promise<Buffer | null> 
  */
 export async function POST(req: Request): Promise<Response> {
   const rt = await getRuntime();
+  // 5d-14: bound how many bodies one client can make us buffer before signatures are checked.
+  const ip =
+    rt.ipHeaders
+      .map((h) => req.headers.get(h)?.split(',')[0]?.trim())
+      .find((v): v is string => Boolean(v)) ?? 'unknown';
+  if (!limiter.take(ip)) return text('Too many requests', 429);
   const raw = await readLimited(req, META_MAX_BODY_BYTES);
   if (!raw) return text('Payload too large', 413);
   try {

@@ -97,6 +97,20 @@ export class PermanentJobError extends Error {
   }
 }
 
+/**
+ * Error text safe to store and log (5d review 5d-09): database driver errors carry key values
+ * (e.g. duplicate-key messages), so only their name and code are kept.
+ */
+export function safeErrorText(err: unknown): string {
+  if (!(err instanceof Error)) return 'unknown error';
+  const code = (err as { code?: unknown }).code;
+  if (typeof code === 'number' || /^Mongo/.test(err.name)) {
+    const shown = typeof code === 'number' || typeof code === 'string' ? ` (code ${code})` : '';
+    return `${err.name}${shown}`;
+  }
+  return `${err.name}: ${err.message}`.slice(0, 500);
+}
+
 export type JobHandler = (payload: Record<string, unknown>, ev: OutboxEventDoc) => Promise<void>;
 
 export interface RunOptions {
@@ -146,20 +160,40 @@ export async function runDueEvents(
     if (!ev) break;
     ran++;
     const handler = handlers[ev.type];
+    // 5d review 5d-08: renew the lease while the handler runs, so a long job (a large import)
+    // is not re-dispatched to another worker. Every write is fenced on the current lease.
+    let lease = leaseUntil;
+    const heartbeat = setInterval(
+      () => {
+        const next = new Date(now().getTime() + leaseMs);
+        void outbox
+          .updateOne(
+            { _id: ev._id, status: 'dispatched', leaseUntil: lease },
+            { $set: { leaseUntil: next } },
+          )
+          .then((r) => {
+            if (r.modifiedCount === 1) lease = next;
+          })
+          .catch(() => undefined);
+      },
+      Math.max(1000, Math.floor(leaseMs / 3)),
+    );
     try {
       if (!handler) throw new PermanentJobError(`no handler for ${ev.type}`);
       await handler(ev.payload, ev);
+      clearInterval(heartbeat);
       await outbox.updateOne(
-        { _id: ev._id, status: 'dispatched', leaseUntil },
+        { _id: ev._id, status: 'dispatched', leaseUntil: lease },
         { $set: { status: 'done', doneAt: now() }, $unset: { leaseUntil: '', lastError: '' } },
       );
     } catch (err) {
+      clearInterval(heartbeat);
       failed++;
       const dead = err instanceof PermanentJobError || ev.attempts >= maxAttempts;
-      const message = err instanceof Error ? `${err.name}: ${err.message}` : 'unknown error';
+      const message = safeErrorText(err);
       const backoff = Math.min(300_000, 1000 * 2 ** ev.attempts);
       await outbox.updateOne(
-        { _id: ev._id, status: 'dispatched', leaseUntil },
+        { _id: ev._id, status: 'dispatched', leaseUntil: lease },
         {
           $set: {
             status: dead ? 'dead' : 'pending',

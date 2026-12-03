@@ -104,7 +104,7 @@ test('connect a test number, create and submit templates, STOP by webhook, disco
     object: 'whatsapp_business_account',
     entry: [
       {
-        id: 'unused-waba',
+        // No WABA ID: a wrong one would be quarantined as a mismatch (WA-008).
         changes: [
           {
             field: 'messages',

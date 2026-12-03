@@ -10,7 +10,15 @@ const file = join(dirname(fileURLToPath(import.meta.url)), '..', '.env.local');
 
 /** @returns {string | null} the file loaded, or null */
 export function loadLocalEnv(env = process.env) {
-  if ((env.APP_ENV ?? 'development') !== 'development' || env.NODE_ENV === 'test') return null;
+  // Development only: never for tests, staging/production, or any NODE_ENV=production process
+  // (including `next build`) — 5d review 5d-13.
+  if (
+    (env.APP_ENV ?? 'development') !== 'development' ||
+    env.NODE_ENV === 'test' ||
+    env.NODE_ENV === 'production'
+  ) {
+    return null;
+  }
   if (!existsSync(file)) return null;
   for (const [k, v] of Object.entries(parseEnv(readFileSync(file, 'utf8')))) {
     if (env[k] === undefined) env[k] = v;
