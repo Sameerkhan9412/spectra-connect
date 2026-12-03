@@ -1,6 +1,6 @@
 # Risk Register
 
-Last updated: 03-12-2026 (Phase 4 foundation). Severity = likelihood × impact. Linked requirement and decision IDs refer to the SRS and PHASE0_DECISIONS.
+Last updated: 03-12-2026 (5e billing). Severity = likelihood × impact. Linked requirement and decision IDs refer to the SRS and PHASE0_DECISIONS.
 
 | ID | Risk | Likelihood | Impact | Severity | Mitigation | Linked | Owner | Status |
 |---|---|---|---|---|---|---|---|---|
