@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Version | 1.0-draft (Phase 1) |
+| Version | 1.0 |
 | Date | 02-12-2026 |
-| Status | DRAFT, awaiting Gate 1 approval |
+| Status | Approved at Gate 1 (02-12-2026, D-025) |
 | Requirements | SEC-001, SEC-010, TEN-004 |
 
 **Rules**

@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Version | 1.0-draft (Phase 1, for Gate 1 review) |
+| Version | 1.0 (Gate 1 approved) |
 | Date | 02-12-2026 |
-| Status | **DRAFT: awaiting Gate 1 approval** |
+| Status | **Approved at Gate 1 (02-12-2026), D-022…D-027** |
 | Owner | Spectra Technologies (project owner) |
 | Related | [SRS](SRS.md) · [Permission matrix](PERMISSION_MATRIX.md) · [Traceability](../../project-management/REQUIREMENTS_MATRIX.md) · [Phase 0 decisions](../decisions/PHASE0_DECISIONS.md) |
 

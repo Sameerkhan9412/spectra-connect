@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Version | 1.0-draft (Phase 1, for Gate 1 review) |
+| Version | 1.0 (Gate 1 approved) |
 | Date | 02-12-2026 |
-| Status | **DRAFT: awaiting Gate 1 approval** |
+| Status | **Approved at Gate 1 (02-12-2026), provisional defaults per `docs/decisions/GATE1_DECISIONS.md` (D-022…D-027)** |
 | Related | [PRD](PRD.md) · [Permission matrix](PERMISSION_MATRIX.md) · [Traceability](../../project-management/REQUIREMENTS_MATRIX.md) · [Decisions](../decisions/PHASE0_DECISIONS.md) |
 
 ## 1. Introduction
@@ -322,7 +322,7 @@ These tables are normative; PRD §8 is an informative summary. Any transition no
 | BR-004 | R1 | Must | Money is integer paise; rates in bps. | No floating-point money anywhere (lint rule + tests). | — | U,D |
 | BR-005 | R1 | Must | Price snapshot at reservation. | The price used is the active verified version at reservation time; later price changes do not affect reserved messages. | US-091 | U |
 | BR-006 | R1 | Must | Consent requirements. | Business-initiated messages require recorded WhatsApp opt-in covering the template category; marketing requires marketing consent [VERIFY Meta opt-in policy]. | US-023 | U,I |
-| BR-007 | R1 | Must | Opt-out effect. | **Proposed for Gate 1 approval (U-23):** an opt-out (keyword or manual) blocks all business-initiated marketing and utility templates; authentication templates are allowed only when the contact requested the code (R2 OTP API); replies within a service window opened by the contact's own new message remain allowed [VERIFY Meta policy]. | US-024 | U,I |
+| BR-007 | R1 | Must | Opt-out effect. | **Approved at Gate 1 (D-024, U-23):** an opt-out (keyword or manual) blocks all business-initiated marketing and utility templates; authentication templates are allowed only when the contact requested the code (R2 OTP API); replies within a service window opened by the contact's own new message remain allowed [VERIFY Meta policy]. | US-024 | U,I |
 | BR-008 | R1 | Must | Free-form only inside the service window. | See MSG-001. | US-041 | U |
 | BR-009 | R1 | Must | Approved templates only for business-initiated messages. | See TPL-004. | US-031 | U |
 | BR-010 | R1 | Must | No launch without full reservation. | See CAM-006. | US-052 | C |
@@ -346,7 +346,7 @@ These tables are normative; PRD §8 is an informative summary. Any transition no
 | BR-028 | R1 | Must | Send-eligibility decision table. | Every send is evaluated against §4.1 (normative); TEST-002 covers it exhaustively. | US-023, US-041 | U,I |
 | BR-029 | R1 | Must | Outstanding balance. | Each wallet has `outstanding ≥ 0` (amounts owed that could not be settled from available). While outstanding > 0, new sends are blocked; any credit to the wallet first settles outstanding in the same transaction (OUTSTANDING_SETTLED). | US-062 | U,C |
 
-### 4.1 Send-eligibility decision table (normative, proposed for Gate 1 approval) [VERIFY Meta policy]
+### 4.1 Send-eligibility decision table (normative, approved at Gate 1, D-024) [VERIFY Meta policy]
 Applies after BR-011 blocking conditions. Free-form requires an open service window; all templates must be approved (TPL-004).
 
 | Contact consent state | Free-form reply (window open) | Utility template | Authentication template | Marketing template |
@@ -424,7 +424,7 @@ Each matrix gets a test design in `docs/testing/` documenting parameters, allowe
 | TEST-008 | R1 | Must | Webhook signature × duplicate × ordering. | Per source (Meta, Razorpay, Cloudinary): {valid, invalid, missing, stale timestamp} × {single, duplicate} × {in order, reordered}. | US-040, US-061 | I,S,C |
 | TEST-009 | R1 | Must | Recovery drills. | Database restore and media recovery exercised in staging with recorded evidence before production (NFR-011/012). | — | R |
 
-## 9. Non-functional requirements (proposed measurable targets)
+## 9. Non-functional requirements (measurable targets, approved provisionally at Gate 1, D-023)
 All targets are **proposed for Gate 1 approval**, not measured capacity or SLAs. They are validated by tests in Phases 7–8 using D-011 planning loads.
 
 | ID | Rel | Pri | Requirement | Acceptance criterion | Stories | Verify |
@@ -546,13 +546,13 @@ All targets are **proposed for Gate 1 approval**, not measured capacity or SLAs.
 | U-02 | GST treatment: rate, point of taxation (recharge vs consumption), invoice obligations | Configurable; NEEDS LEGAL REVIEW | Before real payments |
 | U-03 | Legal treatment of prepaid credits (RBI PPI applicability) | Non-transferable service credits | Before real payments |
 | U-04 | Refund policy content (eligibility, window, fees) | Unreserved balance only, admin-approved | Before real payments |
-| U-05 | Past-due grace period | 7 days | Gate 2 |
+| U-05 | Past-due grace period | 7 days | **Approved (provisional) at Gate 1, D-027** |
 | U-06 | Dual-approval threshold for adjustments (requires ≥ 2 super admins) | Above ₹10,000, configurable; single approver allowed while only one admin exists, flagged in audit | Gate 2 |
 | U-07 | Rounding rule for percentage markup | Round up to next paise per message | Gate 2 |
 | U-08 | Razorpay Subscriptions API vs per-period orders | Evaluate at Gate 2 | Gate 2 |
 | U-09 | Plan changes / proration | Not in R1 | R2 planning |
 | U-10 | Free trial | None in R1 | Before launch |
-| U-11 | Retention periods (§11) | As proposed | Gate 1 (provisional) / legal |
+| U-11 | Retention periods (§11) | As proposed | **Approved (provisional) at Gate 1, D-026**; legal review before production |
 | U-12 | Media backup approach and production RPO/RTO budget | Cloudinary backup feature or secondary copy, cost-estimated | Gate 2 / Phase 9 |
 | U-13 | Malware scanner (paid add-on vs ClamAV worker) | Isolated ClamAV worker evaluation | Gate 2 |
 | U-14 | Auth library (Auth.js vs Better Auth) | ADR at Gate 2 | Gate 2 |
@@ -560,12 +560,12 @@ All targets are **proposed for Gate 1 approval**, not measured capacity or SLAs.
 | U-16 | Account email provider | Free tier provider evaluated at Gate 2 | Gate 2 |
 | U-17 | Production hosting | Cost estimate before Phase 9 | Phase 9 |
 | U-18 | Break-glass support access policy (who, notification to tenant owner) | Reason required + audit + owner notification | Gate 2 |
-| U-19 | Can marketers export contacts? | No by default; owner can grant via setting | Gate 1 |
-| U-20 | Opt-out/opt-in keyword lists, languages, confirmation message | STOP/UNSUBSCRIBE and START; English | Gate 1 |
+| U-19 | Can marketers export contacts? | No by default; owner can grant via setting | **Approved at Gate 1, D-027** |
+| U-20 | Opt-out/opt-in keyword lists, languages, confirmation message | STOP/UNSUBSCRIBE and START; English | **Approved at Gate 1, D-027** |
 | U-21 | Reservation buffer for possible category reclassification | Reserve at the max price of the template's category | Gate 2 |
 | U-22 | New-org sending ramp/caps | Configurable caps; defaults at Gate 2 | Gate 2 |
-| U-23 | Whether opted-out contacts may still receive utility/authentication messages | As in BR-007 / §4.1: utility blocked; authentication only when contact-requested [VERIFY policy] | Gate 1 |
-| U-24 | Paused-campaign auto-cancel period | 14 days (CAM-017) | Gate 1 |
+| U-23 | Whether opted-out contacts may still receive utility/authentication messages | As in BR-007 / §4.1: utility blocked; authentication only when contact-requested [VERIFY policy] | **Approved at Gate 1, D-024**; Meta policy check at Gate 2 |
+| U-24 | Paused-campaign auto-cancel period | 14 days (CAM-017) | **Approved at Gate 1, D-027** |
 
 ## 13. External facts to verify (with official sources and retrieval dates, at Gate 2 unless stated)
 | Area | Item |
