@@ -36,6 +36,9 @@ export interface RequestContext {
   actor: Actor;
   tenant?: TenantContext;
   correlationId: string;
+  /** Client IP and user agent for audit records (AUDIT-001); never used for authorization. */
+  ip?: string;
+  userAgent?: string;
 }
 
 const storage = new AsyncLocalStorage<RequestContext>();

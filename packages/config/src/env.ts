@@ -38,6 +38,17 @@ const serverSchema = z
     LIVE_SENDING_ENABLED: boolFromEnv,
     LIVE_PAYMENTS_ENABLED: boolFromEnv,
     BILLING_ALLOW_SYNTHETIC_PRICING: boolFromEnv,
+
+    /** Better Auth signing/encryption secret (ADR-004); ≥ 32 random characters. */
+    BETTER_AUTH_SECRET: z.string().min(32).optional(),
+    /** Key for keyed hashes: invitation tokens, lockout keys (LLD §13); ≥ 32 characters. */
+    TOKEN_HMAC_KEY: z.string().min(32).optional(),
+    /** Comma-separated client-IP headers set (and overwritten) by your proxy (5a F10). */
+    AUTH_IP_HEADERS: z.string().default('x-forwarded-for'),
+    /** Comma-separated trusted proxy IPs/CIDRs; empty = trust single-value headers only. */
+    AUTH_TRUSTED_PROXIES: z.string().default(''),
+    /** Dev/test email sink folder (NOTIF-001); never used in production. */
+    EMAIL_SINK_DIR: z.string().default('.email-sink'),
   })
   .superRefine((cfg, ctx) => {
     // Real WhatsApp sends need an explicit, documented approval flag (BR-024).
@@ -79,6 +90,13 @@ const serverSchema = z
         path: ['BILLING_ALLOW_SYNTHETIC_PRICING'],
         message: 'synthetic pricing is not allowed in production',
       });
+    }
+    // Secrets must be explicit outside development and test.
+    if (cfg.APP_ENV === 'production' || cfg.APP_ENV === 'staging') {
+      for (const key of ['BETTER_AUTH_SECRET', 'TOKEN_HMAC_KEY'] as const) {
+        if (!cfg[key])
+          ctx.addIssue({ code: 'custom', path: [key], message: 'required outside development' });
+      }
     }
     // Mock adapters are never allowed in production.
     if (cfg.APP_ENV === 'production') {

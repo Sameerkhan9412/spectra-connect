@@ -58,24 +58,36 @@ export default function HomePage() {
     <>
       <header className="bg-header text-header-foreground">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3">
-          <a href="#main" className="flex items-center gap-2 font-semibold">
+          <a href="#main" className="flex min-w-0 items-center gap-2 font-semibold">
             <span className="grid size-8 place-items-center rounded-lg bg-brand text-brand-foreground">
               <BrandMark />
             </span>
             <span>{brand}</span>
           </a>
-          <nav aria-label="Main" className="flex items-center gap-1 text-sm">
+          <nav aria-label="Main" className="flex shrink-0 items-center gap-1 text-sm">
             <a
               href="#features"
-              className="rounded-md px-3 py-2 text-header-muted hover:text-header-foreground"
+              className="hidden rounded-md px-3 py-2 text-header-muted hover:text-header-foreground sm:inline-block"
             >
               Features
             </a>
             <a
               href="#pricing"
-              className="rounded-md px-3 py-2 text-header-muted hover:text-header-foreground"
+              className="hidden rounded-md px-3 py-2 text-header-muted hover:text-header-foreground sm:inline-block"
             >
               Pricing
+            </a>
+            <a
+              href="/login"
+              className="rounded-md px-3 py-2 text-header-muted hover:text-header-foreground"
+            >
+              Sign in
+            </a>
+            <a
+              href="/signup"
+              className="ml-1 rounded-md bg-brand px-3 py-2 font-semibold text-brand-foreground hover:bg-brand-hover"
+            >
+              Get started
             </a>
           </nav>
         </div>
@@ -176,9 +188,12 @@ export default function HomePage() {
               Plus prepaid message credits. Message prices come from a versioned price list and are
               shown before every send.
             </p>
-            <p className="mt-4 rounded-lg bg-surface-muted px-3 py-2 text-sm text-muted-foreground">
-              Sign-up opens in the next build.
-            </p>
+            <a
+              href="/signup"
+              className="mt-5 inline-flex rounded-lg bg-brand px-5 py-2.5 text-sm font-semibold text-brand-foreground hover:bg-brand-hover"
+            >
+              Create your account
+            </a>
           </div>
         </section>
       </main>

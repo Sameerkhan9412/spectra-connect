@@ -13,6 +13,8 @@
 | D-042 | Phase 5 is delivered in increments, each ending at a checkpoint with tests, an independent review and a short report: **5a** security core (auth spike, identity, tenant guard, authorization matrix, organizations/memberships/invitations, audit); **5b** auth + onboarding + team UI; **5c** contacts/consent/import; **5d** WhatsApp mock adapter, webhooks, templates; **5e** billing (wallet, ledger, pricing, payments test mode); **5f** campaigns; **5g** inbox + realtime; **5h** media; **5i** admin + reporting. |
 | D-043 | Atlas/Redis checks run when the owner provides `MONGODB_URI` / `REDIS_URL` in `.env.local`; until then tests use the in-memory replica set and mocks. |
 
+| D-044 | 03-12-2026: increment 5a approved with proposed defaults; 5b authorized (carried-over findings F8–F11 first, then auth/onboarding/team UI). |
+
 ## Change control during Phase 5
 
 | CR | Date | Change | Reason | Approval |

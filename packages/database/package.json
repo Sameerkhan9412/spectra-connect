@@ -11,7 +11,8 @@
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "smoke:atlas": "tsx src/scripts/smoke-atlas.ts"
+    "smoke:atlas": "tsx src/scripts/smoke-atlas.ts",
+    "dev:mongo": "tsx src/scripts/dev-mongo.ts"
   },
   "dependencies": {
     "mongoose": "^9.0.0"

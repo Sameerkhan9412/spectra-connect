@@ -1,0 +1,170 @@
+import 'server-only';
+import { randomUUID } from 'node:crypto';
+import {
+  listMyOrganizations,
+  MFA_REQUIRED_ROLES,
+  resolveTenant,
+  type RequestContext,
+} from '@spectra/core';
+import { headers } from 'next/headers';
+import { getRuntime } from './runtime';
+
+/** Session limits (AUTH-009, 5a F8). Tenant users: 12 h idle, 7 d absolute. */
+export const SESSION_IDLE_MS = 12 * 60 * 60 * 1000;
+export const SESSION_ABSOLUTE_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface SessionStateDoc {
+  sessionId: string;
+  userId: string;
+  activeOrganizationId?: string;
+  reauthAt?: Date;
+  lastSeenAt: Date;
+}
+
+export interface SessionInfo {
+  sessionId: string;
+  userId: string;
+  email: string;
+  name: string;
+  emailVerified: boolean;
+  twoFactorEnabled: boolean;
+  state: SessionStateDoc | null;
+}
+
+/** Reads and validates the Better Auth session; enforces idle and absolute limits. */
+export async function getSessionInfo(): Promise<SessionInfo | null> {
+  const rt = await getRuntime();
+  const h = await headers();
+  const result = await rt.auth.api.getSession({ headers: h });
+  if (!result) return null;
+  const { session, user } = result;
+  const now = Date.now();
+  const states = rt.db.collection<SessionStateDoc>('session_state');
+  const state = await states.findOne({ sessionId: session.id });
+  const lastSeen = (state?.lastSeenAt ?? new Date(session.createdAt)).getTime();
+  const expired =
+    now - new Date(session.createdAt).getTime() > SESSION_ABSOLUTE_MS ||
+    now - lastSeen > SESSION_IDLE_MS;
+  if (expired) {
+    await rt.auth.api
+      .revokeSession({ headers: h, body: { token: session.token } })
+      .catch(() => undefined);
+    await states.deleteOne({ sessionId: session.id });
+    rt.log.info({ reason: 'session_timeout' }, 'session expired by guard');
+    return null;
+  }
+  // Track activity at most once a minute to limit writes.
+  if (!state || now - lastSeen > 60_000) {
+    await states.updateOne(
+      { sessionId: session.id },
+      { $set: { userId: user.id, lastSeenAt: new Date(now) } },
+      { upsert: true },
+    );
+  }
+  return {
+    sessionId: session.id,
+    userId: user.id,
+    email: user.email,
+    name: user.name,
+    emailVerified: user.emailVerified,
+    twoFactorEnabled: Boolean((user as { twoFactorEnabled?: boolean | null }).twoFactorEnabled),
+    state,
+  };
+}
+
+function clientMeta(h: Headers): { ip?: string; userAgent?: string } {
+  const ip = h.get('x-forwarded-for')?.split(',')[0]?.trim();
+  const ua = h.get('user-agent') ?? undefined;
+  return { ...(ip ? { ip } : {}), ...(ua ? { userAgent: ua } : {}) };
+}
+
+export type ContextResult =
+  | { kind: 'anonymous' }
+  | { kind: 'no-organization'; session: SessionInfo; ctx: RequestContext }
+  | { kind: 'mfa-required'; session: SessionInfo; ctx: RequestContext }
+  | { kind: 'ready'; session: SessionInfo; ctx: RequestContext; organizationStatus: string };
+
+/**
+ * Builds the server-side request context (LLD §2, TEN-002): user from the session, active
+ * organization from server-side session state (never from the client), validated membership.
+ */
+export async function getRequestContext(): Promise<ContextResult> {
+  const session = await getSessionInfo();
+  if (!session) return { kind: 'anonymous' };
+  const rt = await getRuntime();
+  const h = await headers();
+  const correlationId = h.get('x-request-id') ?? randomUUID();
+  const base: RequestContext = {
+    actor: {
+      kind: 'user',
+      userId: session.userId,
+      sessionId: session.sessionId,
+      emailVerified: session.emailVerified,
+      mfaVerified: session.twoFactorEnabled,
+      ...(session.state?.reauthAt ? { reauthAt: session.state.reauthAt } : {}),
+    },
+    correlationId,
+    ...clientMeta(h),
+  };
+
+  let resolved = session.state?.activeOrganizationId
+    ? await resolveTenant(
+        rt.tenancy,
+        session.userId,
+        session.state.activeOrganizationId,
+        correlationId,
+      )
+    : null;
+  if (!resolved) {
+    const orgs = await listMyOrganizations(rt.tenancy, session.userId, correlationId);
+    const first = orgs.find((o) => o.status !== 'pending_deletion') ?? orgs[0];
+    if (first) {
+      resolved = await resolveTenant(
+        rt.tenancy,
+        session.userId,
+        first.organizationId.toString(),
+        correlationId,
+      );
+      if (resolved)
+        await setActiveOrganization(
+          session.sessionId,
+          session.userId,
+          first.organizationId.toString(),
+        );
+    }
+  }
+  if (!resolved) return { kind: 'no-organization', session, ctx: base };
+  const ctx: RequestContext = { ...base, tenant: resolved.tenant };
+  const needsMfa = MFA_REQUIRED_ROLES.has(resolved.tenant.role) || resolved.tenant.requireMfaForAll;
+  if (needsMfa && !session.twoFactorEnabled) return { kind: 'mfa-required', session, ctx };
+  return { kind: 'ready', session, ctx, organizationStatus: resolved.organizationStatus };
+}
+
+export async function setActiveOrganization(
+  sessionId: string,
+  userId: string,
+  organizationId: string,
+) {
+  const rt = await getRuntime();
+  await rt.db
+    .collection<SessionStateDoc>('session_state')
+    .updateOne(
+      { sessionId },
+      { $set: { userId, activeOrganizationId: organizationId, lastSeenAt: new Date() } },
+      { upsert: true },
+    );
+}
+
+export async function markReauthenticated(sessionId: string) {
+  const rt = await getRuntime();
+  await rt.db
+    .collection<SessionStateDoc>('session_state')
+    .updateOne({ sessionId }, { $set: { reauthAt: new Date() } });
+}
+
+/** Accepts only same-site relative paths for post-login redirects (no open redirects). */
+export function safeNext(value: string | null | undefined, fallback = '/app'): string {
+  if (!value || !value.startsWith('/') || value.startsWith('//') || value.includes('\\'))
+    return fallback;
+  return value;
+}

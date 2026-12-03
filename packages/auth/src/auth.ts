@@ -1,26 +1,45 @@
 import { betterAuth } from 'better-auth';
 import { mongodbAdapter } from 'better-auth/adapters/mongodb';
+import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { twoFactor } from 'better-auth/plugins/two-factor';
 import type { Db, MongoClient } from 'mongodb';
+import { checkLockout, lockoutKey, recordFailure, recordSuccess } from './lockout';
 import { hashPassword, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, verifyPassword } from './password';
 
 export interface AuthMailer {
-  /** Sends the verification link (AUTH-001). Dev/test: log/file sink, never real email. */
+  /** Sends the verification link (AUTH-001). Dev/test: file sink, never real email. */
   sendVerification(to: string, url: string): Promise<void>;
   /** Sends the password reset link (AUTH-006). */
   sendPasswordReset(to: string, url: string): Promise<void>;
 }
+
+export type AuthLogLevel = 'debug' | 'info' | 'warn' | 'error' | 'success';
 
 export interface CreateAuthOptions {
   db: Db;
   client: MongoClient;
   /** ≥ 32 random characters from the secret store; never committed. */
   secret: string;
+  /** Dedicated key for keyed hashes (lockout keys); ≥ 32 characters. */
+  tokenKey: string;
   baseURL: string;
   brandName: string;
   mailer: AuthMailer;
   production: boolean;
+  /**
+   * Client IP derivation (5a F10). Only list headers your proxy sets and overwrites.
+   * Without a trusted proxy, single-value headers only.
+   */
+  ipAddressHeaders?: string[];
+  trustedProxies?: string[];
+  /** Routes Better Auth logs into the redacting application logger (SEC-008). */
+  log?: (level: AuthLogLevel, message: string) => void;
+  /** Test hook for deterministic clocks / no real delays. */
+  now?: () => Date;
+  sleep?: (ms: number) => Promise<void>;
 }
+
+const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /**
  * Identity configuration (ADR-004). Better Auth handles users, credentials, email
@@ -28,11 +47,50 @@ export interface CreateAuthOptions {
  * memberships, roles and authorization stay in our own tenancy/authz modules.
  */
 export function createAuth(opts: CreateAuthOptions) {
+  const now = opts.now ?? (() => new Date());
+  const sleep = opts.sleep ?? defaultSleep;
+
+  const before = createAuthMiddleware(async (ctx) => {
+    if (ctx.path === '/sign-in/email') {
+      const email = (ctx.body as { email?: unknown } | undefined)?.email;
+      if (typeof email !== 'string') return;
+      const state = await checkLockout(opts.db, lockoutKey(opts.tokenKey, email), now());
+      if (state.locked) {
+        // Same response for existing and unknown accounts (AUTH-003).
+        throw new APIError('TOO_MANY_REQUESTS', {
+          message: 'Too many sign-in attempts. Please try again later.',
+        });
+      }
+      if (state.delayMs > 0) await sleep(state.delayMs);
+      return;
+    }
+    if (ctx.path === '/change-password') {
+      // AUTH-007 / 5a F11: every password change revokes the user's other sessions.
+      return {
+        context: { body: { ...(ctx.body as Record<string, unknown>), revokeOtherSessions: true } },
+      };
+    }
+  });
+
+  const after = createAuthMiddleware(async (ctx) => {
+    if (ctx.path !== '/sign-in/email') return;
+    const email = (ctx.body as { email?: unknown } | undefined)?.email;
+    if (typeof email !== 'string') return;
+    const key = lockoutKey(opts.tokenKey, email);
+    const returned = ctx.context.returned;
+    if (returned instanceof APIError) {
+      if (returned.status === 'UNAUTHORIZED') await recordFailure(opts.db, key, now());
+    } else {
+      await recordSuccess(opts.db, key);
+    }
+  });
+
   return betterAuth({
     appName: opts.brandName,
     baseURL: opts.baseURL,
     secret: opts.secret,
     database: mongodbAdapter(opts.db, { client: opts.client }),
+    telemetry: { enabled: false },
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: true, // AUTH-001
@@ -51,12 +109,11 @@ export function createAuth(opts: CreateAuthOptions) {
       sendVerificationEmail: async ({ user, url }) => opts.mailer.sendVerification(user.email, url),
     },
     session: {
-      // Tenant default absolute lifetime 7 d (AUTH-009); idle timeout enforced by our session guard.
+      // Absolute 7-day cap and 12-hour idle timeout are enforced by the web session guard (AUTH-009, F8).
       expiresIn: 7 * 24 * 60 * 60,
       updateAge: 60 * 60,
       // No cookie cache: every request reads the database session, so revocation is immediate (AUTH-007).
       cookieCache: { enabled: false },
-      freshAge: 5 * 60, // re-auth window for sensitive actions (AUTH-010)
     },
     rateLimit: {
       enabled: true,
@@ -72,7 +129,22 @@ export function createAuth(opts: CreateAuthOptions) {
     advanced: {
       useSecureCookies: opts.production, // AUTH-008
       defaultCookieAttributes: { httpOnly: true, sameSite: 'lax' },
+      ipAddress: {
+        ipAddressHeaders: opts.ipAddressHeaders ?? ['x-forwarded-for'],
+        ...(opts.trustedProxies && opts.trustedProxies.length > 0
+          ? { trustedProxies: opts.trustedProxies }
+          : {}),
+      },
     },
+    ...(opts.log
+      ? {
+          logger: {
+            level: opts.production ? 'warn' : 'info',
+            log: (level: AuthLogLevel, message: string) => opts.log!(level, message),
+          },
+        }
+      : {}),
+    hooks: { before, after },
     plugins: [
       twoFactor({
         issuer: opts.brandName,

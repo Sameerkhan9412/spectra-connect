@@ -35,6 +35,8 @@ export async function recordAudit(
         ...(event.diff ? { diff: event.diff } : {}),
         ...(event.reason ? { reason: event.reason } : {}),
         correlationId: ctx.correlationId,
+        ...(ctx.ip ? { ip: ctx.ip } : {}),
+        ...(ctx.userAgent ? { userAgent: ctx.userAgent.slice(0, 300) } : {}),
         at: now,
       },
     ],

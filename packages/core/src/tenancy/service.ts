@@ -29,6 +29,7 @@ export interface TenancyDeps {
 }
 
 const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // TEN-003 default 7 days
+const INVITATIONS_PER_HOUR = 20; // SEC-004 default
 
 const createOrgInput = z.strictObject({
   name: z.string().trim().min(2).max(120),
@@ -208,6 +209,17 @@ export async function inviteMember(deps: TenancyDeps, input: unknown) {
   const token = randomBytes(32).toString('base64url');
   const now = deps.now();
   const invitationId = await withTxn(deps.conn, async (session) => {
+    // SEC-004: at most 20 invitations per organization per hour (resends included).
+    const recent = await deps.models.Invitation.countDocuments(
+      {
+        organizationId: tenant.organizationId,
+        createdAt: trusted({ $gte: new Date(now.getTime() - 60 * 60 * 1000) }) as unknown as Date,
+      },
+      { session },
+    );
+    if (recent >= INVITATIONS_PER_HOUR) {
+      throw new AppError('RATE_LIMITED', 'Too many invitations sent recently. Try again later.');
+    }
     const superseded = await deps.models.Invitation.updateMany(
       { organizationId: tenant.organizationId, email: data.email, status: 'pending' },
       { $set: { status: 'revoked' } },

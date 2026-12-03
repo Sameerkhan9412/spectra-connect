@@ -24,6 +24,8 @@ beforeAll(async () => {
     db,
     client,
     secret: 'test-secret-'.padEnd(48, 'x'),
+    tokenKey: 'test-token-key-'.padEnd(40, 'k'),
+    sleep: () => Promise.resolve(),
     baseURL: 'http://localhost:3000',
     brandName: 'Spectra Connect',
     production: false,

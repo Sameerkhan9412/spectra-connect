@@ -7,3 +7,4 @@ export * from './authz/matrix';
 export * from './authz/policy';
 export * from './tenancy/state-machines';
 export * from './tenancy/service';
+export * from './tenancy/members';

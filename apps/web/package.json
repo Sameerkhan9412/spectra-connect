@@ -20,7 +20,15 @@
     "next": "^16.4.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "server-only": "^0.0.1"
+    "server-only": "^0.0.1",
+    "mongodb": "~7.9.0",
+    "qrcode": "^1.5.4",
+    "@spectra/core": "workspace:*",
+    "mongoose": "^9.0.0",
+    "@spectra/database": "workspace:*",
+    "@spectra/auth": "workspace:*",
+    "better-auth": "^1.7.0",
+    "@spectra/logger": "workspace:*"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.10.0",
@@ -30,6 +38,7 @@
     "@types/react-dom": "^19.2.0",
     "eslint-config-next": "^16.4.0",
     "eslint-plugin-jsx-a11y": "^6.10.0",
-    "tailwindcss": "^4.1.0"
+    "tailwindcss": "^4.1.0",
+    "@types/qrcode": "^1.5.5"
   }
 }

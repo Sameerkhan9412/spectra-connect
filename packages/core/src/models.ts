@@ -71,6 +71,8 @@ export interface AuditLogDoc {
   diff?: Record<string, unknown>;
   reason?: string;
   correlationId: string;
+  ip?: string;
+  userAgent?: string;
   at: Date;
 }
 
@@ -161,6 +163,8 @@ function auditFields() {
     diff: { type: Schema.Types.Mixed },
     reason: { type: String },
     correlationId: { type: String, required: true },
+    ip: { type: String },
+    userAgent: { type: String },
     at: { type: Date, required: true },
   };
 }

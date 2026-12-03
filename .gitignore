@@ -63,3 +63,7 @@ __pycache__/
 # --- Project-local tool shims (scripts/dev-env.ps1) ---
 .tools/
 .email-sink/
+
+# --- Local dev database (dev-mongo) ---
+.dev-data/
+.email-sink-e2e/
