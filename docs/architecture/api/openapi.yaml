@@ -1,0 +1,446 @@
+openapi: 3.1.0
+info:
+  title: Spectra Connect Public API (draft)
+  version: 0.1.0-draft
+  description: >
+    DRAFT for Gate 2 (02-12-2026). Release 2 scope (API-001…009, OTP-001…004, HOOK-001…003).
+    In Phase 4 this file is replaced by a document generated from Zod schemas (ADR-014).
+    Product name is configurable (PLAT-001).
+servers:
+  - url: https://api.example.invalid/api/v1
+    description: Placeholder (hosting decided in Phase 9)
+security:
+  - apiKey: []
+tags:
+  - name: messages
+  - name: templates
+  - name: contacts
+  - name: campaigns
+  - name: otp
+  - name: wallet
+  - name: webhooks
+paths:
+  /messages/send:
+    post:
+      tags: [messages]
+      summary: Send a free-form message inside the customer service window
+      description: Requires scope messages:send. Passes the same guards, eligibility (BR-028) and reservation (BILL-029) as dashboard sends (API-009).
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SendMessageRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/MessageAccepted' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /messages/template:
+    post:
+      tags: [messages]
+      summary: Send an approved template message
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SendTemplateRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/MessageAccepted' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /messages/{messageId}:
+    get:
+      tags: [messages]
+      summary: Get message status
+      parameters:
+        - name: messageId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Message
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Message' }
+        '404': { $ref: '#/components/responses/Error' }
+  /templates:
+    get:
+      tags: [templates]
+      summary: List templates
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: status
+          in: query
+          schema: { type: string, enum: [approved, pending, rejected, paused, disabled] }
+      responses:
+        '200':
+          description: Page of templates
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, nextCursor]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Template' }
+                  nextCursor: { type: [string, 'null'] }
+  /contacts:
+    post:
+      tags: [contacts]
+      summary: Create a contact
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateContactRequest' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Contact' }
+        '409':
+          description: A contact with this phone already exists (CRM-002)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '422': { $ref: '#/components/responses/Error' }
+  /campaigns:
+    post:
+      tags: [campaigns]
+      summary: Create a campaign draft
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateCampaignRequest' }
+      responses:
+        '201':
+          description: Draft created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Campaign' }
+        '422': { $ref: '#/components/responses/Error' }
+  /otp/send:
+    post:
+      tags: [otp]
+      summary: Send a one-time password via an approved authentication template
+      description: Subject to OTP-004 controls (country allow-list, velocity, daily spend cap). Authentication templates cannot be sent to BSUID-only contacts (CRM-016).
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [to, templateName, language]
+              properties:
+                to: { $ref: '#/components/schemas/E164' }
+                templateName: { type: string }
+                language: { type: string, examples: [en] }
+                codeLength: { type: integer, minimum: 4, maximum: 8, default: 6 }
+                ttlSeconds: { type: integer, minimum: 60, maximum: 600, default: 300 }
+      responses:
+        '202':
+          description: OTP queued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [challengeId, messageId]
+                properties:
+                  challengeId: { type: string }
+                  messageId: { type: string }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /otp/verify:
+    post:
+      tags: [otp]
+      summary: Verify a one-time password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [challengeId, code]
+              properties:
+                challengeId: { type: string }
+                code: { type: string, pattern: '^[0-9]{4,8}$' }
+      responses:
+        '200':
+          description: Verification result (no enumeration details)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [verified]
+                properties:
+                  verified: { type: boolean }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /wallet/balance:
+    get:
+      tags: [wallet]
+      summary: Wallet balance
+      responses:
+        '200':
+          description: Balance in paise
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [currency, availablePaise, reservedPaise, outstandingPaise]
+                properties:
+                  currency: { const: INR }
+                  availablePaise: { type: integer, minimum: 0 }
+                  reservedPaise: { type: integer, minimum: 0 }
+                  outstandingPaise: { type: integer, minimum: 0 }
+  /webhook-endpoints:
+    get:
+      tags: [webhooks]
+      summary: List outbound webhook endpoints
+      responses:
+        '200':
+          description: Endpoints
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/WebhookEndpoint' }
+    post:
+      tags: [webhooks]
+      summary: Register an outbound webhook endpoint (HTTPS only, SSRF-checked)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [url, events]
+              properties:
+                url: { type: string, format: uri, pattern: '^https://' }
+                events:
+                  type: array
+                  items: { type: string, enum: [message.status, message.inbound, campaign.completed, wallet.low_balance, template.status] }
+      responses:
+        '201':
+          description: Created; signing secret shown once
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/WebhookEndpoint'
+                  - type: object
+                    properties:
+                      signingSecret: { type: string }
+components:
+  securitySchemes:
+    apiKey:
+      type: http
+      scheme: bearer
+      description: API key (`sc_live_…` or `sc_test_…`). The organization is derived only from the key (API-008).
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Unique per logical request; stored 24 h per organization. Same key + different body → 422 (API-003).
+      schema: { type: string, minLength: 8, maxLength: 128 }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: string }
+  responses:
+    MessageAccepted:
+      description: Accepted for asynchronous delivery (API-007)
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [messageId, status]
+            properties:
+              messageId: { type: string }
+              status: { const: queued }
+              estimatedPricePaise: { type: integer, minimum: 0 }
+              pricingVersionId: { type: string }
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+    RateLimited:
+      description: Rate limited
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+  schemas:
+    E164:
+      type: string
+      pattern: '^\+[1-9][0-9]{6,14}$'
+    Recipient:
+      description: Phone (E.164) or provider business-scoped user ID (CRM-016)
+      oneOf:
+        - type: object
+          required: [phone]
+          additionalProperties: false
+          properties:
+            phone: { $ref: '#/components/schemas/E164' }
+        - type: object
+          required: [contactId]
+          additionalProperties: false
+          properties:
+            contactId: { type: string }
+    SendMessageRequest:
+      type: object
+      additionalProperties: false
+      required: [to, type]
+      properties:
+        to: { $ref: '#/components/schemas/Recipient' }
+        type: { type: string, enum: [text, media] }
+        text: { type: string, maxLength: 4096 }
+        mediaAssetId: { type: string }
+        caption: { type: string, maxLength: 1024 }
+    SendTemplateRequest:
+      type: object
+      additionalProperties: false
+      required: [to, templateName, language]
+      properties:
+        to: { $ref: '#/components/schemas/Recipient' }
+        templateName: { type: string }
+        language: { type: string }
+        parameters:
+          type: object
+          properties:
+            header: { type: array, items: { type: string } }
+            body: { type: array, items: { type: string } }
+            buttons: { type: array, items: { type: string } }
+        headerMediaAssetId: { type: string }
+    Message:
+      type: object
+      required: [id, status, direction, createdAt]
+      properties:
+        id: { type: string }
+        direction: { type: string, enum: [in, out] }
+        status: { type: string, enum: [queued, submitted, sent, delivered, read, failed, unknown, failed_unreconciled] }
+        error: { type: [object, 'null'], properties: { class: { type: string }, code: { type: string } } }
+        pricePaise: { type: [integer, 'null'] }
+        pricingVersionId: { type: [string, 'null'] }
+        history:
+          type: array
+          items:
+            type: object
+            properties:
+              status: { type: string }
+              at: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+    Template:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        language: { type: string }
+        category: { type: string, enum: [marketing, utility, authentication] }
+        status: { type: string }
+        variables: { type: integer }
+    CreateContactRequest:
+      type: object
+      additionalProperties: false
+      required: [phone]
+      properties:
+        phone: { $ref: '#/components/schemas/E164' }
+        name: { type: string, maxLength: 200 }
+        email: { type: string, format: email }
+        tags: { type: array, items: { type: string }, maxItems: 50 }
+        customFields: { type: object }
+        consent:
+          type: object
+          required: [scopes, source, at]
+          properties:
+            scopes: { type: array, items: { type: string, enum: [marketing, utility, authentication] } }
+            source: { type: string, enum: [api, form, import, manual] }
+            at: { type: string, format: date-time }
+            evidenceNote: { type: string, maxLength: 1000 }
+    Contact:
+      type: object
+      properties:
+        id: { type: string }
+        phone: { type: [string, 'null'] }
+        name: { type: [string, 'null'] }
+        tags: { type: array, items: { type: string } }
+        consent: { type: object }
+        createdAt: { type: string, format: date-time }
+    CreateCampaignRequest:
+      type: object
+      additionalProperties: false
+      required: [name, numberId, templateName, language, audience]
+      properties:
+        name: { type: string }
+        numberId: { type: string }
+        templateName: { type: string }
+        language: { type: string }
+        audience:
+          type: object
+          properties:
+            segmentIds: { type: array, items: { type: string } }
+            groupIds: { type: array, items: { type: string } }
+            tags: { type: array, items: { type: string } }
+        variableMapping: { type: object }
+        scheduleAt: { type: [string, 'null'], format: date-time }
+    Campaign:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        status: { type: string }
+        createdAt: { type: string, format: date-time }
+    WebhookEndpoint:
+      type: object
+      properties:
+        id: { type: string }
+        url: { type: string }
+        events: { type: array, items: { type: string } }
+        status: { type: string, enum: [active, disabled] }
+    ErrorBody:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId]
+          properties:
+            code: { type: string, examples: [INSUFFICIENT_FUNDS] }
+            message: { type: string }
+            details: { type: object }
+            requestId: { type: string }

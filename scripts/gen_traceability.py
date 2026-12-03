@@ -105,7 +105,7 @@ def main() -> int:
 
     OUT_MD.parent.mkdir(parents=True, exist_ok=True)
     with OUT_CSV.open("w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
+        w = csv.writer(f, lineterminator="\n")
         w.writerow(["Requirement", "Release", "Priority", "Stories", "Acceptance criteria",
                     "Specification", "Planned tests [levels]", "Implementation", "Status"])
         for r in rows:
@@ -139,7 +139,7 @@ def main() -> int:
                      f"{r['spec']} | {r['tests']} | {r['impl']} | {r['status']} |")
     if errors:
         lines += ["", "## Validation errors", ""] + [f"- {e}" for e in errors]
-    OUT_MD.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    OUT_MD.write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
 
     print(f"requirements={len(rows)} stories={len(stories)} errors={len(errors)}")
     for e in errors:

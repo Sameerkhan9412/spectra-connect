@@ -1,0 +1,111 @@
+# External Provider Facts: Verification Record (SRS §13)
+
+| Field | Value |
+|---|---|
+| Retrieved | 02-12-2026 (all rows unless stated) |
+| Method | Independent research subagent, official documentation only, read-only (no accounts, no sign-ups, no data sent) |
+| Status legend | VERIFIED (official source read) · PARTIAL (part confirmed, or confirmed only via an official page's search summary) · NOT VERIFIED (no official source found) |
+| Re-verification | Required before Phase 6 (sandbox) and before production (PG-3). Meta changes pricing quarterly (next 01-01-2027) and policies often |
+
+> Facts are stored here and, where the code needs them, as `provider_limits` configuration with source URL and retrieval date (TPL-001, BILL-022). Nothing here is hardcoded in application logic.
+
+## 1. Meta WhatsApp Cloud API
+
+Docs moved to `developers.facebook.com/documentation/business-messaging/whatsapp/...`.
+
+| # | Fact | Finding | Source | Status |
+|---|---|---|---|---|
+| M1 | Customer service window | 24 h, opened **and reset** by each user message **or call**; free-form ("service") messages only while open; outside it only approved templates; recipients must have opted in | …/whatsapp/messages/send-messages | VERIFIED |
+| M2 | Template categories | MARKETING, UTILITY, AUTHENTICATION | …/whatsapp/templates/overview | VERIFIED |
+| M3 | Reclassification | Ongoing recategorisation (since 07-2024). Since 09-04-2025 a utility template that qualifies as marketing is **approved as MARKETING** (no longer rejected). Utility→marketing usually with 1 day notice (instant for businesses warned for misuse, 16-04-2025). Authentication misfits are rejected on the 1st of the next month. Webhook `template_category_update` (`previous_category`, `new_category`, `correct_category`). Appeals 60 days | …/whatsapp/templates/template-categorization | VERIFIED |
+| M4 | Template statuses | Only APPROVED is sendable; rejected, paused, disabled not sendable; UI also shows In-Review and Appeal Requested. Full API enum not fetched | …/templates/overview | PARTIAL |
+| M5 | Template limits | Header text 60 chars; body 1,024; footer 60; ≤ 10 buttons total (quick reply ≤ 10, URL ≤ 2, phone ≤ 1); button text 25; name ≤ 512; 100 creations/h/account; 250 templates (unverified portfolio) up to 6,000 (verified) | …/templates/components; …/templates/overview | VERIFIED |
+| M6 | Opt-in | Opt-in may be general (not WhatsApp-specific, since 11-2024); must name the business and clearly state the person opts in; local law applies; per-category opt-in is best practice | …/getting-opt-in; whatsappbusiness.com/policy (updated 23-09-2026) | VERIFIED |
+| M7 | Opt-out | Policy: respect all requests, on or off WhatsApp, to stop communications. Users can stop marketing per business; `user_preferences` webhook reports `stop` / `resume` for **marketing** only | policy; …/webhooks/reference/user_preferences | VERIFIED |
+| M8 | Utility/authentication after opt-out | No official statement found; the policy wording covers "communications" generally | — | **NOT VERIFIED, NEEDS LEGAL REVIEW.** Our D-024 policy (block marketing + utility; authentication only on request) is the conservative reading |
+| M9 | Messaging limits | **Since 07-10-2025 per business portfolio**, shared by all its numbers. Tiers 250 / 2K / 10K / 100K / unlimited (unique users outside the CSW in a rolling 24 h). Read from `whatsapp_business_manager_messaging_limit`; `messaging_limit_tier` deprecated. Quality drops no longer lower the limit | developers.facebook.com/docs/whatsapp/messaging-limits; …/upcoming-messaging-limits-changes | VERIFIED |
+| M10 | Throughput | 80 messages/s per number by default; automatic upgrade to 1,000 mps for unlimited portfolios meeting criteria; error **130429** when exceeded; an unpublished pair rate limit exists; numbers shared with the WhatsApp Business app ~20 mps | …/whatsapp/throughput | VERIFIED (20 mps PARTIAL) |
+| M11 | Quality rating | `quality_rating` on the phone number (examples GREEN, UNKNOWN, NA); templates GREEN/YELLOW/RED; number `status` must be CONNECTED to send | …/business-phone-numbers/phone-numbers | PARTIAL |
+| M12 | Webhook security | `X-Hub-Signature-256: sha256=<hex>` = HMAC-SHA256(raw body, **app secret**); GET handshake `hub.mode`, `hub.challenge`, `hub.verify_token`; valid TLS required; mTLS supported | …/webhooks/create-webhook-endpoint; …/webhooks/overview | VERIFIED |
+| M13 | Webhook delivery | Non-200 → retried, decreasing frequency, **up to 7 days**, then dropped; duplicates possible; ≤ 1,000 updates per POST; **payload ≤ 3 MB**; response timeout **not documented** | same | VERIFIED (timeout NOT VERIFIED) |
+| M14 | Embedded Signup | Returns `waba_id`, `phone_number_id` and a code exchanged server-to-server for a business token; **v4 required** (v2/v3 deprecated 15-10-2026); App Review + Advanced Access needed; Integration Helper requires Tech Provider terms or Solution Partner | …/embedded-signup/overview | VERIFIED |
+| M15 | Partner billing | **Tech Providers have no credit line**: clients add their own payment method and Meta bills them directly. **Solution Partners** (approved Meta Business Partners, lengthy process) can share a credit line, are the "Bill To Party" liable for client spend, and invoice clients. A Tech Provider can work with a Solution Partner (multi-partner solution) so clients use that partner's credit line | …/solution-providers/overview; …/share-and-revoke-credit-lines | VERIFIED |
+| M16 | Media | Audio (AAC/AMR/MP3/M4A/OGG-Opus) 16 MB; documents 100 MB; images JPEG/PNG/static WebP 5 MB (≤ 4,096 px); stickers 500 KB animated / 100 KB static; video MP4/3GP (H.264 + AAC) 16 MB. **Uploaded media IDs valid 30 days; webhook media IDs 7 days; media URLs valid 5 minutes**; inbound max 100 MB | …/business-phone-numbers/media | VERIFIED |
+| M17 | Pricing model | **Per-message pricing since 01-07-2025**; charged only for **delivered** messages; user-initiated messages free. Categories: marketing, utility, authentication, service (and Meta Business Agent from 01-07-2026). **From 01-10-2026: utility inside the CSW is charged; service messages free only up to 1,000 per number per month.** Free entry points (Click-to-WhatsApp ads) open a free window of up to 7 days. Volume tiers for utility and authentication per portfolio per market, monthly reset. Price changes only at quarter starts; next 01-01-2027 | developers.facebook.com/docs/whatsapp/pricing | VERIFIED |
+| M18 | Pricing in status webhooks | `pricing { billable: bool, pricing_model: "PMP", type: "regular" or "free_customer_service", category, subtype: "free_tier" or "paid_exempt" }` | same | VERIFIED |
+| M19 | Rate card and currency | Rate cards per currency (CSV/PDF; Jan 2027 as .xlsx); 16 currencies incl. **INR**; India billing localisation from 01-01-2026; **eligible Indian businesses must migrate to INR by 31-12-2026 or delivery stops 01-01-2027**; currency cannot be changed after selection | same | VERIFIED |
+| M20 | Business-scoped user IDs (BSUID) | Since 04-2026 webhooks always include `user_id` (BSUID); **`wa_id` is omitted when the user has a username and hides their number**; sending to a BSUID supported since 07-2026 (`recipient`); **authentication templates cannot be sent to a BSUID**; BSUIDs are portfolio-scoped; partners must support them | …/business-scoped-user-ids | PARTIAL (official page via search summary) |
+
+## 2. Razorpay
+
+| # | Fact | Finding | Source | Status |
+|---|---|---|---|---|
+| P1 | Orders and capture | Server-side order per payment; integer subunits (paise); auto-capture is the dashboard default and order-level capture settings override it; **uncaptured payments auto-refunded after 3 days** | razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps; …/payments/capture-settings | VERIFIED (exact parameter name not confirmed) |
+| P2 | Checkout signature | `HMAC_SHA256(order_id + "|" + razorpay_payment_id, key_secret)` = `razorpay_signature`; use the server-stored order ID | integration-steps | VERIFIED |
+| P3 | Webhooks | `X-Razorpay-Signature` = HMAC-SHA256(raw body, **webhook secret**); `x-razorpay-event-id` unique per event for dedup; at-least-once, **order not guaranteed**; must return 2xx **within 5 s**; retried with exponential backoff for 24 h, then the **webhook is disabled** until re-enabled | razorpay.com/docs/webhooks/validate-test; …/webhooks/best-practices | VERIFIED |
+| P4 | Subscriptions | Plan → subscription → automatic charges (card, UPI AutoPay, eMandate); events authenticated, activated, charged, pending, halted, cancelled, completed, updated, paused, resumed; test mode supported | razorpay.com/docs/payments/subscriptions; …/webhooks/subscriptions | VERIFIED (UPI AutoPay limits NOT VERIFIED) |
+| P5 | Refunds | Captured payments only; `POST /v1/payments/:id/refund`; statuses pending, processed, failed; normal refunds 5–7 working days; not after 6 months; events refund.created, processed, failed, speed_changed | razorpay.com/docs/api/refunds; …/payments/refunds | VERIFIED |
+| P6 | Disputes | payment.dispute.created, won, lost, closed, under_review, action_required | razorpay.com/docs/webhooks/disputes | VERIFIED (via official search results) |
+
+## 3. Cloudinary
+
+| # | Fact | Finding | Source | Status |
+|---|---|---|---|---|
+| C1 | Signed upload | All params except file, cloud_name, resource_type, api_key are signed (sorted, `k=v&…` + secret, SHA-1 or SHA-256); signature valid 1 h; `allowed_formats` enforced; `type` upload / private / authenticated; **no max-file-size upload parameter**; > 100 MB needs chunked upload | cloudinary.com/documentation/authentication_signatures; …/image_upload_api_reference_upload | VERIFIED (size cap via upload preset NOT VERIFIED) |
+| C2 | Authenticated delivery | Signed URLs required, no on-the-fly transformations; **signed delivery URLs have no documented expiry**; expiry only via token-based auth (**Advanced plan+**, via support) or `private_download_url` (default 1 h, `expires_at`, not CDN-cached) | …/control_access_to_media | VERIFIED |
+| C3 | Notifications | `X-Cld-Signature` + `X-Cld-Timestamp` = hash(raw body + timestamp + api_secret) with SHA-1/SHA-256; check timestamp freshness; newer EdDSA `X-Cld-Signature_v2` also sent; failed deliveries retried 3 times (3, 6, 9 min) | …/notifications | PARTIAL |
+| C4 | Free plan | 25 credits/month (1 credit = 1,000 transformations or 1 GB storage or 1 GB bandwidth), 3 users; **auto-backup included**; token auth not included; free add-on tiers allowed; file size limits not stated | cloudinary.com/pricing | PARTIAL |
+| C5 | Malware add-on | Perception Point malware detection (asynchronous; asset pending → approved/rejected); free tier 50 scans/month per console listing | …/perception_point_malware_detection_addon | PARTIAL |
+
+## 4. MongoDB Atlas (Free cluster, formerly M0)
+
+| # | Fact | Finding | Source | Status |
+|---|---|---|---|---|
+| D1 | Limits | 0.5 GB storage; 500 connections; **100 ops/s** (throttled); 10 GB in / 10 GB out per rolling 7 days; 3-node replica set; one free cluster per project; ≤ 50 aggregation stages; 32 MB in-memory sort, `allowDiskUse` ignored; 100 DBs / 500 collections; auto-pause after 30 days idle | mongodb.com/docs/atlas/reference/free-shared-limitations | VERIFIED |
+| D2 | Backups | Private preview only | same | VERIFIED |
+| D3 | Change streams | Supported with a namespace-filter restriction | same | VERIFIED |
+| D4 | Transactions | Not stated explicitly; implied by the replica set; lifetime not configurable | same | PARTIAL; to be proven by a Phase 4 smoke test |
+
+## 5. Redis for BullMQ
+
+| # | Fact | Finding | Source | Status |
+|---|---|---|---|---|
+| Q1 | BullMQ requirements | `maxmemory-policy noeviction` **mandatory**; AOF recommended; `maxRetriesPerRequest: null` for workers; **Redis ≥ 6.2**; Valkey and Dragonfly compatible | docs.bullmq.io/guide/going-to-production | VERIFIED |
+| Q2 | Redis Cloud free | 30 MB, **30 connections, 100 ops/s**, 5 GB bandwidth/month; **no TLS, no persistence**; `noeviction` selectable | redis.io/docs/latest/operate/rc/… (essentials plan details, TLS, eviction) | VERIFIED |
+| Q3 | Upstash free | 250 MB, **500K commands/month**, 10K commands/s, 10 GB bandwidth; TLS; eviction off by default; connection limit not published; Upstash notes BullMQ polls even when idle and recommends a fixed plan | upstash.com/docs/redis/overall/billing; …/features/eviction; …/integrations/bullmq | VERIFIED (connections NOT VERIFIED) |
+
+## 6. Authentication libraries
+
+| # | Fact | Finding | Source | Status |
+|---|---|---|---|---|
+| A1 | Auth.js status | "Auth.js is now part of Better Auth" (22-09-2025); maintained for security fixes; **Better Auth recommended for new projects**; Better Auth announced joining Vercel (07-07-2026) | better-auth.com/blog/authjs-joins-better-auth; authjs.dev | VERIFIED |
+| A2 | Auth.js credentials | Credentials provider discouraged; no hashing, rate limiting, reset or MFA built in | authjs.dev/getting-started/authentication/credentials | PARTIAL |
+| A3 | Better Auth | DB sessions by default (revocation APIs, optional cookie cache); 2FA plugin (TOTP, OTP, backup codes, trusted devices); organization plugin; MongoDB adapter (no migrations, uses transactions on replica sets); built-in rate limiting (memory, DB or secondary storage); latest 1.7 (08-2026) | better-auth.com/docs/plugins/2fa, /plugins/organization, /adapters/mongo, /concepts/rate-limit, /concepts/session-management | VERIFIED |
+
+## 7. Not verifiable here
+
+| Item | Status |
+|---|---|
+| GST, RBI PPI, DPDP Act 2023, retention periods, invoice rules | Requires qualified legal/tax review (PG-2, PG-4) |
+| Meta webhook response timeout | NOT VERIFIED; we keep the 500 ms p95 target |
+| Razorpay UPI AutoPay limits | NOT VERIFIED |
+| Upstash connection limit | NOT VERIFIED |
+
+## 8. Design impacts (applied in Phase 2, CR-002)
+
+| # | Impact | Where handled |
+|---|---|---|
+| I1 | Our Meta-resale wallet model needs a Solution Partner credit line (own or via a partner). As a Tech Provider, clients pay Meta directly and we may bill only our own services | **Gate 2 decision G2-1**; B2/PG-1 unchanged; billing modes in BILLING_DESIGN §11 |
+| I2 | Per-message pricing, charged on delivery; `pricing.billable` is authoritative; service messages can be billable (beyond 1,000/number/month); utility in the CSW charged | BILL-014, BILL-029 (CR-002); BILLING_DESIGN §5, §11 |
+| I3 | Sent-but-never-delivered messages hold reservations; need a delivery-wait deadline | BILL-016 (CR-002), BILLING_DESIGN §5 |
+| I4 | BSUID identity: contacts may lack a phone number; authentication templates cannot go to BSUIDs | New CRM-016 (CR-002), DATA_MODEL contacts |
+| I5 | Messaging limits are per portfolio; throughput 80 mps per number default | WA-011, WA-009 (CR-002), LLD §7.3 |
+| I6 | Utility→marketing reclassification arrives by webhook and changes consent eligibility and price | New TPL-008 (CR-002) |
+| I7 | Cloudinary signed URLs do not expire on the free plan → authorized streaming proxy (or `private_download_url`) | MEDIA-005 resolved, LLD §12 |
+| I8 | No upload size parameter → size checked after upload via Admin API, oversize rejected and deleted | MEDIA-003 (already), LLD §12 |
+| I9 | Meta payloads up to 3 MB; Meta retries up to 7 days; Razorpay needs 2xx within 5 s and disables webhooks after 24 h of failures | LLD §10 body limits; alert on Razorpay webhook failures |
+| I10 | Free Redis tiers are unsuitable for BullMQ as a continuously running dev dependency | **Gate 2 decision G2-2**, ADR-006 |
+| I11 | Better Auth over Auth.js | ADR-004 |
+| I12 | Atlas Free: 100 ops/s, no backups → dev only; integration tests use in-process replica set | ADR-003, HLD §8 |
+| I13 | Embedded Signup v4; App Review needed before Phase 6 | WA-003 note; Phase 6 plan |
+| I14 | Meta INR billing migration deadline 31-12-2026 affects any real Meta business account the project owner uses | Gate 2 report (informational) |

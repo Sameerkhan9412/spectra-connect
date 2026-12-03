@@ -7,9 +7,9 @@ Test levels: U unit · I integration · E e2e · S security · C concurrency · 
 
 ## Summary
 
-- Requirements: **281** · User stories: **59** · Cross-reference errors: **0**
-- By release/priority: R1 Could: 1, R1 Must: 229, R1 Should: 17, R2 Could: 1, R2 Must: 31, R2 Should: 2
-- By module: ADMIN: 10, API: 9, AUDIT: 3, AUTH: 14, AUTO: 11, BILL: 24, BR: 29, CAM: 17, CRM: 15, HOOK: 3, INBOX: 11, INV: 2, MEDIA: 12, MSG: 9, NFR: 22, NOTIF: 2, OTP: 4, PLAT: 5, PRIV: 8, REPORT: 7, SEC: 13, SM: 9, TEN: 12, TEST: 9, TPL: 7, WA: 14
+- Requirements: **283** · User stories: **59** · Cross-reference errors: **0**
+- By release/priority: R1 Could: 1, R1 Must: 231, R1 Should: 17, R2 Could: 1, R2 Must: 31, R2 Should: 2
+- By module: ADMIN: 10, API: 9, AUDIT: 3, AUTH: 14, AUTO: 11, BILL: 24, BR: 29, CAM: 17, CRM: 16, HOOK: 3, INBOX: 11, INV: 2, MEDIA: 12, MSG: 9, NFR: 22, NOTIF: 2, OTP: 4, PLAT: 5, PRIV: 8, REPORT: 7, SEC: 13, SM: 9, TEN: 12, TEST: 9, TPL: 8, WA: 14
 
 ## Matrix
 
@@ -79,6 +79,7 @@ Test levels: U unit · I integration · E e2e · S security · C concurrency · 
 | CRM-013 | R1 | Must | US-026 | SRS CRM-013 AC | docs/specifications/<module>.md (Phase 2+) | T-CRM-013 [I,S] | — | Specified |
 | CRM-014 | R1 | Must | US-020 | SRS CRM-014 AC | docs/specifications/<module>.md (Phase 2+) | T-CRM-014 [U,I] | — | Specified |
 | CRM-015 | R1 | Must | US-020 | SRS CRM-015 AC | docs/specifications/<module>.md (Phase 2+) | T-CRM-015 [I,P] | — | Specified |
+| CRM-016 | R1 | Must | US-020, US-040 | SRS CRM-016 AC | docs/specifications/<module>.md (Phase 2+) | T-CRM-016 [U,I,C] | — | Specified |
 | TPL-001 | R1 | Must | US-030 | SRS TPL-001 AC | docs/specifications/<module>.md (Phase 2+) | T-TPL-001 [U,I,E] | — | Specified |
 | TPL-002 | R1 | Must | US-030 | SRS TPL-002 AC | docs/specifications/<module>.md (Phase 2+) | T-TPL-002 [E,M] | — | Specified |
 | TPL-003 | R1 | Must | US-031 | SRS TPL-003 AC | docs/specifications/<module>.md (Phase 2+) | T-TPL-003 [I] | — | Specified |
@@ -86,6 +87,7 @@ Test levels: U unit · I integration · E e2e · S security · C concurrency · 
 | TPL-005 | R1 | Must | US-030, US-071 | SRS TPL-005 AC | docs/specifications/<module>.md (Phase 2+) | T-TPL-005 [I,S] | — | Specified |
 | TPL-006 | R1 | Should | US-031 | SRS TPL-006 AC | docs/specifications/<module>.md (Phase 2+) | T-TPL-006 [I] | — | Specified |
 | TPL-007 | R1 | Must | US-031 | SRS TPL-007 AC | docs/specifications/<module>.md (Phase 2+) | T-TPL-007 [U,I] | — | Specified |
+| TPL-008 | R1 | Must | US-031, US-053 | SRS TPL-008 AC | docs/specifications/<module>.md (Phase 2+) | T-TPL-008 [U,I,C] | — | Specified |
 | CAM-001 | R1 | Must | US-050 | SRS CAM-001 AC | docs/specifications/<module>.md (Phase 2+) | T-CAM-001 [I,E] | — | Specified |
 | CAM-002 | R1 | Must | US-051 | SRS CAM-002 AC | docs/specifications/<module>.md (Phase 2+) | T-CAM-002 [U,I,E] | — | Specified |
 | CAM-003 | R1 | Must | US-051 | SRS CAM-003 AC | docs/specifications/<module>.md (Phase 2+) | T-CAM-003 [U,I] | — | Specified |
