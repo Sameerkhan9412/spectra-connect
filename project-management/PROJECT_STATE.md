@@ -4,8 +4,8 @@
 |---|---|
 | Project | Spectra Connect (repo name `spectra-connect`, Spectra Technologies) |
 | Execution mode | Phase-wise (approval required at every gate) |
-| Current phase | 5 — Core features: increment **5c complete, awaiting approval** (contacts, consent, import) |
-| Next step | 5d — WhatsApp mock adapter, webhooks and templates (after 5c approval) |
+| Current phase | 5 — Core features: increment **5d in progress** (mock WhatsApp adapter, webhooks, templates, queued import/export) |
+| Next step | 5d checkpoint, then 5e billing |
 | Last updated | 03-12-2026 |
 
 ## Stack baseline (D-020; final choices at Gate 2)
@@ -57,7 +57,8 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | 03-12-2026 | Phase 5a | Completed and **approved** (D-044) |
 | 03-12-2026 | CR-006 | Platform UI theme (owner request) implemented |
 | 03-12-2026 | Phase 5b | Completed and **approved** (D-045); security review findings handled in 5c |
-| 03-12-2026 | Phase 5c | Authorized; completed (commits `a696419`, `c27bf9b`); security review 12 findings, all fixed; **awaiting approval** |
+| 03-12-2026 | Phase 5c | Authorized; completed (commits `a696419`, `c27bf9b`); security review 12 findings, all fixed; **approved** (D-046) |
+| 03-12-2026 | Phase 5d | Authorized; in progress (mock provider only) |
 
 ## Blocked / open
 - B2 / PG-1: partner-managed billing eligibility (production blocker)

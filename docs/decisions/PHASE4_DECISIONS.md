@@ -15,6 +15,7 @@
 
 | D-044 | 03-12-2026: increment 5a approved with proposed defaults; 5b authorized (carried-over findings F8–F11 first, then auth/onboarding/team UI). |
 | D-045 | 03-12-2026: increment 5b approved with proposed defaults (approval given while its independent security review was still running; review findings are handled at the start of 5c); 5c (contacts, consent, import) authorized. |
+| D-046 | 03-12-2026: increment 5c approved with proposed defaults (owner replied "continue", then confirmed "Approve 5c, start 5d"); 5d (mock WhatsApp adapter, webhooks, templates, queued import/export) authorized. Mock provider only, no live messages. |
 
 ## Change control during Phase 5
 

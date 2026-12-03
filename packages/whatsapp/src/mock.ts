@@ -1,0 +1,266 @@
+import { createHash } from 'node:crypto';
+import type {
+  NumberHealth,
+  ProviderAccountRef,
+  ProviderTemplate,
+  SendResult,
+  TemplateCategory,
+  TemplateDefinition,
+  TemplateStatus,
+  WhatsAppProvider,
+} from './types';
+
+/**
+ * Deterministic mock provider (WA-002). Stateless: every answer is derived from the inputs and
+ * the seed, so the web process, the worker and CI see identical behaviour. It never makes a
+ * network call. Scenarios are chosen by the input itself:
+ *
+ * | Input | Outcome |
+ * |---|---|
+ * | recipient ending 0429 | not accepted, retryable (throughput, 130429) |
+ * | recipient ending 0026 | not accepted, permanent (undeliverable, 131026) |
+ * | recipient ending 0408 | ambiguous (timeout after send) |
+ * | any other recipient | accepted with a deterministic `wamid.MOCK…` ID |
+ * | template name containing `reject` | review outcome REJECTED (INVALID_FORMAT) |
+ * | any other template | review outcome APPROVED |
+ *
+ * Review outcomes are delivered as signed Meta-format webhooks (`mockTemplateReviewPayload`)
+ * through the normal ingress, so the mock exercises the same verification and processing.
+ */
+export const MOCK_SCENARIOS = Object.freeze({
+  throughputSuffix: '0429',
+  undeliverableSuffix: '0026',
+  ambiguousSuffix: '0408',
+  rejectMarker: 'reject',
+});
+
+const h = (...parts: string[]) => createHash('sha256').update(parts.join('\u0000')).digest('hex');
+
+export function mockTemplateId(wabaId: string, name: string, language: string): string {
+  // Numeric like Meta's template IDs.
+  return BigInt(`0x${h('tpl', wabaId, name, language).slice(0, 13)}`).toString();
+}
+
+export function mockTemplateOutcome(name: string): { status: TemplateStatus; reason?: string } {
+  return name.includes(MOCK_SCENARIOS.rejectMarker)
+    ? { status: 'rejected', reason: 'INVALID_FORMAT' }
+    : { status: 'approved' };
+}
+
+/** Synthetic WABA / number identifiers for the mock "connect" flow. Not real numbers. */
+export function mockProvisionNumber(seed: string): {
+  wabaId: string;
+  phoneNumberId: string;
+  businessId: string;
+  displayPhone: string;
+  verifiedName: string;
+} {
+  const d = h('provision', seed);
+  const n = (from: number, len: number) =>
+    BigInt(`0x${d.slice(from, from + 12)}`)
+      .toString()
+      .slice(0, len);
+  return {
+    wabaId: `9${n(0, 14)}`,
+    phoneNumberId: `8${n(12, 14)}`,
+    businessId: `7${n(24, 14)}`,
+    // +1 555 01xx numbers are reserved for fiction; never a real subscriber.
+    displayPhone: `+1 555 01${n(36, 2).padStart(2, '0')}`,
+    verifiedName: 'Mock Business',
+  };
+}
+
+const SAMPLE_TEMPLATES: { name: string; category: TemplateCategory; body: string }[] = [
+  { name: 'order_update', category: 'utility', body: 'Hi {{1}}, your order {{2}} has shipped.' },
+  {
+    name: 'welcome_offer',
+    category: 'marketing',
+    body: 'Welcome {{1}}! Enjoy 10% off your next order.',
+  },
+];
+
+export class MockWhatsAppProvider implements WhatsAppProvider {
+  readonly name = 'mock' as const;
+
+  constructor(private readonly seed = 'spectra-mock') {}
+
+  private send(to: string, key: string): SendResult {
+    const digits = to.replace(/\D/g, '');
+    if (digits.endsWith(MOCK_SCENARIOS.throughputSuffix)) {
+      return { kind: 'not_accepted', retryable: true, code: '130429', errorClass: 'retryable' };
+    }
+    if (digits.endsWith(MOCK_SCENARIOS.undeliverableSuffix)) {
+      return {
+        kind: 'not_accepted',
+        retryable: false,
+        code: '131026',
+        errorClass: 'non_retryable',
+      };
+    }
+    if (digits.endsWith(MOCK_SCENARIOS.ambiguousSuffix)) {
+      return { kind: 'ambiguous', reason: 'timeout after send' };
+    }
+    return {
+      kind: 'accepted',
+      providerMessageId: `wamid.MOCK${h(this.seed, to, key).slice(0, 32)}`,
+    };
+  }
+
+  sendText(_acc: ProviderAccountRef, to: string, body: string): Promise<SendResult> {
+    return Promise.resolve(this.send(to, `text:${body}`));
+  }
+
+  sendTemplate(
+    _acc: ProviderAccountRef,
+    to: string,
+    tpl: { name: string; language: string },
+    params: string[],
+    callbackData?: string,
+  ): Promise<SendResult> {
+    return Promise.resolve(
+      this.send(to, `tpl:${tpl.name}:${tpl.language}:${params.join('|')}:${callbackData ?? ''}`),
+    );
+  }
+
+  submitTemplate(
+    acc: ProviderAccountRef,
+    def: TemplateDefinition,
+  ): Promise<{ providerTemplateId: string; status: TemplateStatus }> {
+    return Promise.resolve({
+      providerTemplateId: mockTemplateId(acc.wabaId, def.name, def.language),
+      status: 'pending',
+    });
+  }
+
+  listTemplates(acc: ProviderAccountRef): Promise<ProviderTemplate[]> {
+    return Promise.resolve(
+      SAMPLE_TEMPLATES.map((t) => ({
+        providerTemplateId: mockTemplateId(acc.wabaId, t.name, 'en'),
+        name: t.name,
+        language: 'en',
+        category: t.category,
+        status: 'approved' as const,
+        definition: {
+          name: t.name,
+          language: 'en',
+          category: t.category,
+          body: t.body,
+          examples: ['Asha', 'A-1001'],
+        },
+      })),
+    );
+  }
+
+  deleteTemplate(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  getNumberHealth(acc: ProviderAccountRef): Promise<NumberHealth> {
+    const p = mockProvisionNumber(acc.wabaId);
+    return Promise.resolve({
+      displayPhone: p.displayPhone,
+      verifiedName: p.verifiedName,
+      qualityRating: 'GREEN',
+      status: 'CONNECTED',
+      messagingLimit: 'TIER_2K',
+      nameStatus: 'APPROVED',
+    });
+  }
+}
+
+// ---- Meta-format payload builders (mock deliveries and synthetic test fixtures) -----------
+
+const ts = (d: Date) => String(Math.floor(d.getTime() / 1000));
+
+export function mockTemplateReviewPayload(args: {
+  wabaId: string;
+  providerTemplateId: string;
+  name: string;
+  language: string;
+}): object {
+  const outcome = mockTemplateOutcome(args.name);
+  return {
+    object: 'whatsapp_business_account',
+    entry: [
+      {
+        id: args.wabaId,
+        time: 0,
+        changes: [
+          {
+            field: 'message_template_status_update',
+            value: {
+              event: outcome.status.toUpperCase(),
+              message_template_id: args.providerTemplateId,
+              message_template_name: args.name,
+              message_template_language: args.language,
+              reason: outcome.reason ?? 'NONE',
+            },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+export function metaInboundTextPayload(args: {
+  wabaId: string;
+  phoneNumberId: string;
+  from: string;
+  id: string;
+  text: string;
+  at: Date;
+}): object {
+  return {
+    object: 'whatsapp_business_account',
+    entry: [
+      {
+        id: args.wabaId,
+        changes: [
+          {
+            field: 'messages',
+            value: {
+              messaging_product: 'whatsapp',
+              metadata: { display_phone_number: '15550100', phone_number_id: args.phoneNumberId },
+              contacts: [{ wa_id: args.from, profile: { name: 'Test User' } }],
+              messages: [
+                {
+                  from: args.from,
+                  id: args.id,
+                  timestamp: ts(args.at),
+                  type: 'text',
+                  text: { body: args.text },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+export function metaTemplateCategoryPayload(args: {
+  wabaId: string;
+  providerTemplateId: string;
+  previous: TemplateCategory;
+  next: TemplateCategory;
+}): object {
+  return {
+    object: 'whatsapp_business_account',
+    entry: [
+      {
+        id: args.wabaId,
+        changes: [
+          {
+            field: 'template_category_update',
+            value: {
+              message_template_id: args.providerTemplateId,
+              previous_category: args.previous.toUpperCase(),
+              new_category: args.next.toUpperCase(),
+            },
+          },
+        ],
+      },
+    ],
+  };
+}
