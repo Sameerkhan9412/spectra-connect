@@ -20,7 +20,8 @@
     "mongoose": "^9.0.0",
     "@spectra/logger": "workspace:*",
     "bullmq": "^6.0.0",
-    "ioredis": "^5.6.0"
+    "ioredis": "^5.6.0",
+    "@spectra/payments": "workspace:*"
   },
   "devDependencies": {
     "tsx": "^4.20.0"

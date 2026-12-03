@@ -1,6 +1,13 @@
 import { trusted } from '@spectra/database';
 import { AppError } from '@spectra/shared-types';
 import { Types } from 'mongoose';
+import { deliverMockPaymentEvent } from '../billing/mock';
+import { processPaymentWebhook, sweepPaymentOrders } from '../billing/payments';
+import { reconcileAll } from '../billing/reconcile';
+import { submitRefund } from '../billing/refunds';
+import { expireReservationLines } from '../billing/reservations';
+import { runSubscriptionRenewals } from '../billing/subscriptions';
+import type { BillingDeps } from '../billing/wallet';
 import { purgeExportFile, runExportJob } from '../contacts/queued';
 import { commitImport } from '../contacts/service';
 import { runWithContext, systemTenantContext, type RequestContext } from '../context';
@@ -12,6 +19,8 @@ import { PermanentJobError, type JobHandler } from './outbox';
 export interface JobDeps {
   wa: WhatsAppDeps;
   tenancy: TenancyDeps;
+  /** Optional so test harnesses without billing can build handlers; the worker always passes it. */
+  billing?: BillingDeps;
 }
 
 const str = (p: Record<string, unknown>, k: string): string => {
@@ -55,7 +64,54 @@ async function requesterContext(
 
 export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHandler>> {
   const contacts = deps.wa.contacts;
+  const billing = (): BillingDeps => {
+    if (!deps.billing) throw new PermanentJobError('billing is not configured in this process');
+    return deps.billing;
+  };
   return Object.freeze({
+    // ------------------------------------------------------------------ billing (5e)
+    'payments.webhook_process': (p) =>
+      processPaymentWebhook(billing(), str(p, 'eventId'), str(p, 'providerEventId')),
+
+    'mock.payment_webhook': async (p) => {
+      const r = await deliverMockPaymentEvent(billing(), p);
+      if (r.status === 'rejected')
+        throw new PermanentJobError(`mock delivery rejected: ${r.reason}`);
+    },
+
+    'payments.refund_submit': (p, ev) =>
+      submitRefund(billing(), orgOf(p), str(p, 'refundId'), `outbox:${ev._id.toString()}`),
+
+    'payments.sweep': async () => {
+      await sweepPaymentOrders(billing());
+    },
+
+    'subscriptions.renewals': async () => {
+      await runSubscriptionRenewals(billing());
+    },
+
+    'billing.expire_lines': async () => {
+      await expireReservationLines(billing());
+    },
+
+    'billing.reconcile': async () => {
+      const r = await reconcileAll(billing());
+      billing().log?.info(r, 'billing reconciliation finished');
+    },
+
+    /**
+     * Billing notifications (BILL-017 low balance, credits, subscription reminders). In-app state
+     * (banners) is derived from the wallet and subscription; email is sent once an email
+     * provider adapter exists (ADR-007). Until then the event is logged without personal data.
+     */
+    'billing.notify': (p) => {
+      billing().log?.info(
+        { kind: p.kind, organizationId: p.organizationId },
+        'billing notification',
+      );
+      return Promise.resolve();
+    },
+
     'webhook.process': (p) => processWebhookEvent(deps.wa, str(p, 'eventId')),
 
     'mock.template_review': async (p) => {

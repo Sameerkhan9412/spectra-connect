@@ -29,7 +29,8 @@
     "@spectra/auth": "workspace:*",
     "better-auth": "^1.7.0",
     "@spectra/logger": "workspace:*",
-    "@spectra/whatsapp": "workspace:*"
+    "@spectra/whatsapp": "workspace:*",
+    "@spectra/payments": "workspace:*"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.10.0",

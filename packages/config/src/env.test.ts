@@ -73,6 +73,38 @@ describe('loadServerConfig', () => {
     expect(issues.some((i) => i.startsWith('AUTH_IP_HEADERS'))).toBe(true);
   });
 
+  it('razorpay providers need keys of the matching mode and a webhook secret (5e)', () => {
+    const issues = (env: Record<string, string>) => {
+      try {
+        loadServerConfig(env);
+        return [];
+      } catch (e) {
+        return (e as ConfigError).issues;
+      }
+    };
+    const missing = issues({ PAYMENTS_PROVIDER: 'razorpay-test' });
+    for (const k of ['RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'PAYMENTS_WEBHOOK_SECRET'])
+      expect(missing.some((i) => i.startsWith(k))).toBe(true);
+    const liveKey = issues({
+      PAYMENTS_PROVIDER: 'razorpay-test',
+      RAZORPAY_KEY_ID: 'rzp_live_abc',
+      RAZORPAY_KEY_SECRET: 'secret123',
+      PAYMENTS_WEBHOOK_SECRET: 'w'.repeat(16),
+    });
+    expect(liveKey).toEqual(['RAZORPAY_KEY_ID: razorpay-test needs a test key (rzp_test_…)']);
+    expect(
+      issues({
+        PAYMENTS_PROVIDER: 'razorpay-test',
+        RAZORPAY_KEY_ID: 'rzp_test_abc',
+        RAZORPAY_KEY_SECRET: 'secret123',
+        PAYMENTS_WEBHOOK_SECRET: 'w'.repeat(16),
+      }),
+    ).toEqual([]);
+    expect(
+      issues({ BILLING_RECHARGE_MIN_PAISE: '900', BILLING_RECHARGE_MAX_PAISE: '800' }),
+    ).toHaveLength(1);
+  });
+
   it('requires APP_ENV when NODE_ENV=production (5b R11)', () => {
     expect(() => loadServerConfig({ NODE_ENV: 'production' })).toThrow(/APP_ENV/);
   });

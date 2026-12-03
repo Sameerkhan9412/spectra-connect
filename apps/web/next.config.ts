@@ -20,6 +20,7 @@ const nextConfig: NextConfig = {
     '@spectra/database',
     '@spectra/logger',
     '@spectra/whatsapp',
+    '@spectra/payments',
   ],
   // Native or Node-only server dependencies stay external to the bundle.
   serverExternalPackages: [

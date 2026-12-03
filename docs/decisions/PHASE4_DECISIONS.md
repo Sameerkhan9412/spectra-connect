@@ -16,6 +16,7 @@
 | D-044 | 03-12-2026: increment 5a approved with proposed defaults; 5b authorized (carried-over findings F8–F11 first, then auth/onboarding/team UI). |
 | D-045 | 03-12-2026: increment 5b approved with proposed defaults (approval given while its independent security review was still running; review findings are handled at the start of 5c); 5c (contacts, consent, import) authorized. |
 | D-046 | 03-12-2026: increment 5c approved with proposed defaults (owner replied "continue", then confirmed "Approve 5c, start 5d"); 5d (mock WhatsApp adapter, webhooks, templates, queued import/export) authorized. Mock provider only, no live messages. |
+| D-047 | 03-12-2026: increment 5d approved with proposed defaults ("5d approved with proposed defaults, proceed to 5e"): (1) START restores marketing and utility; (2) START lifts only keyword opt-outs, never staff-recorded ones; (3) MongoDB-polling outbox stays until `REDIS_URL` is provisioned, then BullMQ fan-out is added; (4) `pnpm dev:secrets` is the standard development setup step. 5e (billing: wallet, ledger, pricing, payments test mode) authorized. Mock payment provider by default; no real payments. |
 
 ## Change control during Phase 5
 

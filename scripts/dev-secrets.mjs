@@ -14,6 +14,9 @@ const wanted = {
   DATA_ENCRYPTION_KEY: () => randomBytes(32).toString('base64'),
   META_APP_SECRET: () => randomBytes(24).toString('base64url'),
   META_WEBHOOK_VERIFY_TOKEN: () => randomBytes(24).toString('base64url'),
+  PAYMENTS_WEBHOOK_SECRET: () => randomBytes(24).toString('base64url'),
+  // Synthetic (clearly fake) message prices for development only; refused in production (D-006).
+  BILLING_ALLOW_SYNTHETIC_PRICING: () => 'true',
 };
 const added = [];
 let text = existsSync(file)

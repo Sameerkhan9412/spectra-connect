@@ -242,6 +242,9 @@ importers:
       '@spectra/logger':
         specifier: workspace:*
         version: link:../../packages/logger
+      '@spectra/payments':
+        specifier: workspace:*
+        version: link:../../packages/payments
       '@spectra/shared-types':
         specifier: workspace:*
         version: link:../../packages/shared-types
@@ -315,6 +318,9 @@ importers:
       '@spectra/logger':
         specifier: workspace:*
         version: link:../../packages/logger
+      '@spectra/payments':
+        specifier: workspace:*
+        version: link:../../packages/payments
       '@spectra/whatsapp':
         specifier: workspace:*
         version: link:../../packages/whatsapp
@@ -362,9 +368,15 @@ importers:
 
   packages/core:
     dependencies:
+      '@spectra/billing-math':
+        specifier: workspace:*
+        version: link:../billing-math
       '@spectra/database':
         specifier: workspace:*
         version: link:../database
+      '@spectra/payments':
+        specifier: workspace:*
+        version: link:../payments
       '@spectra/shared-types':
         specifier: workspace:*
         version: link:../shared-types
@@ -406,6 +418,12 @@ importers:
       pino:
         specifier: ^10.0.0
         version: 10.4.0
+
+  packages/payments:
+    dependencies:
+      zod:
+        specifier: ^4.5.4
+        version: 4.6.7
 
   packages/shared-types: {}
 

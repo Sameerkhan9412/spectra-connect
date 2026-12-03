@@ -1,0 +1,1027 @@
+/** 5e integration tests: wallet, ledger, pricing, payments (mock), subscriptions, refunds, disputes. Synthetic data only. */
+import { createDbConnection } from '@spectra/database';
+import { startTestReplSet } from '@spectra/database/testing';
+import {
+  MockPaymentsProvider,
+  razorpayEventBody,
+  signRazorpayBody,
+  type ProviderPayment,
+} from '@spectra/payments';
+import type { AppError } from '@spectra/shared-types';
+import { randomBytes } from 'node:crypto';
+import { Types, type Connection } from 'mongoose';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { Role } from '../authz/roles';
+import { runWithContext, systemTenantContext, type RequestContext } from '../context';
+import { createJobHandlers } from '../jobs/handlers';
+import { registerOutboxModel, runDueEvents, type OutboxModel } from '../jobs/outbox';
+import { registerCoreModels, type CoreModels } from '../models';
+import { createSecretBox } from '../secret-box';
+import { onCrossTenantAccess } from '../tenant-guard';
+import {
+  acceptInvitation,
+  createOrganization,
+  inviteMember,
+  resolveTenant,
+  type TenancyDeps,
+} from '../tenancy/service';
+import { registerWhatsAppModels } from '../whatsapp/models';
+import { mockPaymentEmitter, mongoMockPaymentStore, simulateMockCheckout } from './mock';
+import { registerBillingModels, type BillingModels } from './models';
+import {
+  confirmCheckout,
+  createRechargeOrder,
+  createSubscriptionOrder,
+  creditFromPayment,
+  getPaymentOrder,
+  ingestPaymentWebhook,
+  sweepPaymentOrders,
+} from './payments';
+import {
+  createPricingVersion,
+  resolvePrice,
+  seedSyntheticPricing,
+  verifyPricingVersion,
+} from './pricing';
+import { reconcileWallet } from './reconcile';
+import { decideRefund, requestRefund } from './refunds';
+import {
+  applyLineOutcome,
+  lateSettleInTxn,
+  reserveSingleInTxn,
+  reverseSettlementInTxn,
+} from './reservations';
+import { cancelSubscription, getSubscription, runSubscriptionRenewals } from './subscriptions';
+import {
+  exportLedgerCsv,
+  getWalletSummary,
+  listLedger,
+  listPayments,
+  setLowBalanceThreshold,
+} from './views';
+import { balancesOf, moneyTxn, type BillingDeps } from './wallet';
+
+let stop: () => Promise<void>;
+let conn: Connection;
+let core: CoreModels;
+let billing: BillingModels;
+let outbox: OutboxModel;
+let tenancy: TenancyDeps;
+let deps: BillingDeps;
+let mock: MockPaymentsProvider;
+let clock: Date;
+const WEBHOOK_SECRET = 'whsec_test_5e_not_real_000000';
+const box = createSecretBox({ id: 't1', key: randomBytes(32) });
+
+beforeAll(async () => {
+  const rs = await startTestReplSet();
+  stop = rs.stop;
+  conn = await createDbConnection(rs.uri, { autoIndex: true });
+  core = registerCoreModels(conn);
+  billing = registerBillingModels(conn);
+  const wa = registerWhatsAppModels(conn);
+  outbox = registerOutboxModel(conn);
+  await conn.syncIndexes();
+  const now = () => clock;
+  tenancy = {
+    conn,
+    models: core,
+    now,
+    tokenKey: 'billing-5e-token-key-'.padEnd(40, 'k'),
+    onAccessReduced: () => Promise.resolve(),
+  };
+  mock = new MockPaymentsProvider(
+    mongoMockPaymentStore(billing.MockPaymentState),
+    mockPaymentEmitter(outbox, now, 0),
+    now,
+  );
+  deps = {
+    conn,
+    core,
+    billing,
+    outbox,
+    webhooks: wa.WebhookEvent,
+    payments: mock,
+    box,
+    now,
+    config: {
+      gstRateBps: 1800, // PLACEHOLDER rate for tests (NEEDS LEGAL REVIEW)
+      rechargeMinPaise: 50_000n,
+      rechargeMaxPaise: 10_000_000n,
+      planPricePaise: 199_900n,
+      allowSyntheticPricing: true,
+      production: false,
+      webhookSecret: WEBHOOK_SECRET,
+    },
+  };
+  onCrossTenantAccess(() => undefined);
+});
+
+afterAll(async () => {
+  await conn?.close();
+  await stop?.();
+});
+
+beforeEach(async () => {
+  clock = new Date('2026-12-03T10:00:00Z');
+  for (const c of Object.values(conn.collections)) await c.deleteMany({});
+});
+
+const handlers = () => createJobHandlers({ wa: { contacts: {} } as never, tenancy, billing: deps });
+async function drain() {
+  for (let i = 0; i < 30; i++) {
+    const r = await runDueEvents(outbox, handlers(), () => clock);
+    if (r.ran === 0) return;
+  }
+  throw new Error('outbox did not drain');
+}
+
+const ctxFor = (
+  userId: string,
+  tenant?: RequestContext['tenant'],
+  extra: { mfa?: boolean; reauth?: boolean } = {},
+): RequestContext => ({
+  actor: {
+    kind: 'user',
+    userId,
+    sessionId: `s-${userId}`,
+    emailVerified: true,
+    mfaVerified: extra.mfa ?? true,
+    ...((extra.reauth ?? true) ? { reauthAt: clock } : {}),
+  },
+  ...(tenant ? { tenant } : {}),
+  correlationId: 't',
+});
+
+async function as<T>(
+  userId: string,
+  orgId: Types.ObjectId,
+  fn: () => Promise<T>,
+  extra: { mfa?: boolean; reauth?: boolean } = {},
+) {
+  const r = await resolveTenant(tenancy, userId, orgId.toString(), 't');
+  if (!r) throw new Error(`no membership for ${userId}`);
+  return runWithContext(ctxFor(userId, r.tenant, extra), fn);
+}
+
+const admin = (reauth = true): RequestContext => ({
+  actor: {
+    kind: 'platform_admin',
+    userId: 'super-1',
+    sessionId: 'adm',
+    mfaVerified: true,
+    ...(reauth ? { reauthAt: clock } : {}),
+  },
+  correlationId: 'adm',
+});
+
+async function newOrg(owner: string) {
+  const { organizationId } = await runWithContext(ctxFor(owner), () =>
+    createOrganization(tenancy, { name: `Org ${owner}`, contactEmail: `${owner}@example.test` }),
+  );
+  return organizationId;
+}
+
+async function addMember(orgId: Types.ObjectId, owner: string, userId: string, role: Role) {
+  const { token } = await as(owner, orgId, () =>
+    inviteMember(tenancy, { email: `${userId}@example.test`, role }),
+  );
+  await acceptInvitation(tenancy, {
+    token,
+    userId,
+    email: `${userId}@example.test`,
+    emailVerified: true,
+    correlationId: 't',
+  });
+}
+
+const key = () => `k${randomBytes(8).toString('hex')}`;
+const code = (p: Promise<unknown>) =>
+  p.then(
+    () => 'ok',
+    (e: AppError) => e.code,
+  );
+
+async function wallet(orgId: Types.ObjectId) {
+  return balancesOf(
+    (await runWithContext(systemTenantContext('test', orgId, 't'), () =>
+      billing.Wallet.findOne({ organizationId: orgId }).lean(),
+    ))!,
+  );
+}
+async function ledger(orgId: Types.ObjectId) {
+  return runWithContext(systemTenantContext('test', orgId, 't'), () =>
+    billing.LedgerEntry.find({ organizationId: orgId }).sort({ seq: 1 }).lean(),
+  );
+}
+
+/** Recharges `rupees` through the mock checkout and the signed webhook path. */
+async function recharge(owner: string, orgId: Types.ObjectId, rupees: number) {
+  const { order } = await as(owner, orgId, () =>
+    createRechargeOrder(deps, { creditAmountPaise: String(rupees * 100), clientRequestKey: key() }),
+  );
+  await as(owner, orgId, () =>
+    simulateMockCheckout(deps, { orderId: order.id, outcome: 'success' }),
+  );
+  await drain();
+  return order;
+}
+
+async function seedPricing() {
+  await seedSyntheticPricing(deps, { actor: { kind: 'system', job: 'seed' }, correlationId: 't' });
+}
+
+describe('recharge (BILL-011/012, SM-005)', () => {
+  it('credits exactly the credit amount once, after a signed webhook; GST is separate', async () => {
+    const org = await newOrg('own1');
+    const { order, checkout } = await as('own1', org, () =>
+      createRechargeOrder(deps, { creditAmountPaise: '50000', clientRequestKey: 'req-0001' }),
+    );
+    expect(order).toMatchObject({
+      creditAmountPaise: '50000',
+      taxAmountPaise: '9000',
+      totalPaise: '59000',
+      status: 'created',
+    });
+    expect(checkout?.kind).toBe('mock');
+    // Same request key → same order (FS-44); different amount with the same key → refused.
+    const again = await as('own1', org, () =>
+      createRechargeOrder(deps, { creditAmountPaise: '50000', clientRequestKey: 'req-0001' }),
+    );
+    expect(again.order.id).toBe(order.id);
+    expect(
+      await code(
+        as('own1', org, () =>
+          createRechargeOrder(deps, { creditAmountPaise: '60000', clientRequestKey: 'req-0001' }),
+        ),
+      ),
+    ).toBe('IDEMPOTENCY_KEY_REUSED');
+    // Nothing is credited before capture.
+    expect((await wallet(org)).available).toBe(0n);
+    await as('own1', org, () =>
+      simulateMockCheckout(deps, { orderId: order.id, outcome: 'success' }),
+    );
+    await drain();
+    expect((await wallet(org)).available).toBe(50_000n);
+    const entries = await ledger(org);
+    expect(entries.map((e) => e.type)).toEqual(['RECHARGE_CREDIT']);
+    expect((await as('own1', org, () => getPaymentOrder(deps, order.id))).status).toBe('credited');
+    expect(await reconcileWallet(deps, org, 't')).toEqual([]);
+  });
+
+  it('limits: minimum, maximum, roles, MFA and tenant isolation', async () => {
+    const org = await newOrg('own2');
+    const other = await newOrg('own3');
+    await addMember(org, 'own2', 'mkt2', 'marketer');
+    await addMember(org, 'own2', 'bil2', 'billing_manager');
+    expect(
+      await code(
+        as('own2', org, () =>
+          createRechargeOrder(deps, { creditAmountPaise: '49999', clientRequestKey: key() }),
+        ),
+      ),
+    ).toBe('VALIDATION_FAILED');
+    expect(
+      await code(
+        as('own2', org, () =>
+          createRechargeOrder(deps, { creditAmountPaise: '10000001', clientRequestKey: key() }),
+        ),
+      ),
+    ).toBe('VALIDATION_FAILED');
+    expect(
+      await code(
+        as('mkt2', org, () =>
+          createRechargeOrder(deps, { creditAmountPaise: '50000', clientRequestKey: key() }),
+        ),
+      ),
+    ).toBe('FORBIDDEN');
+    expect(
+      await code(
+        as(
+          'bil2',
+          org,
+          () => createRechargeOrder(deps, { creditAmountPaise: '50000', clientRequestKey: key() }),
+          { mfa: false },
+        ),
+      ),
+    ).toBe('MFA_REQUIRED');
+    const { order } = await as('bil2', org, () =>
+      createRechargeOrder(deps, { creditAmountPaise: '50000', clientRequestKey: key() }),
+    );
+    expect(await code(as('own3', other, () => getPaymentOrder(deps, order.id)))).toBe('NOT_FOUND');
+    expect(
+      await code(
+        as('own3', other, () =>
+          simulateMockCheckout(deps, { orderId: order.id, outcome: 'success' }),
+        ),
+      ),
+    ).toBe('NOT_FOUND');
+  });
+
+  it('duplicate, concurrent and replayed triggers credit at most once (TEST-004)', async () => {
+    const org = await newOrg('own4');
+    const { order } = await as('own4', org, () =>
+      createRechargeOrder(deps, { creditAmountPaise: '100000', clientRequestKey: key() }),
+    );
+    const { providerPaymentId } = await as('own4', org, () =>
+      simulateMockCheckout(deps, { orderId: order.id, outcome: 'success' }),
+    );
+    const p = await mock.fetchPayment(providerPaymentId);
+    // Webhooks (2 events), API polling, the checkout hint and 10 parallel direct calls, all at once.
+    await Promise.all([
+      drain(),
+      as('own4', org, () => getPaymentOrder(deps, order.id)),
+      as('own4', org, () => confirmCheckout(deps, { orderId: order.id, providerPaymentId })),
+      ...Array.from({ length: 10 }, () => creditFromPayment(deps, p, 'api', 't')),
+    ]);
+    // The same event body replayed with a new event ID (provider retry with new ID).
+    const body = Buffer.from(
+      razorpayEventBody(
+        'payment.captured',
+        {
+          payment: {
+            id: p.providerPaymentId,
+            amount: 118000,
+            currency: 'INR',
+            status: 'captured',
+            order_id: p.providerOrderId,
+          },
+        },
+        1,
+      ),
+    );
+    expect(
+      (
+        await ingestPaymentWebhook(
+          deps,
+          body,
+          signRazorpayBody(body, WEBHOOK_SECRET),
+          'evt_replay_1',
+        )
+      ).status,
+    ).toBe('accepted');
+    expect(
+      (
+        await ingestPaymentWebhook(
+          deps,
+          body,
+          signRazorpayBody(body, WEBHOOK_SECRET),
+          'evt_replay_1',
+        )
+      ).status,
+    ).toBe('duplicate');
+    await drain();
+    expect((await ledger(org)).filter((e) => e.type === 'RECHARGE_CREDIT')).toHaveLength(1);
+    expect((await wallet(org)).available).toBe(100_000n);
+  });
+
+  it('webhook ingress refuses bad signatures, oversized bodies and bad event IDs', async () => {
+    const body = Buffer.from('{"event":"payment.captured","payload":{}}');
+    expect(await ingestPaymentWebhook(deps, body, 'f'.repeat(64), 'evt_000001')).toEqual({
+      status: 'rejected',
+      reason: 'signature',
+    });
+    expect(
+      await ingestPaymentWebhook(deps, body, signRazorpayBody(body, 'other'), 'evt_000001'),
+    ).toEqual({ status: 'rejected', reason: 'signature' });
+    expect(
+      await ingestPaymentWebhook(deps, body, signRazorpayBody(body, WEBHOOK_SECRET), 'bad id'),
+    ).toEqual({ status: 'rejected', reason: 'event_id' });
+    const big = Buffer.alloc(1024 * 1024 + 1, 32);
+    expect(
+      await ingestPaymentWebhook(deps, big, signRazorpayBody(big, WEBHOOK_SECRET), 'evt_000002'),
+    ).toEqual({ status: 'rejected', reason: 'too_large' });
+  });
+
+  it('a capture without a webhook is credited by result-page polling or the sweeper', async () => {
+    const org = await newOrg('own5');
+    const a = await as('own5', org, () =>
+      createRechargeOrder(deps, { creditAmountPaise: '50000', clientRequestKey: key() }),
+    );
+    await as('own5', org, () =>
+      simulateMockCheckout(deps, { orderId: a.order.id, outcome: 'success_silent' }),
+    );
+    await drain();
+    expect((await wallet(org)).available).toBe(0n);
+    expect((await as('own5', org, () => getPaymentOrder(deps, a.order.id))).status).toBe(
+      'credited',
+    );
+
+    const b = await as('own5', org, () =>
+      createRechargeOrder(deps, { creditAmountPaise: '70000', clientRequestKey: key() }),
+    );
+    await as('own5', org, () =>
+      simulateMockCheckout(deps, { orderId: b.order.id, outcome: 'success_silent' }),
+    );
+    expect((await wallet(org)).available).toBe(50_000n); // nobody polled order b
+    clock = new Date(clock.getTime() + 6 * 60_000);
+    expect((await sweepPaymentOrders(deps)).checked).toBeGreaterThanOrEqual(1);
+    expect((await wallet(org)).available).toBe(120_000n);
+  });
+
+  it('failed payments, amount mismatches and unknown orders never credit; they open cases', async () => {
+    const org = await newOrg('own6');
+    const a = await as('own6', org, () =>
+      createRechargeOrder(deps, { creditAmountPaise: '50000', clientRequestKey: key() }),
+    );
+    await as('own6', org, () =>
+      simulateMockCheckout(deps, { orderId: a.order.id, outcome: 'failure' }),
+    );
+    await drain();
+    expect((await as('own6', org, () => getPaymentOrder(deps, a.order.id))).status).toBe(
+      'attempted',
+    );
+    const order = await runWithContext(systemTenantContext('t', org, 't'), () =>
+      billing.PaymentOrder.findOne({
+        _id: new Types.ObjectId(a.order.id),
+        organizationId: org,
+      }).lean(),
+    );
+    const wrong: ProviderPayment = {
+      providerPaymentId: 'pay_wrongamount1',
+      providerOrderId: order!.providerOrderId!,
+      amountPaise: 100n,
+      currency: 'INR',
+      status: 'captured',
+      amountRefundedPaise: 0n,
+    };
+    expect(await creditFromPayment(deps, wrong, 'webhook', 't')).toBe('mismatch');
+    expect(
+      await creditFromPayment(
+        deps,
+        { ...wrong, providerPaymentId: 'pay_x2', providerOrderId: 'order_unknown1' },
+        'webhook',
+        't',
+      ),
+    ).toBe('unknown_order');
+    expect((await wallet(org)).available).toBe(0n);
+    expect((await billing.ReconciliationCase.find().lean()).map((c) => c.kind).sort()).toEqual([
+      'amount_mismatch',
+      'unknown_order',
+    ]);
+  });
+});
+
+describe('outstanding rule, reservations and settlement (BR-001/029, BILL-013/014/016, SM-003)', () => {
+  it('50 parallel reservations never overdraw the wallet (BR-001)', async () => {
+    await seedPricing();
+    const org = await newOrg('own7');
+    await recharge('own7', org, 500); // ₹500; synthetic marketing price ₹1.00 → at most 500 sends
+    const ctx = systemTenantContext('test-send', org, 't');
+    await runWithContext(ctx, () =>
+      moneyTxn({ conn }, (s) =>
+        reserveSingleInTxn(deps, s, ctx, {
+          organizationId: org,
+          ref: { kind: 'test', id: 'bulk' },
+          category: 'marketing',
+          market: 'IN',
+          idempotencyKey: 'bulk',
+        }),
+      ),
+    );
+    const before = await wallet(org);
+    const results = await Promise.allSettled(
+      Array.from({ length: 50 }, (_, i) =>
+        runWithContext(ctx, () =>
+          moneyTxn({ conn }, (s) =>
+            reserveSingleInTxn(deps, s, ctx, {
+              organizationId: org,
+              ref: { kind: 'test', id: String(i) },
+              category: 'marketing',
+              market: 'IN',
+              idempotencyKey: `p${i}`,
+            }),
+          ),
+        ),
+      ),
+    );
+    const ok = results.filter((r) => r.status === 'fulfilled').length;
+    const after = await wallet(org);
+    expect(after.available >= 0n).toBe(true);
+    expect(BigInt(ok) * 100n).toBe(before.available - after.available);
+    expect(ok).toBe(Math.min(50, Number(before.available / 100n)));
+    for (const r of results)
+      if (r.status === 'rejected') expect((r.reason as AppError).code).toBe('INSUFFICIENT_FUNDS');
+    expect(await reconcileWallet(deps, org, 't')).toEqual([]);
+  }, 60_000);
+
+  it('release, settle (with provider category), late settle, reversal and the outstanding rule', async () => {
+    await seedPricing();
+    const org = await newOrg('own8');
+    await recharge('own8', org, 500);
+    const ctx = systemTenantContext('test-send', org, 't');
+    const reserve = (id: string, category = 'utility') =>
+      runWithContext(ctx, () =>
+        moneyTxn({ conn }, (s) =>
+          reserveSingleInTxn(deps, s, ctx, {
+            organizationId: org,
+            ref: { kind: 'test', id },
+            category,
+            market: 'IN',
+            idempotencyKey: id,
+          }),
+        ),
+      );
+    const a = await reserve('a'); // utility ₹0.20 = 20 paise
+    const b = await reserve('b');
+    const c = await reserve('c');
+    expect((await wallet(org)).reserved).toBe(60n);
+    // Release (terminal non-billable), twice → once.
+    expect(
+      await runWithContext(ctx, () =>
+        applyLineOutcome(deps, org, a.reservationId, { kind: 'release', reason: 'failed' }),
+      ),
+    ).toBe(true);
+    expect(
+      await runWithContext(ctx, () =>
+        applyLineOutcome(deps, org, a.reservationId, { kind: 'release', reason: 'failed' }),
+      ),
+    ).toBe(false);
+    // Settle at a different provider category (BR-025): marketing 100 paise vs the 20 reserved.
+    await runWithContext(ctx, () =>
+      applyLineOutcome(deps, org, b.reservationId, {
+        kind: 'settle',
+        messageId: 'm-b',
+        providerCategory: 'marketing',
+      }),
+    );
+    // Unknown outcome, then a billable event settles it.
+    await runWithContext(ctx, () =>
+      applyLineOutcome(deps, org, c.reservationId, { kind: 'pending_reconciliation' }),
+    );
+    await runWithContext(ctx, () =>
+      applyLineOutcome(deps, org, c.reservationId, { kind: 'settle', messageId: 'm-c' }),
+    );
+    // Late billable event after a release: charged once (same key as a settlement).
+    await runWithContext(ctx, () =>
+      moneyTxn({ conn }, (s) => lateSettleInTxn(deps, s, ctx, org, a.reservationId, 'm-a')),
+    );
+    await expect(
+      runWithContext(ctx, () =>
+        moneyTxn({ conn }, (s) => lateSettleInTxn(deps, s, ctx, org, a.reservationId, 'm-a')),
+      ),
+    ).rejects.toThrow();
+    // Provider-confirmed non-billability → compensating entry.
+    await runWithContext(ctx, () =>
+      moneyTxn({ conn }, (s) => reverseSettlementInTxn(deps, s, ctx, org, b.reservationId, 'm-b')),
+    );
+    const w = await wallet(org);
+    expect(w).toEqual({
+      available: 50_000n - 20n - 20n,
+      reserved: 0n,
+      refundPending: 0n,
+      dispute: 0n,
+      outstanding: 0n,
+    });
+    expect((await ledger(org)).map((e) => e.type)).toEqual([
+      'RECHARGE_CREDIT',
+      'RESERVE',
+      'RESERVE',
+      'RESERVE',
+      'RELEASE',
+      'SETTLE',
+      'SETTLE',
+      'SETTLE',
+      'SETTLEMENT_REVERSAL',
+    ]);
+    expect(await reconcileWallet(deps, org, 't')).toEqual([]);
+  });
+
+  it('a settlement above the balance becomes owed, blocks reservations, and the next credit clears it first', async () => {
+    await seedPricing();
+    const org = await newOrg('own9');
+    // Org-scoped synthetic prices make the numbers small: marketing ₹400, utility ₹0.20.
+    const { id } = await runWithContext(admin(), () =>
+      createPricingVersion(deps, {
+        scope: { kind: 'org', refId: org.toString() },
+        effectiveFrom: '2026-12-01T00:00:00Z',
+        rates: [
+          {
+            category: 'marketing',
+            market: 'IN',
+            sourceCurrency: 'INR',
+            sourceAmount: '400',
+            fxRate: '1',
+          },
+          {
+            category: 'utility',
+            market: 'IN',
+            sourceCurrency: 'INR',
+            sourceAmount: '0.20',
+            fxRate: '1',
+          },
+        ],
+        markup: { type: 'bps', bps: 0 },
+        synthetic: true,
+      }),
+    );
+    await runWithContext(admin(), () => verifyPricingVersion(deps, { id }));
+    await recharge('own9', org, 500);
+    const ctx = systemTenantContext('test-send', org, 't');
+    const reserve = (k: string, category: string) =>
+      runWithContext(ctx, () =>
+        moneyTxn({ conn }, (s) =>
+          reserveSingleInTxn(deps, s, ctx, {
+            organizationId: org,
+            ref: { kind: 'test', id: k },
+            category,
+            market: 'IN',
+            idempotencyKey: k,
+          }),
+        ),
+      );
+    const x = await reserve('x', 'utility'); // 20
+    await reserve('m', 'marketing'); // 40,000 → available 9,980
+    // Provider bills x as marketing (BR-025): 40,000 − 20 reserved = 39,980 extra; 9,980 from available, 30,000 owed.
+    await runWithContext(ctx, () =>
+      applyLineOutcome(deps, org, x.reservationId, {
+        kind: 'settle',
+        messageId: 'mx',
+        providerCategory: 'marketing',
+      }),
+    );
+    expect(await wallet(org)).toMatchObject({
+      available: 0n,
+      reserved: 40_000n,
+      outstanding: 30_000n,
+    });
+    expect(await code(reserve('y', 'utility'))).toBe('OUTSTANDING_BALANCE');
+    await recharge('own9', org, 500);
+    expect(await wallet(org)).toMatchObject({ available: 20_000n, outstanding: 0n });
+    const types = (await ledger(org)).map((e) => e.type);
+    expect(types.slice(-2)).toEqual(['RECHARGE_CREDIT', 'OUTSTANDING_SETTLED']);
+    expect(await reconcileWallet(deps, org, 't')).toEqual([]);
+  });
+
+  it('the ledger is insert-only and reconciliation detects tampering', async () => {
+    const org = await newOrg('own10');
+    await recharge('own10', org, 500);
+    await expect(
+      runWithContext(systemTenantContext('t', org, 't'), () =>
+        billing.LedgerEntry.updateOne({ organizationId: org }, { $set: { reason: 'x' } }),
+      ),
+    ).rejects.toThrow(/insert-only/);
+    await conn
+      .collection('wallets')
+      .updateOne({ organizationId: org }, { $set: { available: 1n } });
+    expect(await reconcileWallet(deps, org, 't')).toContain('I2 available');
+    expect(await billing.ReconciliationCase.countDocuments({ kind: 'wallet_invariant' })).toBe(1);
+  });
+});
+
+describe('pricing versions (BILL-022/023/025)', () => {
+  const draft = (over: Record<string, unknown> = {}) => ({
+    scope: { kind: 'global' },
+    effectiveFrom: '2026-12-01T00:00:00Z',
+    rates: [
+      {
+        category: 'marketing',
+        market: 'IN',
+        sourceCurrency: 'INR',
+        sourceAmount: '0.50',
+        fxRate: '1',
+      },
+    ],
+    markup: { type: 'bps', bps: 1000 },
+    sourceUrl: 'https://developers.facebook.com/docs/whatsapp/pricing',
+    retrievedAt: '2026-12-02T00:00:00Z',
+    ...over,
+  });
+
+  it('platform admins only; verify needs re-auth and an official source; org scope wins', async () => {
+    const org = await newOrg('own11');
+    expect(await code(as('own11', org, () => createPricingVersion(deps, draft())))).toBe(
+      'FORBIDDEN',
+    );
+    const { id } = await runWithContext(admin(), () => createPricingVersion(deps, draft()));
+    expect(await code(runWithContext(admin(false), () => verifyPricingVersion(deps, { id })))).toBe(
+      'REAUTH_REQUIRED',
+    );
+    const bad = await runWithContext(admin(), () =>
+      createPricingVersion(
+        deps,
+        draft({ sourceUrl: 'https://example.com/prices', effectiveFrom: '2026-11-01T00:00:00Z' }),
+      ),
+    );
+    expect(
+      await code(runWithContext(admin(), () => verifyPricingVersion(deps, { id: bad.id }))),
+    ).toBe('CONFLICT');
+    await runWithContext(admin(), () => verifyPricingVersion(deps, { id }));
+    const g = await resolvePrice(deps, {
+      organizationId: org,
+      category: 'marketing',
+      market: 'IN',
+      at: clock,
+    });
+    expect(g.pricePaise).toBe(55n); // 50 paise + 10 % → 55
+    const o = await runWithContext(admin(), () =>
+      createPricingVersion(
+        deps,
+        draft({
+          scope: { kind: 'org', refId: org.toString() },
+          markup: { type: 'fixed', paise: '1' },
+        }),
+      ),
+    );
+    await runWithContext(admin(), () => verifyPricingVersion(deps, { id: o.id }));
+    expect(
+      (
+        await resolvePrice(deps, {
+          organizationId: org,
+          category: 'marketing',
+          market: 'IN',
+          at: clock,
+        })
+      ).pricePaise,
+    ).toBe(51n);
+    // Immutable once verified: a verified version cannot be verified (changed) again.
+    expect(await code(runWithContext(admin(), () => verifyPricingVersion(deps, { id })))).toBe(
+      'NOT_FOUND',
+    );
+  });
+
+  it('below-cost rows need a reason; synthetic versions are refused when the flag is off', async () => {
+    const { id } = await runWithContext(admin(), () =>
+      createPricingVersion(
+        deps,
+        draft({
+          markup: { type: 'bps', bps: 0 },
+          rates: [
+            {
+              category: 'utility',
+              market: 'IN',
+              sourceCurrency: 'USD',
+              sourceAmount: '0.0099',
+              fxRate: '84.5',
+            },
+          ],
+        }),
+      ),
+    );
+    // 0.0099 USD × 84.5 = 0.83655 rupees = 83.655 paise → price 84 paise, not below cost.
+    await runWithContext(admin(), () => verifyPricingVersion(deps, { id }));
+    const syn = await runWithContext(admin(), () =>
+      createPricingVersion(deps, draft({ synthetic: true, effectiveFrom: '2026-10-01T00:00:00Z' })),
+    );
+    const off: BillingDeps = { ...deps, config: { ...deps.config, allowSyntheticPricing: false } };
+    expect(
+      await code(runWithContext(admin(), () => verifyPricingVersion(off, { id: syn.id }))),
+    ).toBe('FORBIDDEN');
+  });
+});
+
+describe('subscriptions (BILL-002/003, SM-004, ADR-009)', () => {
+  it('pay → active; period end → past_due; grace → suspended; pay → active; cancel → ends at period end and blocks sending', async () => {
+    await seedPricing();
+    const org = await newOrg('own12');
+    expect((await as('own12', org, () => getSubscription(deps))).status).toBe('pending_payment');
+    const { order } = await as('own12', org, () =>
+      createSubscriptionOrder(deps, { clientRequestKey: key() }),
+    );
+    expect(order).toMatchObject({ purpose: 'subscription', creditAmountPaise: '199900' });
+    await as('own12', org, () =>
+      simulateMockCheckout(deps, { orderId: order.id, outcome: 'success' }),
+    );
+    await drain();
+    let sub = await as('own12', org, () => getSubscription(deps));
+    expect(sub.status).toBe('active');
+    expect(sub.currentPeriodEnd).toBe('2027-01-03T10:00:00.000Z');
+    expect((await wallet(org)).available).toBe(0n); // BILL-004: never touches the wallet
+    clock = new Date('2026-12-28T10:00:00Z');
+    expect((await runSubscriptionRenewals(deps)).reminders).toBe(1);
+    expect((await runSubscriptionRenewals(deps)).reminders).toBe(0);
+    clock = new Date('2027-01-03T10:00:01Z');
+    await runSubscriptionRenewals(deps);
+    sub = await as('own12', org, () => getSubscription(deps));
+    expect(sub).toMatchObject({ status: 'past_due', sendingAllowed: true });
+    clock = new Date('2027-01-10T10:00:01Z');
+    await runSubscriptionRenewals(deps);
+    expect((await as('own12', org, () => getSubscription(deps))).status).toBe('suspended');
+    const renew = await as('own12', org, () =>
+      createSubscriptionOrder(deps, { clientRequestKey: key() }),
+    );
+    await as('own12', org, () =>
+      simulateMockCheckout(deps, { orderId: renew.order.id, outcome: 'success' }),
+    );
+    await drain();
+    sub = await as('own12', org, () => getSubscription(deps));
+    expect(sub.status).toBe('active');
+    expect(sub.currentPeriodStart).toBe(clock.toISOString());
+    expect(await code(as('own12', org, () => cancelSubscription(deps), { reauth: false }))).toBe(
+      'REAUTH_REQUIRED',
+    );
+    expect(await as('own12', org, () => cancelSubscription(deps))).toEqual({
+      cancelled: true,
+      effective: 'period_end',
+    });
+    clock = new Date('2027-02-11T10:00:00Z');
+    await runSubscriptionRenewals(deps);
+    const ctx = systemTenantContext('test-send', org, 't');
+    expect(
+      await code(
+        runWithContext(ctx, () =>
+          moneyTxn({ conn }, (s) =>
+            reserveSingleInTxn(deps, s, ctx, {
+              organizationId: org,
+              ref: { kind: 't', id: '1' },
+              category: 'utility',
+              market: 'IN',
+              idempotencyKey: 'c1',
+            }),
+          ),
+        ),
+      ),
+    ).toBe('SUBSCRIPTION_INACTIVE');
+  });
+});
+
+describe('refunds and disputes (BILL-019/021, SM-009)', () => {
+  async function paidOrg(owner: string, rupees = 1000) {
+    const org = await newOrg(owner);
+    const order = await recharge(owner, org, rupees);
+    const payment = (await runWithContext(systemTenantContext('t', org, 't'), () =>
+      billing.Payment.findOne({ organizationId: org }).lean(),
+    ))!;
+    return { org, order, payment };
+  }
+
+  it('request (re-auth) → admin approval holds funds → provider refund → debit; tax refunded proportionally', async () => {
+    const { org, payment } = await paidOrg('own13');
+    const req = (amount: string, extra = {}) =>
+      as(
+        'own13',
+        org,
+        () =>
+          requestRefund(deps, {
+            paymentId: payment._id.toString(),
+            amountPaise: amount,
+            reason: 'Closing account',
+          }),
+        extra,
+      );
+    expect(await code(req('30000', { reauth: false }))).toBe('REAUTH_REQUIRED');
+    expect(await code(req('100001'))).toBe('VALIDATION_FAILED');
+    const r = await req('30000');
+    expect(r).toMatchObject({ walletPaise: '30000', taxPaise: '5400', totalPaise: '35400' });
+    expect(await code(req('1000'))).toBe('CONFLICT'); // one open refund per payment
+    expect(
+      await code(
+        runWithContext(admin(false), () =>
+          decideRefund(deps, { refundId: r.refundId, approve: true, reason: 'ok' }),
+        ),
+      ),
+    ).toBe('REAUTH_REQUIRED');
+    await runWithContext(admin(), () =>
+      decideRefund(deps, { refundId: r.refundId, approve: true, reason: 'Policy U-04 ok' }),
+    );
+    expect(await wallet(org)).toMatchObject({ available: 70_000n, refundPending: 30_000n });
+    await drain(); // submit → mock refund.processed → debit
+    expect(await wallet(org)).toMatchObject({ available: 70_000n, refundPending: 0n });
+    const p = (await as('own13', org, () => listPayments(deps))).orders[0]!.payments[0]!;
+    expect(p).toMatchObject({ status: 'partially_refunded', refundedPaise: '35400' });
+    expect((await ledger(org)).map((e) => e.type)).toEqual([
+      'RECHARGE_CREDIT',
+      'REFUND_HOLD',
+      'REFUND_DEBIT',
+    ]);
+    expect(await reconcileWallet(deps, org, 't')).toEqual([]);
+  });
+
+  it('a refund the provider fails releases the hold', async () => {
+    const { org, payment } = await paidOrg('own14');
+    // Provider amount must end in 13 paise for the mock to fail: R=11 → tax floor(11×0.18)=1 → 12; R=79 → 79+14=93; R=94 → 94+16=110 ... choose R=96 → 96+17=113.
+    const r = await as('own14', org, () =>
+      requestRefund(deps, {
+        paymentId: payment._id.toString(),
+        amountPaise: '96',
+        reason: 'Test refund',
+      }),
+    );
+    expect(r.totalPaise).toBe('113');
+    await runWithContext(admin(), () =>
+      decideRefund(deps, { refundId: r.refundId, approve: true, reason: 'approved' }),
+    );
+    await drain();
+    expect(await wallet(org)).toMatchObject({ available: 100_000n, refundPending: 0n });
+    expect((await ledger(org)).map((e) => e.type)).toEqual([
+      'RECHARGE_CREDIT',
+      'REFUND_HOLD',
+      'REFUND_HOLD_RELEASE',
+    ]);
+    expect((await as('own14', org, () => listPayments(deps))).orders[0]!.payments[0]!.status).toBe(
+      'captured',
+    );
+  });
+
+  it('a refund made outside the platform debits its credit portion and opens a case', async () => {
+    const { org, payment } = await paidOrg('own15');
+    await mock.createRefund({
+      providerPaymentId: payment.providerPaymentId,
+      amountPaise: 11_800n,
+      refundRef: 'dashboard-1',
+    });
+    await drain();
+    expect((await wallet(org)).available).toBe(100_000n - 10_000n);
+    expect((await ledger(org)).map((e) => e.type)).toEqual([
+      'RECHARGE_CREDIT',
+      'REFUND_DEBIT_EXTERNAL',
+    ]);
+    expect(await billing.ReconciliationCase.countDocuments({ kind: 'external_refund' })).toBe(1);
+  });
+
+  it('dispute created holds the credit portion; lost → chargeback; won → released', async () => {
+    const one = await paidOrg('own16');
+    await mock.simulateDispute(
+      one.payment.providerPaymentId,
+      59_000n,
+      'payment.dispute.created',
+      'disp_1',
+    );
+    await drain();
+    expect(await wallet(one.org)).toMatchObject({ available: 50_000n, dispute: 50_000n });
+    await mock.simulateDispute(
+      one.payment.providerPaymentId,
+      59_000n,
+      'payment.dispute.lost',
+      'disp_1',
+    );
+    await drain();
+    expect(await wallet(one.org)).toMatchObject({
+      available: 50_000n,
+      dispute: 0n,
+      outstanding: 0n,
+    });
+    const two = await paidOrg('own17');
+    await mock.simulateDispute(
+      two.payment.providerPaymentId,
+      118_000n,
+      'payment.dispute.created',
+      'disp_2',
+    );
+    await mock.simulateDispute(
+      two.payment.providerPaymentId,
+      118_000n,
+      'payment.dispute.created',
+      'disp_2',
+    ); // duplicate
+    await drain();
+    await mock.simulateDispute(
+      two.payment.providerPaymentId,
+      118_000n,
+      'payment.dispute.won',
+      'disp_2',
+    );
+    await drain();
+    expect(await wallet(two.org)).toMatchObject({ available: 100_000n, dispute: 0n });
+    expect((await ledger(two.org)).map((e) => e.type)).toEqual([
+      'RECHARGE_CREDIT',
+      'DISPUTE_HOLD',
+      'DISPUTE_HOLD_RELEASE',
+    ]);
+    expect(await reconcileWallet(deps, one.org, 't')).toEqual([]);
+  });
+});
+
+describe('wallet screens (BILL-017/018)', () => {
+  it('summary by role, threshold alert once per crossing, ledger filters and CSV', async () => {
+    await seedPricing();
+    const org = await newOrg('own18');
+    await addMember(org, 'own18', 'mkt18', 'marketer');
+    await recharge('own18', org, 500);
+    const mkt = await as('mkt18', org, () => getWalletSummary(deps));
+    expect(mkt.recent).toEqual([]);
+    expect(mkt.can).toMatchObject({ recharge: false, viewLedger: false });
+    expect(mkt.prices?.synthetic).toBe(true);
+    expect(await code(as('mkt18', org, () => listLedger(deps, {})))).toBe('FORBIDDEN');
+    await as('own18', org, () => setLowBalanceThreshold(deps, { thresholdPaise: '49990' }));
+    const ctx = systemTenantContext('test-send', org, 't');
+    for (const id of ['a', 'b']) {
+      await runWithContext(ctx, () =>
+        moneyTxn({ conn }, (s) =>
+          reserveSingleInTxn(deps, s, ctx, {
+            organizationId: org,
+            ref: { kind: 't', id },
+            category: 'utility',
+            market: 'IN',
+            idempotencyKey: id,
+          }),
+        ),
+      );
+    }
+    const alerts = await outbox.countDocuments({
+      type: 'billing.notify',
+      'payload.kind': 'low_balance',
+    });
+    expect(alerts).toBe(1);
+    const page = await as('own18', org, () => listLedger(deps, { limit: 2 }));
+    expect(page.entries.map((e) => e.label)).toEqual([
+      'Reserved for sending',
+      'Reserved for sending',
+    ]);
+    expect(page.nextBeforeSeq).toBe(2);
+    const filtered = await as('own18', org, () => listLedger(deps, { type: 'RECHARGE_CREDIT' }));
+    expect(filtered.entries).toHaveLength(1);
+    const csv = await as('own18', org, () => exportLedgerCsv(deps, {}));
+    expect(csv.split('\r\n')[1]).toMatch(/^1,.*,RECHARGE_CREDIT,Recharge,500\.00,500\.00,500\.00,/);
+  });
+});

@@ -66,6 +66,21 @@ const serverSchema = z
     META_APP_SECRET: z.string().min(16).optional(),
     /** Token for the webhook GET handshake (WA-006). */
     META_WEBHOOK_VERIFY_TOKEN: z.string().min(16).optional(),
+    /** Razorpay API key (test mode: `rzp_test_…`). Required with a razorpay provider. */
+    RAZORPAY_KEY_ID: z
+      .string()
+      .regex(/^rzp_(test|live)_[A-Za-z0-9]+$/)
+      .optional(),
+    RAZORPAY_KEY_SECRET: z.string().min(8).optional(),
+    /** Verifies payment webhooks (`X-Razorpay-Signature`); with the mock provider it signs simulated deliveries. */
+    PAYMENTS_WEBHOOK_SECRET: z.string().min(16).optional(),
+    /** GST on recharges and subscription payments, in basis points. PLACEHOLDER (NEEDS LEGAL REVIEW, BR-023). */
+    BILLING_GST_RATE_BPS: z.coerce.number().int().min(0).max(10_000).default(1800),
+    /** Recharge limits in paise (BR-013, PROVISIONAL): ₹500 minimum, ₹1,00,000 maximum. */
+    BILLING_RECHARGE_MIN_PAISE: z.coerce.number().int().min(100).default(50_000),
+    BILLING_RECHARGE_MAX_PAISE: z.coerce.number().int().min(100).default(10_000_000),
+    /** R1 plan price in paise, GST-exclusive (BILL-001, PROVISIONAL): ₹1,999 per month. */
+    BILLING_PLAN_PRICE_PAISE: z.coerce.number().int().min(0).default(199_900),
     /** Port for the worker's liveness endpoint (optional). */
     WORKER_HEALTH_PORT: z.coerce.number().int().min(1).max(65535).optional(),
   })
@@ -95,6 +110,38 @@ const serverSchema = z
         });
       }
     }
+    if (cfg.PAYMENTS_PROVIDER !== 'mock') {
+      for (const key of [
+        'RAZORPAY_KEY_ID',
+        'RAZORPAY_KEY_SECRET',
+        'PAYMENTS_WEBHOOK_SECRET',
+      ] as const) {
+        if (!cfg[key]) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [key],
+            message: `required with ${cfg.PAYMENTS_PROVIDER}`,
+          });
+        }
+      }
+      const live = cfg.PAYMENTS_PROVIDER === 'razorpay-live';
+      if (cfg.RAZORPAY_KEY_ID && cfg.RAZORPAY_KEY_ID.startsWith('rzp_live_') !== live) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['RAZORPAY_KEY_ID'],
+          message: live
+            ? 'razorpay-live needs a live key'
+            : 'razorpay-test needs a test key (rzp_test_…)',
+        });
+      }
+    }
+    if (cfg.BILLING_RECHARGE_MIN_PAISE > cfg.BILLING_RECHARGE_MAX_PAISE) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['BILLING_RECHARGE_MIN_PAISE'],
+        message: 'minimum is above the maximum',
+      });
+    }
     if (cfg.LIVE_PAYMENTS_ENABLED && cfg.PAYMENTS_PROVIDER !== 'razorpay-live') {
       ctx.addIssue({
         code: 'custom',
@@ -118,6 +165,7 @@ const serverSchema = z
         'DATA_ENCRYPTION_KEY',
         'META_APP_SECRET',
         'META_WEBHOOK_VERIFY_TOKEN',
+        'PAYMENTS_WEBHOOK_SECRET',
       ] as const) {
         if (!cfg[key])
           ctx.addIssue({ code: 'custom', path: [key], message: 'required outside development' });
@@ -191,4 +239,20 @@ export function loadServerConfig(
     );
   }
   return Object.freeze(result.data);
+}
+
+/** Billing settings derived from validated configuration (shared by the web app and the worker). */
+export function billingSettings(cfg: ServerConfig) {
+  return {
+    provider: cfg.PAYMENTS_PROVIDER,
+    ...(cfg.RAZORPAY_KEY_ID ? { razorpayKeyId: cfg.RAZORPAY_KEY_ID } : {}),
+    ...(cfg.RAZORPAY_KEY_SECRET ? { razorpayKeySecret: cfg.RAZORPAY_KEY_SECRET } : {}),
+    gstRateBps: cfg.BILLING_GST_RATE_BPS,
+    rechargeMinPaise: BigInt(cfg.BILLING_RECHARGE_MIN_PAISE),
+    rechargeMaxPaise: BigInt(cfg.BILLING_RECHARGE_MAX_PAISE),
+    planPricePaise: BigInt(cfg.BILLING_PLAN_PRICE_PAISE),
+    allowSyntheticPricing: cfg.BILLING_ALLOW_SYNTHETIC_PRICING,
+    production: cfg.APP_ENV === 'production',
+    webhookSecret: cfg.PAYMENTS_WEBHOOK_SECRET ?? '',
+  };
 }

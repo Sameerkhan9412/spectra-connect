@@ -1,6 +1,7 @@
 import { ingestMetaWebhook, META_MAX_BODY_BYTES } from '@spectra/core';
 import { verifyMetaChallenge } from '@spectra/whatsapp';
 import { createFixedWindowLimiter } from '@/lib/ip-rate-limit';
+import { readLimited } from '@/lib/read-limited';
 import { getRuntime } from '@/server/runtime';
 
 export const dynamic = 'force-dynamic';
@@ -19,27 +20,6 @@ export async function GET(req: Request): Promise<Response> {
   const rt = await getRuntime();
   const challenge = verifyMetaChallenge(new URL(req.url).searchParams, rt.webhookVerifyToken);
   return challenge ? text(challenge, 200) : text('Forbidden', 403);
-}
-
-/** Reads at most `limit` bytes; returns null when the body is larger (SEC-011). */
-async function readLimited(req: Request, limit: number): Promise<Buffer | null> {
-  const declared = Number(req.headers.get('content-length') ?? '0');
-  if (declared > limit) return null;
-  if (!req.body) return Buffer.alloc(0);
-  const reader = req.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > limit) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks);
 }
 
 /**

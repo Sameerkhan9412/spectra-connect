@@ -53,7 +53,6 @@ const NAV: {
     label: 'Billing',
     action: 'wallet.view_balance',
     icon: WalletIcon,
-    soon: true,
   },
   {
     href: '/app/settings/whatsapp',

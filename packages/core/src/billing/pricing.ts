@@ -1,0 +1,332 @@
+import {
+  isBelowCost,
+  providerCostMicroPaise,
+  tenantPricePaise,
+  type Markup,
+} from '@spectra/billing-math';
+import { trusted } from '@spectra/database';
+import { AppError } from '@spectra/shared-types';
+import { Types } from 'mongoose';
+import { z } from 'zod';
+import { currentContext, type RequestContext } from '../context';
+import { assertPlatformAdmin, platformAudit } from './admin';
+import type { PricingVersionDoc } from './models';
+import { big, type BillingDeps } from './wallet';
+
+/**
+ * Versioned pricing (BILL-022/023/025, BILLING_DESIGN §3, D-006). No provider price is defined in
+ * code: platform admins enter rates from the official rate card with source URL and retrieval
+ * date; a version is immutable once verified. Resolution at time t for org o on plan p: the
+ * verified version with the latest effectiveFrom ≤ t in scope org:o, else plan:p, else global.
+ * Synthetic versions (dev/test fixtures) are usable only when BILLING_ALLOW_SYNTHETIC_PRICING is
+ * on, which config refuses in production.
+ */
+
+export const MESSAGE_CATEGORIES = ['marketing', 'utility', 'authentication', 'service'] as const;
+export type MessageCategory = (typeof MESSAGE_CATEGORIES)[number];
+
+/** Hosts accepted as an official pricing source for non-synthetic versions [VERIFY]. */
+const OFFICIAL_SOURCE_HOSTS = new Set(['developers.facebook.com', 'business.whatsapp.com']);
+
+const decimal = z.string().regex(/^\d{1,15}(\.\d{1,12})?$/);
+const rateInput = z.strictObject({
+  category: z.enum(MESSAGE_CATEGORIES),
+  market: z.string().regex(/^[A-Z]{2}$|^OTHER$/),
+  sourceCurrency: z.string().regex(/^[A-Z]{3}$/),
+  sourceAmount: decimal,
+  fxRate: decimal,
+  fxSource: z.string().max(200).optional(),
+  fxDate: z.coerce.date().optional(),
+});
+const versionInput = z
+  .strictObject({
+    scope: z.strictObject({
+      kind: z.enum(['global', 'plan', 'org']),
+      refId: z.string().max(64).optional(),
+    }),
+    effectiveFrom: z.coerce.date(),
+    rates: z.array(rateInput).min(1).max(500),
+    markup: z.discriminatedUnion('type', [
+      z.strictObject({ type: z.literal('fixed'), paise: z.string().regex(/^\d{1,9}$/) }),
+      z.strictObject({ type: z.literal('bps'), bps: z.number().int().min(0).max(1_000_000) }),
+    ]),
+    sourceUrl: z.url().max(500).optional(),
+    retrievedAt: z.coerce.date().optional(),
+    synthetic: z.boolean().default(false),
+  })
+  .superRefine((v, ctx) => {
+    if (v.scope.kind !== 'global' && !v.scope.refId)
+      ctx.addIssue({ code: 'custom', path: ['scope', 'refId'], message: 'required' });
+    if (v.scope.kind === 'org' && v.scope.refId && !Types.ObjectId.isValid(v.scope.refId))
+      ctx.addIssue({ code: 'custom', path: ['scope', 'refId'], message: 'invalid organization' });
+    const seen = new Set<string>();
+    for (const r of v.rates) {
+      const k = `${r.category}:${r.market}`;
+      if (seen.has(k)) ctx.addIssue({ code: 'custom', path: ['rates'], message: `duplicate ${k}` });
+      seen.add(k);
+      if (r.sourceCurrency === 'INR' && r.fxRate !== '1' && !/^1\.0+$/.test(r.fxRate))
+        ctx.addIssue({ code: 'custom', path: ['rates'], message: 'INR rates need fxRate 1' });
+    }
+    if (!v.synthetic && (!v.sourceUrl || !v.retrievedAt))
+      ctx.addIssue({
+        code: 'custom',
+        path: ['sourceUrl'],
+        message: 'source URL and retrieval date are required',
+      });
+  });
+
+export function markupOf(v: Pick<PricingVersionDoc, 'markup'>): Markup {
+  return v.markup.type === 'fixed'
+    ? { type: 'fixed', paise: big(v.markup.paise) }
+    : { type: 'bps', bps: v.markup.bps ?? 0 };
+}
+
+/** Tenant price per category × market for a version (preview and estimates). */
+export function priceTable(v: Pick<PricingVersionDoc, 'rates' | 'markup'>) {
+  const markup = markupOf(v);
+  return v.rates.map((r) => {
+    const cost = big(r.providerCostMicroPaise);
+    const price = tenantPricePaise(cost, markup);
+    return {
+      category: r.category,
+      market: r.market,
+      providerCostMicroPaise: cost,
+      pricePaise: price,
+      belowCost: isBelowCost(price, cost),
+    };
+  });
+}
+
+/** BILL-022: platform admin creates a draft version. */
+export async function createPricingVersion(deps: BillingDeps, input: unknown) {
+  const ctx = currentContext();
+  const admin = assertPlatformAdmin(ctx);
+  const parsed = versionInput.safeParse(input);
+  if (!parsed.success) {
+    throw new AppError('VALIDATION_FAILED', 'Invalid pricing version', {
+      fields: parsed.error.issues.map((i) => i.path.join('.')),
+    });
+  }
+  const v = parsed.data;
+  if (v.synthetic && deps.config.production) {
+    throw new AppError('FORBIDDEN', 'Synthetic pricing is not allowed in production');
+  }
+  const [doc] = await deps.billing.PricingVersion.create([
+    {
+      scope: v.scope.kind === 'global' ? { kind: 'global' } : v.scope,
+      status: 'draft',
+      effectiveFrom: v.effectiveFrom,
+      rates: v.rates.map((r) => ({
+        ...r,
+        providerCostMicroPaise: providerCostMicroPaise(r.sourceAmount, r.fxRate),
+      })),
+      markup:
+        v.markup.type === 'fixed'
+          ? { type: 'fixed', paise: BigInt(v.markup.paise) }
+          : { type: 'bps', bps: v.markup.bps },
+      ...(v.sourceUrl ? { sourceUrl: v.sourceUrl } : {}),
+      ...(v.retrievedAt ? { retrievedAt: v.retrievedAt } : {}),
+      synthetic: v.synthetic,
+      createdBy: admin.userId,
+    },
+  ] as Partial<PricingVersionDoc>[]);
+  await platformAudit(deps, ctx!, {
+    action: 'pricing.version_created',
+    target: { kind: 'pricing_version', id: doc!._id.toString() },
+    diff: { scope: v.scope.kind, synthetic: v.synthetic, rates: v.rates.length },
+  });
+  return { id: doc!._id.toString() };
+}
+
+/**
+ * BILL-022/025: verify & activate (re-auth). Production refuses synthetic versions and versions
+ * without an official source. Below-cost rows need a reason (audited).
+ */
+export async function verifyPricingVersion(
+  deps: BillingDeps,
+  args: { id: string; belowCostReason?: string },
+) {
+  const ctx = currentContext();
+  const admin = assertPlatformAdmin(ctx, { reauth: true, now: deps.now() });
+  if (!Types.ObjectId.isValid(args.id))
+    throw new AppError('NOT_FOUND', 'Pricing version not found');
+  const v = await deps.billing.PricingVersion.findById(args.id).lean();
+  if (!v || v.status !== 'draft')
+    throw new AppError('NOT_FOUND', 'Draft pricing version not found');
+  if (v.synthetic && (deps.config.production || !deps.config.allowSyntheticPricing)) {
+    throw new AppError('FORBIDDEN', 'Synthetic pricing cannot be activated here');
+  }
+  if (!v.synthetic) {
+    const host = v.sourceUrl ? new URL(v.sourceUrl).hostname : '';
+    if (!OFFICIAL_SOURCE_HOSTS.has(host) || !v.retrievedAt) {
+      throw new AppError(
+        'CONFLICT',
+        'An official source URL and retrieval date are required (PG-3)',
+      );
+    }
+  }
+  const below = priceTable(v).filter((r) => r.belowCost);
+  if (below.length > 0 && !args.belowCostReason?.trim()) {
+    throw new AppError('CONFLICT', 'Some prices are below cost; a reason is required', {
+      rows: below.map((r) => `${r.category}:${r.market}`),
+    });
+  }
+  const res = await deps.billing.PricingVersion.updateOne(
+    { _id: v._id, status: 'draft' },
+    {
+      $set: {
+        status: 'verified',
+        verifiedBy: admin.userId,
+        verifiedAt: deps.now(),
+        ...(below.length > 0
+          ? {
+              belowCostApproved: {
+                by: admin.userId,
+                reason: args.belowCostReason!.trim().slice(0, 500),
+              },
+            }
+          : {}),
+      },
+    },
+  );
+  if (res.modifiedCount !== 1) throw new AppError('CONFLICT', 'Pricing version changed; reload');
+  await platformAudit(deps, ctx!, {
+    action: 'pricing.version_verified',
+    target: { kind: 'pricing_version', id: v._id.toString() },
+    diff: { belowCostRows: below.length },
+    ...(below.length > 0 ? { reason: args.belowCostReason!.trim() } : {}),
+  });
+  return { verified: true };
+}
+
+/** BILL-022 resolution (org > plan > global), verified only, effectiveFrom ≤ at. */
+export async function resolvePricingVersion(
+  deps: BillingDeps,
+  args: { organizationId: Types.ObjectId; planCode?: string; at: Date },
+): Promise<PricingVersionDoc | null> {
+  const scopes: { kind: 'org' | 'plan' | 'global'; refId?: string }[] = [
+    { kind: 'org', refId: args.organizationId.toString() },
+    ...(args.planCode ? [{ kind: 'plan' as const, refId: args.planCode }] : []),
+    { kind: 'global' },
+  ];
+  for (const scope of scopes) {
+    const found = await deps.billing.PricingVersion.findOne({
+      'scope.kind': scope.kind,
+      ...(scope.refId
+        ? { 'scope.refId': scope.refId }
+        : { 'scope.refId': trusted({ $exists: false }) }),
+      status: 'verified',
+      effectiveFrom: trusted({ $lte: args.at }) as unknown as Date,
+      ...(deps.config.allowSyntheticPricing && !deps.config.production ? {} : { synthetic: false }),
+    })
+      .sort({ effectiveFrom: -1 })
+      .lean();
+    if (found) return found;
+  }
+  return null;
+}
+
+export interface ResolvedPrice {
+  pricingVersionId: Types.ObjectId;
+  pricePaise: bigint;
+  unitPriceMicroPaise: bigint;
+  synthetic: boolean;
+}
+
+/** Price for one message of `category` to `market` from a given version. */
+export function priceFromVersion(
+  v: PricingVersionDoc,
+  category: string,
+  market: string,
+): ResolvedPrice {
+  const rate =
+    v.rates.find((r) => r.category === category && r.market === market) ??
+    v.rates.find((r) => r.category === category && r.market === 'OTHER');
+  if (!rate) {
+    throw new AppError('CONFLICT', 'No price is configured for this message type and country', {
+      reason: 'no_price',
+      category,
+      market,
+    });
+  }
+  const cost = big(rate.providerCostMicroPaise);
+  const markup = markupOf(v);
+  const pricePaise = tenantPricePaise(cost, markup);
+  return {
+    pricingVersionId: v._id,
+    pricePaise,
+    unitPriceMicroPaise:
+      markup.type === 'fixed'
+        ? cost + markup.paise * 10_000n
+        : (cost * (10_000n + BigInt(markup.bps))) / 10_000n,
+    synthetic: v.synthetic,
+  };
+}
+
+export async function resolvePrice(
+  deps: BillingDeps,
+  args: {
+    organizationId: Types.ObjectId;
+    planCode?: string;
+    category: string;
+    market: string;
+    at: Date;
+  },
+): Promise<ResolvedPrice> {
+  const v = await resolvePricingVersion(deps, args);
+  if (!v) {
+    throw new AppError('CONFLICT', 'Message pricing is not configured yet', {
+      reason: 'no_pricing',
+    });
+  }
+  return priceFromVersion(v, args.category, args.market);
+}
+
+/**
+ * Development fixture: a verified **synthetic** global version (clearly fake numbers, labelled
+ * "Synthetic: dev/test only"). Never runs in production or without the synthetic-pricing flag.
+ */
+export async function seedSyntheticPricing(deps: BillingDeps, ctx: RequestContext) {
+  if (deps.config.production || !deps.config.allowSyntheticPricing) return { seeded: false };
+  const existing = await deps.billing.PricingVersion.findOne({
+    'scope.kind': 'global',
+    status: 'verified',
+  }).lean();
+  if (existing) return { seeded: false };
+  const at = new Date(Date.UTC(2026, 0, 1));
+  const rates = (
+    [
+      ['marketing', '1.00'],
+      ['utility', '0.20'],
+      ['authentication', '0.20'],
+      ['service', '0.10'],
+    ] as const
+  ).flatMap(([category, amount]) =>
+    ['IN', 'OTHER'].map((market) => ({
+      category,
+      market,
+      sourceCurrency: 'INR',
+      sourceAmount: amount,
+      fxRate: '1',
+      providerCostMicroPaise: providerCostMicroPaise(amount, '1'),
+    })),
+  );
+  try {
+    await deps.billing.PricingVersion.create([
+      {
+        scope: { kind: 'global' },
+        status: 'verified',
+        effectiveFrom: at,
+        rates,
+        markup: { type: 'bps', bps: 0 },
+        synthetic: true,
+        createdBy: ctx.actor.kind === 'system' ? `system:${ctx.actor.job}` : 'system',
+        verifiedBy: 'system:dev-seed',
+        verifiedAt: deps.now(),
+      },
+    ] as Partial<PricingVersionDoc>[]);
+  } catch {
+    return { seeded: false }; // another process seeded it first (unique index)
+  }
+  return { seeded: true };
+}

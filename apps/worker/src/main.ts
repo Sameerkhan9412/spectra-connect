@@ -1,14 +1,17 @@
 import { createServer } from 'node:http';
-import { ConfigError, loadServerConfig, type ServerConfig } from '@spectra/config';
+import { billingSettings, ConfigError, loadServerConfig, type ServerConfig } from '@spectra/config';
 import {
+  createBillingDeps,
   createJobHandlers,
   onCrossTenantAccess,
   registerContactModels,
   registerCoreModels,
   registerOutboxModel,
   registerWhatsAppModels,
+  registerBillingModels,
   runDueEvents,
   safeErrorText,
+  scheduleRecurringJobs,
   secretBoxFromConfig,
 } from '@spectra/core';
 import { createDbConnection } from '@spectra/database';
@@ -20,15 +23,16 @@ import { startLoop } from './loop';
 import { createShutdown } from './shutdown';
 
 /**
- * Worker entry point (ADR-001, ADR-013). Runs the transactional outbox: webhook processing,
- * mock provider deliveries, queued contact imports and exports. MongoDB is the source of truth
- * for pending work; in 5d the worker polls it directly (BullMQ fan-out follows when Redis is
- * provisioned).
+ * Worker entry point (ADR-001, ADR-013). Runs the transactional outbox: webhook processing
+ * (WhatsApp and payments), mock provider deliveries, queued contact imports and exports, refunds,
+ * and the recurring billing jobs (payment sweeper, subscription renewals, reservation deadlines,
+ * reconciliation). MongoDB is the source of truth for pending work; the worker polls it directly
+ * until Redis is provisioned (D-047), then BullMQ fan-out is added.
  */
 
 function required(
   cfg: ServerConfig,
-  key: 'TOKEN_HMAC_KEY' | 'DATA_ENCRYPTION_KEY' | 'META_APP_SECRET',
+  key: 'TOKEN_HMAC_KEY' | 'DATA_ENCRYPTION_KEY' | 'META_APP_SECRET' | 'PAYMENTS_WEBHOOK_SECRET',
 ): string {
   const v = cfg[key];
   if (!v) {
@@ -45,7 +49,12 @@ async function main(): Promise<void> {
   try {
     config = loadServerConfig();
     if (!config.MONGODB_URI) throw new ConfigError(['MONGODB_URI: required by the worker']);
-    for (const k of ['TOKEN_HMAC_KEY', 'DATA_ENCRYPTION_KEY', 'META_APP_SECRET'] as const)
+    for (const k of [
+      'TOKEN_HMAC_KEY',
+      'DATA_ENCRYPTION_KEY',
+      'META_APP_SECRET',
+      'PAYMENTS_WEBHOOK_SECRET',
+    ] as const)
       required(config, k);
   } catch (err) {
     if (err instanceof ConfigError) {
@@ -71,6 +80,7 @@ async function main(): Promise<void> {
   const contactModels = registerContactModels(conn);
   const wa = registerWhatsAppModels(conn);
   const outbox = registerOutboxModel(conn);
+  registerBillingModels(conn);
   if (config.APP_ENV !== 'production') await conn.syncIndexes();
   onCrossTenantAccess((info) => log.info({ crossTenant: info }, 'cross-tenant access'));
 
@@ -82,7 +92,18 @@ async function main(): Promise<void> {
     oldKeys: config.DATA_ENCRYPTION_OLD_KEYS,
   });
   const contacts = { conn, core, contacts: contactModels, now, tokenKey, outbox, box };
+  const billing = createBillingDeps({
+    conn,
+    core,
+    outbox,
+    webhooks: wa.WebhookEvent,
+    box,
+    now,
+    settings: billingSettings(config),
+    log,
+  });
   const handlers = createJobHandlers({
+    billing,
     tenancy: { conn, models: core, now, tokenKey, onAccessReduced: () => Promise.resolve() },
     wa: {
       conn,
@@ -99,9 +120,15 @@ async function main(): Promise<void> {
     },
   });
 
+  // Recurring jobs are enqueued at most every 30 s; each runs once per time bucket (dedup key).
+  let lastScheduled = 0;
   const loop = startLoop(
-    () =>
-      runDueEvents(outbox, handlers, now, {
+    async () => {
+      if (Date.now() - lastScheduled >= 30_000) {
+        lastScheduled = Date.now();
+        await scheduleRecurringJobs(outbox, now());
+      }
+      return runDueEvents(outbox, handlers, now, {
         onError: ({ type, eventId, attempts, dead, err }) =>
           log[dead ? 'error' : 'warn'](
             {
@@ -113,7 +140,8 @@ async function main(): Promise<void> {
             },
             dead ? 'outbox event dead (needs operator replay)' : 'outbox event failed, will retry',
           ),
-      }),
+      });
+    },
     {
       idleMs: 500,
       onError: (err) => log.error({ error: safeErrorText(err) }, 'outbox loop error'),
@@ -138,7 +166,11 @@ async function main(): Promise<void> {
   }
 
   log.info(
-    { whatsappProvider: config.WHATSAPP_PROVIDER, transport: 'mongodb-polling' },
+    {
+      whatsappProvider: config.WHATSAPP_PROVIDER,
+      paymentsProvider: config.PAYMENTS_PROVIDER,
+      transport: 'mongodb-polling',
+    },
     'worker started',
   );
 

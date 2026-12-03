@@ -1,13 +1,17 @@
 import 'server-only';
 import { createAuth, type Auth } from '@spectra/auth';
-import type { ServerConfig } from '@spectra/config';
+import { billingSettings, type ServerConfig } from '@spectra/config';
 import {
+  createBillingDeps,
+  ensureDefaultPlan,
   onCrossTenantAccess,
   registerContactModels,
   registerCoreModels,
   registerOutboxModel,
   registerWhatsAppModels,
   secretBoxFromConfig,
+  seedSyntheticPricing,
+  type BillingDeps,
   type ContactsDeps,
   type CoreModels,
   type TenancyDeps,
@@ -37,6 +41,7 @@ export interface Runtime {
   tenancy: TenancyDeps;
   contacts: ContactsDeps;
   whatsapp: WhatsAppDeps;
+  billing: BillingDeps;
   /** GET handshake token for the webhook endpoint (WA-006). */
   webhookVerifyToken: string;
 }
@@ -76,6 +81,24 @@ async function createRuntime(): Promise<Runtime> {
   const contactModels = registerContactModels(conn);
   const waModels = registerWhatsAppModels(conn);
   const outbox = registerOutboxModel(conn);
+  const box = secretBoxFromConfig({
+    key: secret(config, 'DATA_ENCRYPTION_KEY'),
+    keyId: config.DATA_ENCRYPTION_KEY_ID,
+    oldKeys: config.DATA_ENCRYPTION_OLD_KEYS,
+  });
+  const billing = createBillingDeps({
+    conn,
+    core: models,
+    outbox,
+    webhooks: waModels.WebhookEvent,
+    box,
+    now: () => new Date(),
+    settings: {
+      ...billingSettings(config),
+      webhookSecret: secret(config, 'PAYMENTS_WEBHOOK_SECRET'),
+    },
+    log,
+  });
   if (config.APP_ENV !== 'production') await conn.syncIndexes();
   const db = conn.db as unknown as Db;
 
@@ -129,11 +152,6 @@ async function createRuntime(): Promise<Runtime> {
     },
   };
 
-  const box = secretBoxFromConfig({
-    key: secret(config, 'DATA_ENCRYPTION_KEY'),
-    keyId: config.DATA_ENCRYPTION_KEY_ID,
-    oldKeys: config.DATA_ENCRYPTION_OLD_KEYS,
-  });
   const contacts: ContactsDeps = {
     conn,
     core: models,
@@ -158,7 +176,17 @@ async function createRuntime(): Promise<Runtime> {
   };
 
   await db.collection('session_state').createIndex({ sessionId: 1 }, { unique: true });
-  log.info({ whatsappProvider: config.WHATSAPP_PROVIDER }, 'web runtime ready');
+  // Development fixtures: the provisional R1 plan and clearly synthetic message prices (only
+  // with BILLING_ALLOW_SYNTHETIC_PRICING, which configuration refuses in production).
+  await ensureDefaultPlan(billing);
+  await seedSyntheticPricing(billing, {
+    actor: { kind: 'system', job: 'dev-seed' },
+    correlationId: 'startup',
+  });
+  log.info(
+    { whatsappProvider: config.WHATSAPP_PROVIDER, paymentsProvider: config.PAYMENTS_PROVIDER },
+    'web runtime ready',
+  );
   return {
     config,
     log,
@@ -173,6 +201,7 @@ async function createRuntime(): Promise<Runtime> {
     tenancy,
     contacts,
     whatsapp,
+    billing,
     webhookVerifyToken: secret(config, 'META_WEBHOOK_VERIFY_TOKEN'),
   };
 }

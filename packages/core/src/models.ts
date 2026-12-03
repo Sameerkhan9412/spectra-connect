@@ -192,7 +192,7 @@ function auditLogSchema() {
 }
 
 /** Insert-only enforcement at the model level (AUDIT-003); a DB-level insert-only role follows in Phase 9. */
-function blockNonInserts(s: Schema, name: string, ops: readonly string[]): void {
+export function blockNonInserts(s: Schema, name: string, ops: readonly string[]): void {
   for (const op of ops) {
     s.pre(op as 'updateOne', function () {
       throw new Error(`${name} is insert-only`);

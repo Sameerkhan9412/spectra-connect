@@ -4,8 +4,8 @@
 |---|---|
 | Project | Spectra Connect (repo name `spectra-connect`, Spectra Technologies) |
 | Execution mode | Phase-wise (approval required at every gate) |
-| Current phase | 5 — Core features: increment **5d complete, awaiting approval** (mock WhatsApp adapter, webhooks, templates, queued import/export) |
-| Next step | 5e — billing (after 5d approval) |
+| Current phase | 5 — Core features: increment **5e in progress** (billing: wallet, ledger, pricing, payments test mode) |
+| Next step | 5e checkpoint |
 | Last updated | 03-12-2026 |
 
 ## Stack baseline (D-020; final choices at Gate 2)
@@ -59,7 +59,8 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | 03-12-2026 | CR-006 | Platform UI theme (owner request) implemented |
 | 03-12-2026 | Phase 5b | Completed and **approved** (D-045); security review findings handled in 5c |
 | 03-12-2026 | Phase 5c | Authorized; completed (commits `a696419`, `c27bf9b`); security review 12 findings, all fixed; **approved** (D-046) |
-| 03-12-2026 | Phase 5d | Authorized (D-046); completed (commits `3ec872a`, `e21a25f`, `bfc243b`, `5ad4f50`); security review 15 findings, all addressed; **awaiting approval** |
+| 03-12-2026 | Phase 5d | Authorized (D-046); completed (commits `3ec872a`, `e21a25f`, `bfc243b`, `5ad4f50`); security review 15 findings, all addressed; **approved** with proposed defaults (D-047) |
+| 03-12-2026 | Phase 5e | Authorized (D-047); in progress |
 
 ## Blocked / open
 - B2 / PG-1: partner-managed billing eligibility (production blocker)
