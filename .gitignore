@@ -59,3 +59,7 @@ desktop.ini
 __pycache__/
 *.pyc
 .venv/
+
+# --- Project-local tool shims (scripts/dev-env.ps1) ---
+.tools/
+.email-sink/

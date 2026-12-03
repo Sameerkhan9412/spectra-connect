@@ -1,0 +1,24 @@
+packages:
+  - apps/*
+  - packages/*
+
+# Supply-chain hygiene: only install versions published at least 7 days ago (minutes).
+minimumReleaseAge: 10080
+# Narrow exceptions for security patches younger than 7 days (documented in PHASE4 report):
+# cross-spawn 7.1.x fixes GHSA-ghv9-86vm-4v8m (critical, Windows command injection).
+minimumReleaseAgeExclude:
+  - cross-spawn
+
+overrides:
+  'cross-spawn@>=7.0.0 <7.1.0': '^7.1.0'
+
+# Fail on peer dependency conflicts instead of silently installing mismatches.
+strictPeerDependencies: true
+
+# Install scripts are blocked by default; only these are allowed (reviewed in Phase 4):
+# esbuild (binary check for tsx), mongodb-memory-server (downloads the test MongoDB binary
+# into node_modules/.cache), msgpackr-extract (optional native accelerator used by BullMQ).
+allowBuilds:
+  esbuild: true
+  mongodb-memory-server: true
+  msgpackr-extract: true

@@ -1,0 +1,13 @@
+# Documentation is hand-formatted; generated files are not formatted.
+*.md
+docs/
+project-management/
+Spectra_Connect_Master_Prompt.md
+pnpm-lock.yaml
+node_modules/
+.next/
+dist/
+coverage/
+playwright-report/
+test-results/
+.turbo/

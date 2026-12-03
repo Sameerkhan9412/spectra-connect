@@ -1,0 +1,23 @@
+{
+  "name": "@spectra/database",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing/index.ts"
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "smoke:atlas": "tsx src/scripts/smoke-atlas.ts"
+  },
+  "dependencies": {
+    "mongoose": "^9.0.0"
+  },
+  "devDependencies": {
+    "mongodb-memory-server": "^11.0.0",
+    "tsx": "^4.20.0"
+  }
+}

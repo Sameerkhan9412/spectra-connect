@@ -1,0 +1,125 @@
+import { z } from 'zod';
+
+/**
+ * Server-side configuration, validated once at startup (PLAT-003). Missing or invalid
+ * required values fail fast. Live sending and live payments are approval-gated and
+ * off by default (PLAT-004, BR-024).
+ */
+
+const boolFromEnv = z
+  .enum(['true', 'false'])
+  .default('false')
+  .transform((v) => v === 'true');
+
+const serverSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    APP_ENV: z.enum(['development', 'test', 'staging', 'production']).default('development'),
+    LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
+
+    BRAND_NAME: z.string().min(1).max(60).default('Spectra Connect'),
+    APP_BASE_URL: z.url().default('http://localhost:3000'),
+
+    MONGODB_URI: z
+      .string()
+      .regex(/^mongodb(\+srv)?:\/\//, 'must be a mongodb:// or mongodb+srv:// URI')
+      .optional(),
+    REDIS_URL: z
+      .string()
+      .regex(/^rediss?:\/\//, 'must be a redis:// or rediss:// URL')
+      .optional(),
+
+    WHATSAPP_PROVIDER: z.enum(['mock', 'meta-cloud']).default('mock'),
+    PAYMENTS_PROVIDER: z.enum(['mock', 'razorpay-test', 'razorpay-live']).default('mock'),
+    MEDIA_STORAGE: z.enum(['mock', 'cloudinary']).default('mock'),
+    SCANNER: z.enum(['mock', 'clamav']).default('mock'),
+    EMAIL: z.enum(['sink', 'provider']).default('sink'),
+
+    LIVE_SENDING_ENABLED: boolFromEnv,
+    LIVE_PAYMENTS_ENABLED: boolFromEnv,
+    BILLING_ALLOW_SYNTHETIC_PRICING: boolFromEnv,
+  })
+  .superRefine((cfg, ctx) => {
+    // Real WhatsApp sends need an explicit, documented approval flag (BR-024).
+    if (cfg.WHATSAPP_PROVIDER === 'meta-cloud' && !cfg.LIVE_SENDING_ENABLED) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['WHATSAPP_PROVIDER'],
+        message: 'meta-cloud requires LIVE_SENDING_ENABLED=true (approval-gated)',
+      });
+    }
+    if (cfg.LIVE_SENDING_ENABLED && cfg.WHATSAPP_PROVIDER !== 'meta-cloud') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['LIVE_SENDING_ENABLED'],
+        message: 'LIVE_SENDING_ENABLED is only meaningful with WHATSAPP_PROVIDER=meta-cloud',
+      });
+    }
+    // Live payments only in production with the explicit flag (PLAT-004).
+    if (cfg.PAYMENTS_PROVIDER === 'razorpay-live') {
+      if (!cfg.LIVE_PAYMENTS_ENABLED || cfg.APP_ENV !== 'production') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['PAYMENTS_PROVIDER'],
+          message: 'razorpay-live requires APP_ENV=production and LIVE_PAYMENTS_ENABLED=true',
+        });
+      }
+    }
+    if (cfg.LIVE_PAYMENTS_ENABLED && cfg.PAYMENTS_PROVIDER !== 'razorpay-live') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['LIVE_PAYMENTS_ENABLED'],
+        message: 'LIVE_PAYMENTS_ENABLED is only meaningful with PAYMENTS_PROVIDER=razorpay-live',
+      });
+    }
+    // Synthetic pricing never in production (BILLING_DESIGN §3.1, D-006).
+    if (cfg.APP_ENV === 'production' && cfg.BILLING_ALLOW_SYNTHETIC_PRICING) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['BILLING_ALLOW_SYNTHETIC_PRICING'],
+        message: 'synthetic pricing is not allowed in production',
+      });
+    }
+    // Mock adapters are never allowed in production.
+    if (cfg.APP_ENV === 'production') {
+      for (const key of [
+        'WHATSAPP_PROVIDER',
+        'PAYMENTS_PROVIDER',
+        'MEDIA_STORAGE',
+        'SCANNER',
+      ] as const) {
+        if (cfg[key] === 'mock') {
+          ctx.addIssue({
+            code: 'custom',
+            path: [key],
+            message: 'mock adapters are not allowed in production',
+          });
+        }
+      }
+    }
+  });
+
+export type ServerConfig = z.infer<typeof serverSchema>;
+
+export class ConfigError extends Error {
+  readonly issues: readonly string[];
+
+  constructor(issues: readonly string[]) {
+    // Only variable names and rule messages are reported, never values (they may be secrets).
+    super(`Invalid configuration:\n${issues.map((i) => `  - ${i}`).join('\n')}`);
+    this.name = 'ConfigError';
+    this.issues = issues;
+  }
+}
+
+export function loadServerConfig(
+  env: Record<string, string | undefined> = process.env,
+): ServerConfig {
+  const result = serverSchema.safeParse(env);
+  if (!result.success) {
+    throw new ConfigError(
+      result.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`),
+    );
+  }
+  return Object.freeze(result.data);
+}

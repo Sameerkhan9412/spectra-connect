@@ -1,0 +1,83 @@
+@import 'tailwindcss';
+
+/* Design tokens (DESIGN_SYSTEM §1.1). Defaults; brand values become configurable in Phase 5. */
+:root {
+  --brand: #0f766e;
+  --brand-foreground: #ffffff;
+  --background: #ffffff;
+  --surface: #f8fafc;
+  --foreground: #0f172a;
+  --muted-foreground: #475569;
+  --border: #e2e8f0;
+  --warning: #b45309;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --brand: #2dd4bf;
+    --brand-foreground: #042f2e;
+    --background: #0b1220;
+    --surface: #111827;
+    --foreground: #e5e7eb;
+    --muted-foreground: #9ca3af;
+    --border: #1f2937;
+    --warning: #fbbf24;
+  }
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: ui-sans-serif, system-ui, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;
+  line-height: 1.5;
+}
+
+.container {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 2rem 1rem;
+}
+
+h1 {
+  font-size: 2.25rem;
+  line-height: 1.25;
+  font-weight: 700;
+  margin-bottom: 1rem;
+}
+
+.muted {
+  color: var(--muted-foreground);
+}
+
+.banner {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 0.5rem 1rem;
+  font-size: 0.875rem;
+}
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+}
+
+.skip-link:focus {
+  left: 1rem;
+  top: 1rem;
+  background: var(--brand);
+  color: var(--brand-foreground);
+  padding: 0.5rem 1rem;
+  z-index: 50;
+}
+
+:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

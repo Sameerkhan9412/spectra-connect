@@ -1,0 +1,35 @@
+{
+  "name": "spectra-connect",
+  "private": true,
+  "description": "Multi-tenant WhatsApp messaging SaaS (working title; branding is configurable)",
+  "packageManager": "pnpm@12.25.1",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "test:e2e": "turbo run test:e2e",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "deps:check": "depcruise apps packages --config .dependency-cruiser.cjs",
+    "secrets:check": "secretlint \"**/*\"",
+    "verify": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm deps:check && pnpm secrets:check && pnpm test && pnpm build"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "@types/node": "^24.0.0",
+    "dependency-cruiser": "^18.0.0",
+    "eslint": "^9.39.0",
+    "prettier": "^3.6.0",
+    "secretlint": "^14.0.0",
+    "turbo": "^2.5.0",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.0",
+    "@vitest/coverage-v8": "^5.1.0"
+  }
+}
