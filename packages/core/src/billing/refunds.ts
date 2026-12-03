@@ -44,6 +44,7 @@ export function refundable(
   payment: PaymentDoc,
 ) {
   if (
+    !payment.credited || // 5e-B03: a payment that never credited the wallet is not refunded from it
     order.purpose !== 'recharge' ||
     !REFUNDABLE.includes(payment.status) ||
     wallet.outstanding > 0n
@@ -266,14 +267,20 @@ export async function decideRefund(
         session,
         now,
       );
+      // 5e-S07: the platform audit row commits with the decision, or not at all.
+      await platformAudit(
+        deps,
+        ctx!,
+        {
+          organizationId: org,
+          action: args.approve ? 'billing.refund_approved' : 'billing.refund_rejected',
+          target: { kind: 'refund', id: refund._id.toString() },
+          reason: args.reason.trim(),
+        },
+        session,
+      );
     }),
   );
-  await platformAudit(deps, ctx!, {
-    organizationId: org,
-    action: args.approve ? 'billing.refund_approved' : 'billing.refund_rejected',
-    target: { kind: 'refund', id: refund._id.toString() },
-    reason: args.reason.trim(),
-  });
   return { status: args.approve ? 'approved' : 'rejected' };
 }
 
@@ -348,6 +355,7 @@ export async function submitRefund(
   organizationId: Types.ObjectId,
   refundId: string,
   correlationId: string,
+  attempt = 1,
 ) {
   if (!Types.ObjectId.isValid(refundId)) throw new PermanentJobError('bad refund id');
   const ctx = systemTenantContext('billing-refund', organizationId, correlationId);
@@ -379,6 +387,18 @@ export async function submitRefund(
       });
     } catch (err) {
       if (isPaymentsProviderError(err) && !err.retryable) {
+        if (attempt > 1) {
+          // 5e-B01: an earlier attempt may have created the refund at the provider (timeout).
+          // Releasing the hold now could pay out twice; keep it and let an operator decide.
+          await openCase(deps, {
+            kind: 'refund_submit_ambiguous',
+            dedupKey: `refund_submit_ambiguous:${refund._id.toString()}`,
+            organizationId,
+            refs: { refundId: refund._id.toString() },
+            openedBy: 'billing-refund',
+          });
+          return;
+        }
         await failRefund(deps, ctx, refund, 'The payment provider refused the refund');
         return;
       }
@@ -436,7 +456,15 @@ export async function handleRefundEvent(
       providerRefundId: pr.providerRefundId,
     }).lean();
     if (event.event === 'refund.created') return 'noted';
-    if (refund && refund.status !== 'external') {
+    // 5e-B01: our refund only matches while it is in flight and has no other provider refund.
+    // Anything else (a second provider refund for the same request, a refund processed after we
+    // marked it failed) is handled as a refund outside the platform: debit + case, never dropped.
+    const inFlight =
+      !!refund &&
+      (refund.status === 'approved' || refund.status === 'submitted') &&
+      (!refund.providerRefundId || refund.providerRefundId === pr.providerRefundId);
+    if (refund && !inFlight && refund.providerRefundId === pr.providerRefundId) return 'already';
+    if (refund && inFlight) {
       if (event.event === 'refund.failed')
         return failRefund(deps, ctx, refund, 'Refund failed at the provider');
       // refund.processed
@@ -508,10 +536,19 @@ export async function handleRefundEvent(
     // A refund made outside the platform (e.g. the provider dashboard): debit its credit portion
     // (or record it as owed) and open a case (BILL-019, NEEDS LEGAL REVIEW).
     const order = await orderOf(deps, payment);
-    const walletPart =
-      order.purpose === 'recharge'
-        ? creditPortion(pr.amountPaise, big(order.creditAmountPaise), big(order.totalPaise))
+    // 5e-B03/B06: only payments that credited the wallet are debited, and never beyond what is
+    // left of their credit amount.
+    const remainingCredit = big(order.creditAmountPaise) - big(payment.walletRefundedPaise);
+    const portion =
+      order.purpose === 'recharge' && payment.credited
+        ? creditPortion(
+            pr.amountPaise > big(order.totalPaise) ? big(order.totalPaise) : pr.amountPaise,
+            big(order.creditAmountPaise),
+            big(order.totalPaise),
+          )
         : 0n;
+    const walletPart =
+      portion < remainingCredit ? portion : remainingCredit > 0n ? remainingCredit : 0n;
     try {
       return await moneyTxn(deps, async (session) => {
         const [ext] = await deps.billing.Refund.create(
@@ -606,15 +643,25 @@ async function applyRefundToPayment(
       : refunded >= big(p.amountPaise)
         ? 'refunded'
         : 'partially_refunded';
-  await deps.billing.Payment.updateOne(
+  const disputed = p.status === 'disputed' || p.status === 'lost';
+  const res = await deps.billing.Payment.updateOne(
     { _id: p._id, organizationId: org, version: p.version },
     {
-      $set: { refundedPaise: refunded, walletRefundedPaise: walletRefunded, status },
-      $unset: { priorStatus: '' },
+      // 5e-B04: while disputed, keep priorStatus (the state a won dispute returns to) current.
+      $set: {
+        refundedPaise: refunded,
+        walletRefundedPaise: walletRefunded,
+        status,
+        ...(disputed
+          ? { priorStatus: refunded >= big(p.amountPaise) ? 'refunded' : 'partially_refunded' }
+          : {}),
+      },
+      ...(disputed ? {} : { $unset: { priorStatus: '' } }),
       $inc: { version: 1 },
     },
     { session },
   );
+  if (res.modifiedCount !== 1) throw new AppError('CONFLICT', 'Payment changed concurrently');
 }
 
 /** payment.dispute.* events (BILL-021, T9). */
@@ -652,14 +699,23 @@ export async function handleDisputeEvent(
           null,
           { session },
         ).lean();
-        const z =
-          order.purpose === 'recharge'
+        const current = await deps.billing.Payment.findOne(
+          { _id: payment._id, organizationId: org },
+          null,
+          { session },
+        ).lean();
+        if (!current) throw new PermanentJobError('payment not found');
+        const left = big(order.creditAmountPaise) - big(current.walletRefundedPaise);
+        const portion =
+          order.purpose === 'recharge' && current.credited
             ? creditPortion(
                 d.amountPaise > big(order.totalPaise) ? big(order.totalPaise) : d.amountPaise,
                 big(order.creditAmountPaise),
                 big(order.totalPaise),
               )
             : 0n;
+        // 5e-B03/B06: uncredited payments never touch the wallet; cap at the unrefunded credit.
+        const z = portion < left ? portion : left > 0n ? left : 0n;
         const wallet = await loadWallet(deps, org, session);
         const ledgerRef = { kind: 'dispute', id: d.providerDisputeId, label: 'Payment dispute' };
         if (!dispute) {
@@ -692,12 +748,15 @@ export async function handleDisputeEvent(
               ctx,
             });
           }
-          if (payment.status !== 'disputed' && payment.status !== 'lost') {
-            await deps.billing.Payment.updateOne(
-              { _id: payment._id, organizationId: org, version: payment.version },
-              { $set: { status: 'disputed', priorStatus: payment.status }, $inc: { version: 1 } },
+          if (current.status !== 'disputed' && current.status !== 'lost') {
+            // 5e-B04: version read in this transaction; a lost update would leave it refundable.
+            const pu = await deps.billing.Payment.updateOne(
+              { _id: current._id, organizationId: org, version: current.version },
+              { $set: { status: 'disputed', priorStatus: current.status }, $inc: { version: 1 } },
               { session },
             );
+            if (pu.modifiedCount !== 1)
+              throw new AppError('CONFLICT', 'Payment changed concurrently');
           }
           if (order.purpose === 'subscription')
             await subscriptionPastDue(deps, session, org, ctx, now);
@@ -712,6 +771,35 @@ export async function handleDisputeEvent(
             now,
           );
           if (kind === 'created') return 'opened';
+        }
+        if (kind === 'won' && dispute.status === 'lost') {
+          // BILL-021 / 5e-B05: won after lost → reverse the chargeback (outstanding rule applies).
+          const res = await deps.billing.Dispute.updateOne(
+            { _id: dispute._id, organizationId: org, status: 'lost', version: dispute.version },
+            { $set: { status: 'won' }, $inc: { version: 1 } },
+            { session },
+          );
+          if (res.modifiedCount !== 1) return 'already';
+          if (big(dispute.creditPortionPaise) > 0n) {
+            await postInTxn(
+              deps,
+              session,
+              wallet,
+              [{ type: 'CHARGEBACK_REVERSAL', amount: big(dispute.creditPortionPaise) }],
+              { idempotencyKey: `chargeback-reversal:${d.providerDisputeId}`, ref: ledgerRef, ctx },
+            );
+          }
+          await recordAudit(
+            deps.core,
+            ctx,
+            {
+              action: 'billing.dispute_won_after_loss',
+              target: { kind: 'dispute', id: dispute._id.toString() },
+            },
+            session,
+            now,
+          );
+          return 'reversed';
         }
         if (kind === 'created' || dispute.status !== 'open') return 'already';
         const res = await deps.billing.Dispute.updateOne(

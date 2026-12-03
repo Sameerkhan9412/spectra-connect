@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isDuplicateKeyError, trusted } from '@spectra/database';
 import { taxOnCredit } from '@spectra/billing-math';
 import {
@@ -295,8 +296,35 @@ export async function creditFromPayment(
   p: ProviderPayment,
   via: 'webhook' | 'api' | 'sweeper',
   correlationId: string,
+  /**
+   * 5e-S05: request paths pass the order they already loaded inside the tenant scope (no
+   * cross-tenant lookup from request code) and the user who triggered the check (audit).
+   */
+  known?: { order: PaymentOrderDoc; triggeredBy?: string },
 ): Promise<CreditOutcome> {
-  const order = await findOrderForProvider(deps, p.providerOrderId, correlationId);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await creditOnce(deps, p, via, correlationId, known);
+    } catch (err) {
+      // 5e-B11: a concurrent first insert of the same payment, or a case upsert race, aborts
+      // the transaction; run it again (the second run sees the committed state).
+      if (isDuplicateKeyError(err) && !isLedgerReplay(err) && attempt < 3) continue;
+      throw err;
+    }
+  }
+}
+
+async function creditOnce(
+  deps: BillingDeps,
+  p: ProviderPayment,
+  via: 'webhook' | 'api' | 'sweeper',
+  correlationId: string,
+  known?: { order: PaymentOrderDoc; triggeredBy?: string },
+): Promise<CreditOutcome> {
+  const order =
+    known && known.order.providerOrderId === p.providerOrderId
+      ? known.order
+      : await findOrderForProvider(deps, p.providerOrderId, correlationId);
   if (!order) {
     await openCase(deps, {
       kind: 'unknown_order',
@@ -319,12 +347,18 @@ export async function creditFromPayment(
           null,
           { session },
         ).lean();
+        // 5e-B02/S01: only a capture with nothing refunded can credit. A payment the provider
+        // reports as refunded (auto-refund of an uncaptured payment, or refunded before we
+        // credited it) is recorded and investigated, never credited.
+        const refundedAlready = p.status === 'refunded' || p.amountRefundedPaise > 0n;
         const status =
-          p.status === 'captured' || p.status === 'refunded'
+          p.status === 'captured' && !refundedAlready
             ? 'captured'
-            : p.status === 'failed'
-              ? 'failed'
-              : 'authorized';
+            : refundedAlready
+              ? 'refunded'
+              : p.status === 'failed'
+                ? 'failed'
+                : 'authorized';
         if (!payment) {
           const [created] = await deps.billing.Payment.create(
             [
@@ -356,6 +390,20 @@ export async function creditFromPayment(
             { session },
           );
           payment = { ...payment, status };
+        }
+        if (refundedAlready && !payment.credited) {
+          await openCase(
+            deps,
+            {
+              kind: 'refunded_before_credit',
+              dedupKey: `refunded_before_credit:${p.providerPaymentId}`,
+              organizationId: org,
+              refs: { orderId: order._id.toString(), providerPaymentId: p.providerPaymentId },
+              actual: `${p.status}; refunded ${p.amountRefundedPaise.toString()}`,
+              openedBy: via,
+            },
+            session,
+          );
         }
         if (status !== 'captured') {
           await deps.billing.PaymentOrder.updateOne(
@@ -449,7 +497,11 @@ export async function creditFromPayment(
                 ? 'billing.recharge_credited'
                 : 'subscription.payment_credited',
             target: { kind: 'payment_order', id: order._id.toString() },
-            diff: { creditPaise: big(current.creditAmountPaise).toString(), via },
+            diff: {
+              creditPaise: big(current.creditAmountPaise).toString(),
+              via,
+              ...(known?.triggeredBy ? { triggeredBy: known.triggeredBy } : {}),
+            },
           },
           session,
           now,
@@ -473,7 +525,6 @@ export async function creditFromPayment(
       });
     } catch (err) {
       if (isLedgerReplay(err)) return 'already';
-      if (isDuplicateKeyError(err)) return 'already'; // concurrent first insert of the same payment
       throw err;
     }
   });
@@ -485,12 +536,17 @@ async function refreshFromProvider(
   order: PaymentOrderDoc,
   via: 'api' | 'sweeper',
   correlationId: string,
+  triggeredBy?: string,
 ) {
   if (!order.providerOrderId) return;
   const payments = await deps.payments.fetchOrderPayments(order.providerOrderId);
+  let credited = order.status === 'credited';
   for (const p of payments) {
     if (p.providerOrderId !== order.providerOrderId) continue;
     let payment = p;
+    // 5e-B12: never capture an extra authorized payment once the order is credited; the
+    // provider voids it automatically instead of charging the customer twice.
+    if (p.status === 'authorized' && credited) continue;
     // Authorized but not captured (auto-capture not in effect): capture once it is old enough
     // and the amount matches; the provider auto-refunds uncaptured payments otherwise (P1).
     if (
@@ -500,10 +556,55 @@ async function refreshFromProvider(
     ) {
       payment = await deps.payments.capturePayment(p.providerPaymentId, p.amountPaise);
     }
-    if (payment.status === 'captured' || payment.status === 'failed') {
-      await creditFromPayment(deps, payment, via, correlationId);
+    if (
+      payment.status === 'captured' ||
+      payment.status === 'failed' ||
+      payment.status === 'refunded'
+    ) {
+      const r = await creditFromPayment(deps, payment, via, correlationId, {
+        order,
+        ...(triggeredBy ? { triggeredBy } : {}),
+      });
+      if (r === 'credited' || r === 'already') credited = true;
     }
   }
+}
+
+/** 5e-S04: paying (and provider checks) needs the permission that matches the order. */
+function assertCanPay(ctx: RequestContext | undefined, purpose: 'recharge' | 'subscription') {
+  return assertCan(ctx, purpose === 'recharge' ? 'wallet.recharge' : 'subscription.pay');
+}
+
+function canPay(ctx: RequestContext | undefined, purpose: 'recharge' | 'subscription') {
+  try {
+    assertCanPay(ctx, purpose);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Claims the per-order API-check slot (throttle shared by polling and checkout hints). */
+async function claimProviderCheck(deps: BillingDeps, order: PaymentOrderDoc, now: Date) {
+  if (
+    order.status === 'credited' ||
+    !order.providerOrderId ||
+    now.getTime() - order.createdAt.getTime() >= SWEEP_HORIZON_MS ||
+    (order.lastCheckedAt && now.getTime() - order.lastCheckedAt.getTime() < REFRESH_THROTTLE_MS)
+  ) {
+    return false;
+  }
+  const claimed = await deps.billing.PaymentOrder.updateOne(
+    {
+      _id: order._id,
+      organizationId: order.organizationId,
+      ...(order.lastCheckedAt
+        ? { lastCheckedAt: order.lastCheckedAt }
+        : { lastCheckedAt: trusted({ $exists: false }) }),
+    },
+    { $set: { lastCheckedAt: now } },
+  );
+  return claimed.modifiedCount === 1;
 }
 
 /** Result-page polling: the status, plus a throttled API check while not yet credited. */
@@ -516,26 +617,12 @@ export async function getPaymentOrder(deps: BillingDeps, orderId: string) {
     organizationId: tenant.organizationId,
   }).lean();
   if (!order) throw new AppError('NOT_FOUND', 'Payment not found');
-  const now = deps.now();
-  if (
-    order.status !== 'credited' &&
-    order.providerOrderId &&
-    now.getTime() - order.createdAt.getTime() < SWEEP_HORIZON_MS &&
-    (!order.lastCheckedAt || now.getTime() - order.lastCheckedAt.getTime() >= REFRESH_THROTTLE_MS)
-  ) {
-    const claimed = await deps.billing.PaymentOrder.updateOne(
-      {
-        _id: order._id,
-        organizationId: tenant.organizationId,
-        ...(order.lastCheckedAt
-          ? { lastCheckedAt: order.lastCheckedAt }
-          : { lastCheckedAt: trusted({ $exists: false }) }),
-      },
-      { $set: { lastCheckedAt: now } },
-    );
-    if (claimed.modifiedCount === 1) {
+  // Read-only roles see the status; only roles that may pay trigger provider checks (5e-S04).
+  if (canPay(ctx, order.purpose)) {
+    if (await claimProviderCheck(deps, order, deps.now())) {
       try {
-        await refreshFromProvider(deps, order, 'api', ctx!.correlationId);
+        const by = ctx!.actor.kind === 'user' ? ctx!.actor.userId : undefined;
+        await refreshFromProvider(deps, order, 'api', ctx!.correlationId, by);
       } catch (err) {
         if (!isPaymentsProviderError(err)) throw err;
         // The sweeper and webhooks will catch up; the page keeps saying "confirming".
@@ -558,7 +645,7 @@ export async function confirmCheckout(
   input: { orderId: string; providerPaymentId: string; signature?: string },
 ) {
   const ctx = currentContext();
-  const { tenant } = assertCan(ctx, 'wallet.view_ledger');
+  const { tenant, actor } = assertCan(ctx, 'wallet.view_ledger');
   const data = parse(
     z.strictObject({
       orderId: z.string().refine((v) => Types.ObjectId.isValid(v)),
@@ -572,6 +659,9 @@ export async function confirmCheckout(
     organizationId: tenant.organizationId,
   }).lean();
   if (!order?.providerOrderId) throw new AppError('NOT_FOUND', 'Payment not found');
+  assertCanPay(ctx, order.purpose);
+  // 5e-S02: no provider call for a credited order, and at most one check per order per 10 s.
+  if (!(await claimProviderCheck(deps, order, deps.now()))) return orderView(order);
   if (deps.payments.name !== 'mock') {
     const ok = verifyCheckoutSignature(
       order.providerOrderId,
@@ -584,12 +674,19 @@ export async function confirmCheckout(
   try {
     const p = await deps.payments.fetchPayment(data.providerPaymentId);
     if (p.providerOrderId === order.providerOrderId) {
-      await creditFromPayment(deps, p, 'api', ctx!.correlationId);
+      await creditFromPayment(deps, p, 'api', ctx!.correlationId, {
+        order,
+        triggeredBy: actor.userId,
+      });
     }
   } catch (err) {
     if (!isPaymentsProviderError(err)) throw err;
   }
-  return getPaymentOrder(deps, data.orderId);
+  const fresh = await deps.billing.PaymentOrder.findOne({
+    _id: order._id,
+    organizationId: tenant.organizationId,
+  }).lean();
+  return orderView(fresh ?? order);
 }
 
 export type PaymentIngestResult =
@@ -613,6 +710,9 @@ export async function ingestPaymentWebhook(
   if (!providerEventId) return { status: 'rejected', reason: 'event_id' };
   const now = deps.now();
   const id = new Types.ObjectId();
+  // 5e-S03: the event-ID header is not signed, so the signed body is deduplicated as well; a
+  // captured body replayed under new event IDs is stored once.
+  const bodyHash = createHash('sha256').update(rawBody).digest('hex');
   try {
     await moneyTxn(deps, async (session) => {
       await deps.webhooks.create(
@@ -621,6 +721,7 @@ export async function ingestPaymentWebhook(
             _id: id,
             source: 'razorpay',
             dedupKey: `razorpay:${providerEventId}`, // P3: unique per event
+            bodyHash,
             payloadEnc: deps.box.encrypt(rawBody),
             status: 'received',
             receivedAt: now,

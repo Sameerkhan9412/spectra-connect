@@ -11,7 +11,7 @@ import { z } from 'zod';
 import { currentContext, type RequestContext } from '../context';
 import { assertPlatformAdmin, platformAudit } from './admin';
 import type { PricingVersionDoc } from './models';
-import { big, type BillingDeps } from './wallet';
+import { big, moneyTxn, type BillingDeps } from './wallet';
 
 /**
  * Versioned pricing (BILL-022/023/025, BILLING_DESIGN §3, D-006). No provider price is defined in
@@ -50,7 +50,11 @@ const versionInput = z
       z.strictObject({ type: z.literal('fixed'), paise: z.string().regex(/^\d{1,9}$/) }),
       z.strictObject({ type: z.literal('bps'), bps: z.number().int().min(0).max(1_000_000) }),
     ]),
-    sourceUrl: z.url().max(500).optional(),
+    // 5e-S08: https only (rendered as a link in the admin console).
+    sourceUrl: z
+      .url({ protocol: /^https$/ })
+      .max(500)
+      .optional(),
     retrievedAt: z.coerce.date().optional(),
     synthetic: z.boolean().default(false),
   })
@@ -67,6 +71,12 @@ const versionInput = z
       if (r.sourceCurrency === 'INR' && r.fxRate !== '1' && !/^1\.0+$/.test(r.fxRate))
         ctx.addIssue({ code: 'custom', path: ['rates'], message: 'INR rates need fxRate 1' });
     }
+    if (!v.synthetic && v.sourceUrl && !OFFICIAL_SOURCE_HOSTS.has(new URL(v.sourceUrl).hostname))
+      ctx.addIssue({
+        code: 'custom',
+        path: ['sourceUrl'],
+        message: 'not an official pricing source',
+      });
     if (!v.synthetic && (!v.sourceUrl || !v.retrievedAt))
       ctx.addIssue({
         code: 'custom',
@@ -111,31 +121,42 @@ export async function createPricingVersion(deps: BillingDeps, input: unknown) {
   if (v.synthetic && deps.config.production) {
     throw new AppError('FORBIDDEN', 'Synthetic pricing is not allowed in production');
   }
-  const [doc] = await deps.billing.PricingVersion.create([
-    {
-      scope: v.scope.kind === 'global' ? { kind: 'global' } : v.scope,
-      status: 'draft',
-      effectiveFrom: v.effectiveFrom,
-      rates: v.rates.map((r) => ({
-        ...r,
-        providerCostMicroPaise: providerCostMicroPaise(r.sourceAmount, r.fxRate),
-      })),
-      markup:
-        v.markup.type === 'fixed'
-          ? { type: 'fixed', paise: BigInt(v.markup.paise) }
-          : { type: 'bps', bps: v.markup.bps },
-      ...(v.sourceUrl ? { sourceUrl: v.sourceUrl } : {}),
-      ...(v.retrievedAt ? { retrievedAt: v.retrievedAt } : {}),
-      synthetic: v.synthetic,
-      createdBy: admin.userId,
-    },
-  ] as Partial<PricingVersionDoc>[]);
-  await platformAudit(deps, ctx!, {
-    action: 'pricing.version_created',
-    target: { kind: 'pricing_version', id: doc!._id.toString() },
-    diff: { scope: v.scope.kind, synthetic: v.synthetic, rates: v.rates.length },
+  // 5e-S07: the version and its platform audit row commit together.
+  return moneyTxn(deps, async (session) => {
+    const [doc] = await deps.billing.PricingVersion.create(
+      [
+        {
+          scope: v.scope.kind === 'global' ? { kind: 'global' } : v.scope,
+          status: 'draft',
+          effectiveFrom: v.effectiveFrom,
+          rates: v.rates.map((r) => ({
+            ...r,
+            providerCostMicroPaise: providerCostMicroPaise(r.sourceAmount, r.fxRate),
+          })),
+          markup:
+            v.markup.type === 'fixed'
+              ? { type: 'fixed', paise: BigInt(v.markup.paise) }
+              : { type: 'bps', bps: v.markup.bps },
+          ...(v.sourceUrl ? { sourceUrl: v.sourceUrl } : {}),
+          ...(v.retrievedAt ? { retrievedAt: v.retrievedAt } : {}),
+          synthetic: v.synthetic,
+          createdBy: admin.userId,
+        },
+      ] as Partial<PricingVersionDoc>[],
+      { session },
+    );
+    await platformAudit(
+      deps,
+      ctx!,
+      {
+        action: 'pricing.version_created',
+        target: { kind: 'pricing_version', id: doc!._id.toString() },
+        diff: { scope: v.scope.kind, synthetic: v.synthetic, rates: v.rates.length },
+      },
+      session,
+    );
+    return { id: doc!._id.toString() };
   });
-  return { id: doc!._id.toString() };
 }
 
 /**
@@ -171,32 +192,40 @@ export async function verifyPricingVersion(
       rows: below.map((r) => `${r.category}:${r.market}`),
     });
   }
-  const res = await deps.billing.PricingVersion.updateOne(
-    { _id: v._id, status: 'draft' },
-    {
-      $set: {
-        status: 'verified',
-        verifiedBy: admin.userId,
-        verifiedAt: deps.now(),
-        ...(below.length > 0
-          ? {
-              belowCostApproved: {
-                by: admin.userId,
-                reason: args.belowCostReason!.trim().slice(0, 500),
-              },
-            }
-          : {}),
+  return moneyTxn(deps, async (session) => {
+    const res = await deps.billing.PricingVersion.updateOne(
+      { _id: v._id, status: 'draft' },
+      {
+        $set: {
+          status: 'verified',
+          verifiedBy: admin.userId,
+          verifiedAt: deps.now(),
+          ...(below.length > 0
+            ? {
+                belowCostApproved: {
+                  by: admin.userId,
+                  reason: args.belowCostReason!.trim().slice(0, 500),
+                },
+              }
+            : {}),
+        },
       },
-    },
-  );
-  if (res.modifiedCount !== 1) throw new AppError('CONFLICT', 'Pricing version changed; reload');
-  await platformAudit(deps, ctx!, {
-    action: 'pricing.version_verified',
-    target: { kind: 'pricing_version', id: v._id.toString() },
-    diff: { belowCostRows: below.length },
-    ...(below.length > 0 ? { reason: args.belowCostReason!.trim() } : {}),
+      { session },
+    );
+    if (res.modifiedCount !== 1) throw new AppError('CONFLICT', 'Pricing version changed; reload');
+    await platformAudit(
+      deps,
+      ctx!,
+      {
+        action: 'pricing.version_verified',
+        target: { kind: 'pricing_version', id: v._id.toString() },
+        diff: { belowCostRows: below.length },
+        ...(below.length > 0 ? { reason: args.belowCostReason!.trim() } : {}),
+      },
+      session,
+    );
+    return { verified: true };
   });
-  return { verified: true };
 }
 
 /** BILL-022 resolution (org > plan > global), verified only, effectiveFrom ≤ at. */

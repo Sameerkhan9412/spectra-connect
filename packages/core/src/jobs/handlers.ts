@@ -80,7 +80,13 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
     },
 
     'payments.refund_submit': (p, ev) =>
-      submitRefund(billing(), orgOf(p), str(p, 'refundId'), `outbox:${ev._id.toString()}`),
+      submitRefund(
+        billing(),
+        orgOf(p),
+        str(p, 'refundId'),
+        `outbox:${ev._id.toString()}`,
+        ev.attempts,
+      ),
 
     'payments.sweep': async () => {
       await sweepPaymentOrders(billing());

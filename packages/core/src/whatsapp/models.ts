@@ -68,6 +68,8 @@ export interface WebhookEventDoc {
   _id: Types.ObjectId;
   source: 'meta' | 'mock' | 'razorpay' | 'cloudinary';
   dedupKey: string;
+  /** sha256 of the signed body (payment webhooks: the event-ID header is not signed, 5e-S03). */
+  bodyHash?: string;
   /** Encrypted raw payload (contains phone numbers and message text). */
   payloadEnc: string;
   status: 'received' | 'processed' | 'quarantined' | 'failed';
@@ -192,6 +194,7 @@ function webhookEventSchema() {
     {
       source: { type: String, enum: ['meta', 'mock', 'razorpay', 'cloudinary'], required: true },
       dedupKey: { type: String, required: true },
+      bodyHash: { type: String },
       payloadEnc: { type: String, required: true },
       status: {
         type: String,
@@ -210,6 +213,10 @@ function webhookEventSchema() {
     { versionKey: false, strict: 'throw', collection: 'webhook_events' },
   );
   s.index({ source: 1, dedupKey: 1 }, { unique: true }); // WA-007
+  s.index(
+    { source: 1, bodyHash: 1 },
+    { unique: true, partialFilterExpression: { bodyHash: { $type: 'string' } } },
+  );
   s.index({ status: 1, receivedAt: 1 });
   s.index({ contactRefs: 1 }, { partialFilterExpression: { contactRefs: { $exists: true } } });
   s.index({ receivedAt: 1 }, { expireAfterSeconds: 30 * 24 * 3600 }); // cleanup only (D-026)

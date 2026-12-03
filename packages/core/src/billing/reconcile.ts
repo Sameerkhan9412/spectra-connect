@@ -3,7 +3,7 @@ import { trusted } from '@spectra/database';
 import type { Types } from 'mongoose';
 import { runWithContext, systemTenantContext, type RequestContext } from '../context';
 import { openCase } from './cases';
-import { balancesOf, big, type BillingDeps } from './wallet';
+import { balancesOf, big, moneyTxn, type BillingDeps } from './wallet';
 
 /**
  * Reconciliation (BILL-024, BILLING_DESIGN §9). R-c: I1–I3 per wallet from the full ledger, plus
@@ -18,46 +18,79 @@ export async function reconcileWallet(
   correlationId: string,
 ): Promise<string[]> {
   const ctx = systemTenantContext('reconciliation-run', organizationId, correlationId);
-  return runWithContext(ctx, async () => {
-    const wallet = await deps.billing.Wallet.findOne({ organizationId }).lean();
-    if (!wallet) return [];
-    const sums = await deps.billing.LedgerEntry.aggregate<Record<string, unknown>>([
-      { $match: { organizationId } },
-      {
-        $group: {
-          _id: null,
-          available: { $sum: '$deltas.available' },
-          reserved: { $sum: '$deltas.reserved' },
-          refundPending: { $sum: '$deltas.refundPending' },
-          dispute: { $sum: '$deltas.dispute' },
-          outstanding: { $sum: '$deltas.outstanding' },
-          total: { $sum: '$amountPaise' },
-          count: { $sum: 1 },
-          maxSeq: { $max: '$seq' },
+  // 5e-B10: wallet, ledger and reservations are read from one snapshot (a read-only
+  // transaction), so concurrent traffic cannot produce false violations.
+  const checked = await runWithContext(ctx, () =>
+    moneyTxn(deps, async (session) => {
+      const wallet = await deps.billing.Wallet.findOne({ organizationId }, null, {
+        session,
+      }).lean();
+      if (!wallet) return null;
+      const sums = await deps.billing.LedgerEntry.aggregate<Record<string, unknown>>([
+        { $match: { organizationId } },
+        {
+          $group: {
+            _id: null,
+            available: { $sum: '$deltas.available' },
+            reserved: { $sum: '$deltas.reserved' },
+            refundPending: { $sum: '$deltas.refundPending' },
+            dispute: { $sum: '$deltas.dispute' },
+            outstanding: { $sum: '$deltas.outstanding' },
+            total: { $sum: '$amountPaise' },
+            count: { $sum: 1 },
+            maxSeq: { $max: '$seq' },
+          },
         },
-      },
-    ]);
-    const s = sums[0];
-    const buckets: Balances = s
-      ? {
-          available: big(s.available),
-          reserved: big(s.reserved),
-          refundPending: big(s.refundPending),
-          dispute: big(s.dispute),
-          outstanding: big(s.outstanding),
-        }
-      : { ...ZERO_BALANCES };
-    const total = s ? big(s.total) : 0n;
-    const violations = invariantViolations(balancesOf(wallet), { buckets, total });
-    const count = s ? Number(s.count) : 0;
-    if (count !== wallet.ledgerSeq || (s && Number(s.maxSeq) !== wallet.ledgerSeq)) {
-      violations.push('ledger sequence');
-    }
-    const held = await deps.billing.Reservation.aggregate<Record<string, unknown>>([
-      { $match: { organizationId, status: 'active' } },
-      { $group: { _id: null, held: { $sum: '$heldPaise' } } },
-    ]);
-    if ((held[0] ? big(held[0].held) : 0n) !== big(wallet.reserved)) violations.push('I6 reserved');
+      ]).session(session);
+      const s = sums[0];
+      const buckets: Balances = s
+        ? {
+            available: big(s.available),
+            reserved: big(s.reserved),
+            refundPending: big(s.refundPending),
+            dispute: big(s.dispute),
+            outstanding: big(s.outstanding),
+          }
+        : { ...ZERO_BALANCES };
+      const total = s ? big(s.total) : 0n;
+      const violations = invariantViolations(balancesOf(wallet), { buckets, total });
+      const count = s ? Number(s.count) : 0;
+      if (count !== wallet.ledgerSeq || (s && Number(s.maxSeq) !== wallet.ledgerSeq)) {
+        violations.push('ledger sequence');
+      }
+      const held = await deps.billing.Reservation.aggregate<Record<string, unknown>>([
+        { $match: { organizationId, status: 'active' } },
+        { $group: { _id: null, held: { $sum: '$heldPaise' } } },
+      ]).session(session);
+      if ((held[0] ? big(held[0].held) : 0n) !== big(wallet.reserved))
+        violations.push('I6 reserved');
+      // I5 per reservation: total = held + settled lines + released; open lines ⇔ active.
+      const i5 = await deps.billing.Reservation.aggregate<Record<string, unknown>>([
+        { $match: { organizationId } },
+        {
+          $match: {
+            $expr: {
+              $or: [
+                {
+                  $ne: [
+                    '$totalPaise',
+                    { $add: ['$heldPaise', '$settledLinePaise', '$releasedPaise'] },
+                  ],
+                },
+                { $ne: [{ $eq: ['$openLineCount', 0] }, { $eq: ['$status', 'closed'] }] },
+              ],
+            },
+          },
+        },
+        { $count: 'bad' },
+      ]).session(session);
+      if (i5[0]) violations.push(`I5 reservations (${String(i5[0].bad)})`);
+      return { wallet, violations };
+    }),
+  );
+  if (!checked) return [];
+  const { wallet, violations } = checked;
+  return runWithContext(ctx, async () => {
     if (violations.length > 0) {
       await openCase(deps, {
         kind: 'wallet_invariant',

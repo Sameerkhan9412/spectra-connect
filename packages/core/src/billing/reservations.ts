@@ -131,11 +131,14 @@ export async function applyLineOutcomeInTxn(
   organizationId: Types.ObjectId,
   reservationId: Types.ObjectId,
   outcome: LineOutcome,
+  /** 5e-B08: only act when the line's deadline (re-read in this transaction) is due. */
+  opts: { dueBy?: Date } = {},
 ): Promise<boolean> {
   const r = await loadReservation(deps, organizationId, reservationId, session);
   const line = r.line;
   const open = line.status === 'held' || line.status === 'pending_reconciliation';
   if (!open) return false;
+  if (opts.dueBy && line.deadlineAt.getTime() > opts.dueBy.getTime()) return false;
   const amount = big(line.amountPaise);
   const now = deps.now();
   const wasPending = line.status === 'pending_reconciliation';
@@ -165,7 +168,24 @@ export async function applyLineOutcomeInTxn(
       if (category !== line.category) {
         const version = await deps.billing.PricingVersion.findById(line.pricingVersionId).lean();
         if (!version) throw new AppError('INTERNAL', 'Snapshot pricing version missing');
-        p = priceFromVersion(version, category, line.market).pricePaise;
+        try {
+          p = priceFromVersion(version, category, line.market).pricePaise;
+        } catch (err) {
+          if (!(err instanceof AppError) || err.details?.reason !== 'no_price') throw err;
+          // 5e-B15: the snapshot has no price for the billed category. Charge the reserved amount
+          // (never leave a billable message unbilled) and open a case for the difference.
+          await openCase(
+            deps,
+            {
+              kind: 'settle_category_unpriced',
+              dedupKey: `settle_category_unpriced:${outcome.messageId}`,
+              organizationId,
+              refs: { reservationId: r._id.toString(), category, market: line.market },
+              openedBy: 'billing-settlement',
+            },
+            session,
+          );
+        }
       }
       if (p > 0n || amount > 0n) {
         await postInTxn(deps, session, wallet, [{ type: 'SETTLE', price: p, line: amount }], {
@@ -224,6 +244,12 @@ export async function lateSettleInTxn(
     ref: { kind: r.ref.kind, id: r.ref.id, label: 'Charged for a message (late)' },
     ctx,
   });
+  // 5e-B07: record the late charge on the line so it can be reversed later.
+  await deps.billing.Reservation.updateOne(
+    { _id: r._id, organizationId, version: r.version, 'line.status': 'released' },
+    { $set: { 'line.settledPaise': p, 'line.messageId': messageId, version: r.version + 1 } },
+    { session },
+  );
   return true;
 }
 
@@ -238,13 +264,20 @@ export async function reverseSettlementInTxn(
 ): Promise<boolean> {
   const r = await loadReservation(deps, organizationId, reservationId, session);
   const p = big(r.line.settledPaise);
-  if (r.line.status !== 'settled' || p === 0n || r.line.messageId !== messageId) return false;
+  const charged = r.line.status === 'settled' || r.line.status === 'released'; // late settle
+  if (!charged || p === 0n || r.line.messageId !== messageId) return false;
   const wallet = await loadWallet(deps, organizationId, session);
   await postInTxn(deps, session, wallet, [{ type: 'SETTLEMENT_REVERSAL', amount: p }], {
     idempotencyKey: `reverse:${messageId}`,
     ref: { kind: r.ref.kind, id: r.ref.id, label: 'Charge reversed' },
     ctx,
   });
+  // SM-003 / 5e-B07: the line ends as `reversed` (reservation counters are already closed).
+  await deps.billing.Reservation.updateOne(
+    { _id: r._id, organizationId, version: r.version },
+    { $set: { 'line.status': 'reversed', version: r.version + 1 } },
+    { session },
+  );
   return true;
 }
 
@@ -294,21 +327,29 @@ export async function expireReservationLines(deps: BillingDeps, limit = 200) {
     const done = await runWithContext(ctx, async () => {
       try {
         return await moneyTxn(deps, async (session) => {
-          const ok = await applyLineOutcomeInTxn(deps, session, ctx, r.organizationId, r._id, {
-            kind: 'release',
-            reason:
-              r.line?.status === 'pending_reconciliation'
-                ? 'reconciliation window expired'
-                : 'delivery wait expired',
-          });
+          const fresh = await deps.billing.Reservation.findOne(
+            { _id: r._id, organizationId: r.organizationId },
+            { 'line.status': 1 },
+            { session },
+          ).lean();
+          const pending = fresh?.line?.status === 'pending_reconciliation';
+          const ok = await applyLineOutcomeInTxn(
+            deps,
+            session,
+            ctx,
+            r.organizationId,
+            r._id,
+            {
+              kind: 'release',
+              reason: pending ? 'reconciliation window expired' : 'delivery wait expired',
+            },
+            { dueBy: now },
+          );
           if (ok) {
             await openCase(
               deps,
               {
-                kind:
-                  r.line?.status === 'pending_reconciliation'
-                    ? 'unknown_outcome_expired'
-                    : 'delivery_wait_expired',
+                kind: pending ? 'unknown_outcome_expired' : 'delivery_wait_expired',
                 dedupKey: `line_expired:${r._id.toString()}`,
                 organizationId: r.organizationId,
                 refs: { reservationId: r._id.toString(), ref: `${r.ref.kind}:${r.ref.id}` },

@@ -14,8 +14,14 @@ describe('loadServerConfig', () => {
   it('rejects meta-cloud without the live-sending flag (BR-024)', () => {
     expect(() => loadServerConfig({ WHATSAPP_PROVIDER: 'meta-cloud' })).toThrow(ConfigError);
     expect(
-      loadServerConfig({ WHATSAPP_PROVIDER: 'meta-cloud', LIVE_SENDING_ENABLED: 'true' })
-        .WHATSAPP_PROVIDER,
+      loadServerConfig({
+        WHATSAPP_PROVIDER: 'meta-cloud',
+        LIVE_SENDING_ENABLED: 'true',
+        PAYMENTS_PROVIDER: 'razorpay-test',
+        RAZORPAY_KEY_ID: 'rzp_test_abc',
+        RAZORPAY_KEY_SECRET: 'secret123',
+        PAYMENTS_WEBHOOK_SECRET: 'w'.repeat(16),
+      }).WHATSAPP_PROVIDER,
     ).toBe('meta-cloud');
   });
 

@@ -93,6 +93,8 @@ export async function simulateMockCheckout(
   if (!order?.providerOrderId || order.status === 'credited') {
     throw new AppError('NOT_FOUND', 'Payment not found');
   }
+  // 5e-S04: paying needs the permission that matches the order (admins only view the ledger).
+  assertCan(ctx, order.purpose === 'recharge' ? 'wallet.recharge' : 'subscription.pay');
   if (!['success', 'success_silent', 'failure'].includes(args.outcome)) {
     throw new AppError('VALIDATION_FAILED', 'Unknown outcome');
   }

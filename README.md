@@ -1,20 +1,21 @@
 # Spectra Connect
 
-Multi-tenant WhatsApp messaging SaaS (working title; the product name is configurable). Status: **Phase 5 increment 5d** (core features in progress). Requirements, architecture and UX specifications live in [`docs/`](docs/); project state in [`project-management/PROJECT_STATE.md`](project-management/PROJECT_STATE.md).
+Multi-tenant WhatsApp messaging SaaS (working title; the product name is configurable). Status: **Phase 5 increment 5e** (core features in progress). Requirements, architecture and UX specifications live in [`docs/`](docs/); project state in [`project-management/PROJECT_STATE.md`](project-management/PROJECT_STATE.md).
 
 ## Repository layout
 
 ```
 apps/web          Next.js (App Router): UI, route handlers, webhook ingress, health endpoints
-apps/worker       Node worker: transactional outbox (webhooks, queued imports/exports)
+apps/worker       Node worker: transactional outbox (webhooks, queued imports/exports, refunds) and recurring billing jobs
 packages/config   Validated server configuration and live-mode guards (PLAT-003/004)
 packages/logger   Structured JSON logging with redaction (SEC-008)
 packages/database Mongoose connection, bounded-retry transactions, test replica set
-packages/billing-math  Integer money types and formatting (ADR-010)
+packages/billing-math  Integer money, ledger posting engine, price/tax arithmetic (ADR-010)
 packages/shared-types  Error codes, state-machine helper
-packages/core     Tenancy, authorization, contacts, WhatsApp, templates, outbox (domain modules)
+packages/core     Tenancy, authorization, contacts, WhatsApp, templates, billing, outbox (domain modules)
 packages/auth     Better Auth setup, lockout, re-authentication
 packages/whatsapp Provider contract, Meta webhook security/parsing, deterministic mock provider
+packages/payments Payments contract, Razorpay signatures/webhooks/test-mode adapter, mock provider
 docs/             Requirements, architecture, ADRs, UX, reviews, decisions
 ```
 
@@ -51,6 +52,7 @@ Run `. .\scripts\dev-env.ps1` in every new PowerShell session before using `pnpm
 - All provider adapters default to **mocks**. Real WhatsApp sends and real payments are blocked by configuration unless explicitly enabled with documented approval (BR-024, PLAT-004).
 - Supply chain: pnpm installs only versions published at least 7 days ago, install scripts are blocked except for an explicit allow-list, and CI runs `pnpm audit`.
 - Secrets live only in git-ignored `.env.local`; `pnpm secrets:check` scans the repository.
+- Payments: the mock provider is the default and shows a clearly labelled simulated checkout. `razorpay-test` needs Razorpay **test** keys (`rzp_test_…`); live keys are refused unless `razorpay-live` is approved for production. Message prices in development are **synthetic** (labelled "Synthetic: dev/test only"); real prices are entered by a platform admin from the official rate card and are never hardcoded (D-006). The GST rate is a placeholder pending tax review.
 
 ## Supply-chain exceptions
 - `cross-spawn` 7.1.x (critical advisory GHSA-ghv9-86vm-4v8m) is exempt from the 7-day rule and forced via `overrides` in `pnpm-workspace.yaml`.

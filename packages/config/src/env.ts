@@ -135,6 +135,14 @@ const serverSchema = z
         });
       }
     }
+    // 5e-S06: simulated payments could fund real (billable) WhatsApp sends.
+    if (cfg.PAYMENTS_PROVIDER === 'mock' && cfg.WHATSAPP_PROVIDER !== 'mock') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['PAYMENTS_PROVIDER'],
+        message: 'the mock payments provider is only allowed with WHATSAPP_PROVIDER=mock',
+      });
+    }
     if (cfg.BILLING_RECHARGE_MIN_PAISE > cfg.BILLING_RECHARGE_MAX_PAISE) {
       ctx.addIssue({
         code: 'custom',

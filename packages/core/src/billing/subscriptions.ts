@@ -231,7 +231,9 @@ export async function cancelSubscription(deps: BillingDeps) {
   const sub = await findLiveSubscription(deps, tenant.organizationId);
   if (!sub) throw new AppError('NOT_FOUND', 'No active subscription');
   if (sub.cancelAtPeriodEnd) return { cancelled: true, effective: 'period_end' as const };
-  const immediate = sub.status === 'pending_payment' || sub.status === 'suspended';
+  // 5e-B09: past_due has no paid period left to finish, so it ends now as well (BILL-028).
+  const immediate =
+    sub.status === 'pending_payment' || sub.status === 'suspended' || sub.status === 'past_due';
   const now = deps.now();
   await moneyTxn(deps, async (session) => {
     const res = await deps.billing.Subscription.updateOne(
@@ -265,22 +267,40 @@ export async function cancelSubscription(deps: BillingDeps) {
 }
 
 /** Renewal job (scheduler, idempotent): transitions and reminders. */
-export async function runSubscriptionRenewals(deps: BillingDeps, limit = 200) {
+export async function runSubscriptionRenewals(deps: BillingDeps, limit = 500) {
   const now = deps.now();
   const correlationId = `renewals:${now.getTime()}`;
   const sys: RequestContext = { actor: { kind: 'system', job: 'scheduler' }, correlationId };
   const horizon = new Date(now.getTime() + Math.max(...REMINDER_DAYS) * 24 * 3600 * 1000);
-  const candidates = await runWithContext(sys, () =>
-    deps.billing.Subscription.find({
-      $or: [
-        { status: 'active', currentPeriodEnd: trusted({ $lte: horizon }) },
-        { status: 'past_due', graceEndsAt: trusted({ $lte: now }) },
-      ],
-    })
-      .setOptions({ crossTenant: 'subscription renewals' })
-      .limit(limit)
-      .lean(),
+  // 5e-B09: due transitions are fetched first, oldest first, so subscriptions that only need a
+  // reminder can never crowd out lapsed ones.
+  const find = (filter: Record<string, unknown>, sort: Record<string, 1>) =>
+    runWithContext(sys, () =>
+      deps.billing.Subscription.find(filter)
+        .setOptions({ crossTenant: 'subscription renewals' })
+        .sort(sort)
+        .limit(limit)
+        .lean(),
+    );
+  const due = [
+    ...(await find(
+      { status: 'active', currentPeriodEnd: trusted({ $lte: now }) },
+      { currentPeriodEnd: 1 },
+    )),
+    ...(await find(
+      { status: 'past_due', graceEndsAt: trusted({ $lte: now }) },
+      { graceEndsAt: 1 },
+    )),
+  ];
+  const reminders = await find(
+    {
+      status: 'active',
+      cancelAtPeriodEnd: false,
+      currentPeriodEnd: trusted({ $gt: now, $lte: horizon }),
+    },
+    { currentPeriodEnd: 1 },
   );
+  const candidates = [...due, ...reminders];
   const counts = { past_due: 0, suspended: 0, cancelled: 0, reminders: 0 };
   for (const sub of candidates) {
     const ctx = systemTenantContext('subscription-renewal', sub.organizationId, correlationId);

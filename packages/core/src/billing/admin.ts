@@ -1,5 +1,5 @@
 import { AppError } from '@spectra/shared-types';
-import type { Types } from 'mongoose';
+import type { ClientSession, Types } from 'mongoose';
 import type { AuditEvent } from '../audit';
 import { REAUTH_WINDOW_MS } from '../authz/policy';
 import type { Actor, RequestContext } from '../context';
@@ -46,21 +46,25 @@ export async function platformAudit(
   deps: BillingDeps,
   ctx: RequestContext,
   event: AuditEvent & { organizationId?: Types.ObjectId },
+  session?: ClientSession,
 ): Promise<void> {
   const actor =
     ctx.actor.kind === 'system'
       ? { type: 'system', id: ctx.actor.job }
       : { type: ctx.actor.kind, id: ctx.actor.userId };
-  await deps.core.PlatformAuditLog.create([
-    {
-      ...(event.organizationId ? { organizationId: event.organizationId } : {}),
-      actor,
-      action: event.action,
-      target: event.target,
-      ...(event.diff ? { diff: event.diff } : {}),
-      ...(event.reason ? { reason: event.reason } : {}),
-      correlationId: ctx.correlationId,
-      at: deps.now(),
-    },
-  ]);
+  await deps.core.PlatformAuditLog.create(
+    [
+      {
+        ...(event.organizationId ? { organizationId: event.organizationId } : {}),
+        actor,
+        action: event.action,
+        target: event.target,
+        ...(event.diff ? { diff: event.diff } : {}),
+        ...(event.reason ? { reason: event.reason } : {}),
+        correlationId: ctx.correlationId,
+        at: deps.now(),
+      },
+    ],
+    session ? { session } : {},
+  );
 }

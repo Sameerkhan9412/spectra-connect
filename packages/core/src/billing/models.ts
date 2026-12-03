@@ -114,7 +114,14 @@ export interface LedgerEntryDoc {
   createdAt: Date;
 }
 
-export const LINE_STATUSES = ['held', 'pending_reconciliation', 'settled', 'released'] as const;
+/** SM-003; `reversed` = provider-confirmed non-billable after a charge (compensating entry). */
+export const LINE_STATUSES = [
+  'held',
+  'pending_reconciliation',
+  'settled',
+  'released',
+  'reversed',
+] as const;
 export type LineStatus = (typeof LINE_STATUSES)[number];
 export interface ReservationLine {
   status: LineStatus;
@@ -454,6 +461,13 @@ function ledgerSchema() {
   s.index({ organizationId: 1, createdAt: -1 });
   s.index({ organizationId: 1, type: 1, createdAt: -1 });
   blockNonInserts(s, 'wallet_ledger', INSERT_ONLY); // BR-002: append-only
+  // 5e-B14: document-level writes too (save of a loaded entry, doc.deleteOne()).
+  s.pre('save', function () {
+    if (!this.isNew) throw new Error('wallet_ledger is insert-only');
+  });
+  s.pre('deleteOne', { document: true, query: false }, function () {
+    throw new Error('wallet_ledger is insert-only');
+  });
   return guarded(s, 'LedgerEntry', 'wallet_ledger');
 }
 

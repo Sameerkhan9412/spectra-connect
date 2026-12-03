@@ -47,7 +47,8 @@ const field = (fd: FormData, k: string) => {
 };
 
 /** "1,500.50" rupees → "150050" paise; anything else → null (no floating point). */
-function rupeesToPaise(input: string): string | null {
+function rupeesToPaise(input: unknown): string | null {
+  if (typeof input !== 'string') return null; // actions can be called with arbitrary arguments
   const m = /^(\d{1,9})(?:\.(\d{1,2}))?$/.exec(input.replace(/[,\s₹]/g, ''));
   if (!m) return null;
   return (BigInt(m[1]!) * 100n + BigInt((m[2] ?? '').padEnd(2, '0') || '0')).toString();
