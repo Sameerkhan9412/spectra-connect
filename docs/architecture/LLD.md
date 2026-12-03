@@ -38,10 +38,13 @@ type TenantContext = { organizationId: Id; role: Role; membershipId: Id } // nev
 
 ## 3. Tenant isolation enforcement (TEN-007)
 
-1. **Explicit parameter:** every tenant repository method takes `ctx: TenantContext` as its first argument and adds `organizationId` to every filter and insert.
-2. **Mongoose plugin (`tenantGuard`):** registered on every tenant-owned model; on `find*`, `count*`, `update*`, `delete*`, `aggregate` (first `$match`) and `bulkWrite` it throws `TenantScopeMissingError` unless the filter contains `organizationId` or the query is explicitly marked `.setOptions({ crossTenant: 'platform-reason' })` (allowed only in platform-admin and system jobs, and logged).
-3. **Indexes:** tenant-prefixed (DATA_MODEL), so unscoped queries are also slow and visible in profiling.
-4. **Tests:** the SEC-010 suite creates two tenants for every resource and asserts 404 cross-tenant for every route and job type.
+1. **Explicit parameter:** every tenant repository method takes `ctx: TenantContext` as its first argument and adds `organizationId` to every filter and insert. The context is also stored in `AsyncLocalStorage` for the duration of the request or job.
+2. **Mongoose plugin (`tenantGuard`):** registered on every tenant-owned model; on `find*`, `count*`, `distinct`, `update*`, `delete*`, `replaceOne`, `insert*`, `bulkWrite` and `aggregate` it requires `organizationId` to be an **equality** match equal to the AsyncLocalStorage context (operators such as `$exists`, `$ne`, `$in` with other IDs are rejected). For `aggregate`, the first stage must be that `$match`, and `$lookup`, `$unionWith` and `$graphLookup` sub-pipelines must target tenant-owned collections and carry the same equality match, otherwise they are rejected. `populate` is disabled on tenant models (explicit repository joins instead).
+3. **Cross-tenant escape hatch:** `.setOptions({ crossTenant: '<reason>' })` is honoured only when the AsyncLocalStorage actor is `platform_admin` (with an active break-glass grant for content reads, §4) or `system` (scheduled jobs); every use is logged.
+4. **Native driver access** (bulk settlement writes, ADR-003) goes only through a `guardedCollection(ctx, name)` wrapper that applies the same checks.
+5. **Mixed collections** (`outbox_events`, `audit_logs`, `reconciliation_cases`, `webhook_events`) carry an explicit `scope: 'org' | 'platform'`; tenant reads must filter `scope: 'org'` + `organizationId`; platform-scope documents are readable only by platform admins and system jobs.
+6. **Indexes:** tenant-prefixed (DATA_MODEL), so unscoped queries are also slow and visible in profiling.
+7. **Tests:** the SEC-010 suite creates two tenants for every resource and asserts 404 cross-tenant for every route and job type.
 
 ## 4. Authorization (SEC-001)
 
@@ -53,6 +56,7 @@ authz.assert(actor, ctx, action: Action, resource?: ResourceRef): void  // throw
 - Resource-level checks load the object **scoped by tenant first** (so a foreign ID yields 404 before any 403).
 - MFA gate: privileged roles without `mfaVerified` get 403 except enrollment/logout (AUTH-004). Re-auth gate: actions in AUTH-010 require `reauthAt ≥ now − 5 min`, otherwise 403 with `code: REAUTH_REQUIRED`.
 - Platform admin routes use a separate `adminAuthz` and route group; tenant users get 404 there (ADMIN-001).
+- **Break-glass (ADMIN-009, U-18):** `POST /api/admin/break-glass {organizationId, scope: contacts|messages|media, reason, ticketRef}` requires re-auth and creates a `break_glass_grants` record (default TTL 60 min, max 4 h). Admin repositories may read tenant content only while a matching, unexpired grant exists for that admin; each read is audited with the grant ID; the org owner is notified when the grant is created; grants expire automatically and can be revoked.
 
 ## 5. Transactions and retries
 
@@ -87,17 +91,19 @@ Tables live in `packages/shared-types/state-machines.ts`; unit tests assert ever
 | `webhook-meta` | ingress persist | 16 | 8 | webhook_events dedup | Inbound + status processing |
 | `webhook-razorpay` | ingress | 4 | 8 | event ID | Payments, refunds, disputes |
 | `webhook-cloudinary` | ingress | 4 | 8 | notification key | Upload confirmation |
-| `settle-wallet` | status processor | 4 | 5 | `settle:{messageId}` | jobId `settle:{walletId}`, wallet lease |
+| `settle-wallet` | status processor + 1-min sweeper | 4 | 5 | `settle:{messageId}` | Deduplication per wallet with a short TTL (not a fixed jobId); wallet lease; re-check after lease release (BILLING_DESIGN §5.1) |
 | `media` | upload confirm, inbound media | 4 | 5 | asset publicId / provider media ID | Validation, scan request, provider upload |
 | `scan` | media | 2 | 10 (long backoff) | asset ID | Fail-closed |
 | `notify` | outbox | 4 | 8 | notification ID | Email adapter + in-app |
 | `realtime` | outbox | 8 | 3 | event ID | Publishes to Redis pub/sub |
-| `scheduled` | repeatable jobs | 1 each | — | `job_runs` lease | campaign starter, sweeper, reconciliation, window expiry, retention, archival, renewals, health sync, orphan cleanup |
+| `campaign-launch` | launch endpoint, scheduler | 4 | 3 | launchAttemptId | Materialize + activate (BILLING_DESIGN §4.1); the endpoint returns 202 |
+| `scheduled` | repeatable jobs | 1 each | — | `job_runs` lease | campaign starter, payment sweeper (5 min), pending-settlement sweeper (1 min), reconciliation, reconciliation/delivery deadlines (hourly), paused-campaign auto-cancel + 48 h notice (CAM-017), daily-cap reset (SEC-012), retention, archival, renewals, health sync, orphan cleanup, audit digests, break-glass expiry |
 
 Failed jobs after the retry budget go to a per-queue DLQ (BullMQ failed set + `dead` outbox status), raise an alert, and can be replayed from the admin UI (ADMIN-008). Queue retention: completed jobs removed after 1 h / 1,000 entries, failed kept 7 days.
 
 ### 7.3 Tenant fairness and throughput (NFR-015, WA-011)
-- Each `campaign-run` job processes one batch then re-adds itself at the **tail** of the queue, so active campaigns interleave round-robin.
+- Each `campaign-run` job processes one batch then re-adds itself at the **tail** of the queue, so active campaigns interleave round-robin. A campaign may have up to `k` batch jobs in flight (default 4, bounded by the fairness cap), each with intra-batch send concurrency 8.
+- Throughput math (NFR-007): with the mock provider at 200 ms per send, one batch job sends ≈ 8 / 0.2 = 40 msg/s, so a single campaign with k = 1 sends 10,000 recipients in ≈ 4.2 min (k = 4 is headroom for guard reads and DB writes). Live throughput is capped by the per-number limit (80 mps default) and portfolio limits.
 - A per-org active-job counter (Redis, rebuilt from MongoDB on loss) caps one org at `max(1, floor(0.5 × concurrency))` concurrent batches when another org is waiting (NFR-015 default 50%).
 - Per-number token bucket in Redis (rate from `whatsapp_numbers.throughputLimitMps`, default 80 mps, PROVIDER_FACTS M10) and a **per-portfolio** rolling 24 h unique-recipient counter (business-initiated sends outside the service window) checked against the portfolio messaging limit (M9). If Redis state is lost, a conservative fallback rate (configurable, default 20% of the limit) applies until the window is rebuilt from MongoDB send records (FS-48).
 - Provider 429/throughput errors → the batch re-queues with delay; recipients stay `pending` (FS-12).
@@ -105,26 +111,34 @@ Failed jobs after the retry budget go to a per-queue DLQ (BullMQ failed set + `d
 
 ## 8. Campaign runner (per batch)
 
+Guards are split into two classes (MSG-008):
+
+| Class | Guards | Effect |
+|---|---|---|
+| **Campaign-level blockers** | org suspended (TEN-009), subscription not sendable (BR-011), number disconnected/restricted (WA-009/010), template not approved / paused / category changed (TPL-004/008), outstanding > 0 (BR-029), live mode off (BR-024), per-org daily cap reached (SEC-012), circuit breaker open (FS-42) | Campaign → `paused` with reason; current recipients go back to `pending`; **lines stay held**; owner notified (FS-10/11/35/41). Daily-cap pauses auto-resume next day |
+| **Recipient-level exclusions** | contact deleted/erased, consent missing for the category, opted out / suppressed (CRM-011), missing variable without fallback (CAM-015), authentication template to a BSUID-only contact (CRM-016), per-portfolio unique-recipient limit (WA-011: recipient deferred, not excluded) | Recipient `excluded` with reason → line released (batched T4) |
+
 ```
 load campaign (tenant-scoped); if status ≠ running → stop
-claim ≤ 50 recipients: state pending → dispatching (conditional, with dispatchLeaseUntil)
-for each recipient:
-   guards = MSG-008 chain (fresh reads: org, subscription, number, contact, consent+suppression (CRM-011),
-            template status, window rules (§4.1), reservation line held, outstanding = 0, live-mode flag)
-   if excluded → collect for batched release (T4)
+evaluate campaign-level blockers once per batch → if any: pause campaign, stop
+claim ≤ 50 recipients: state pending → dispatching, set dispatchLeaseId = uuid, dispatchLeaseUntil = now + 2 min
+for each recipient (bounded concurrency, default 8):
+   recipient-level guards (fresh reads, CRM-011) → excluded: collect for batched release (T4)
    else:
-      create message (queued) with idempotencyKey = recipientId (unique) and billing snapshot from line
-      set message.dispatch.attemptAt = now   ← persisted BEFORE the provider call
-      rateLimiter.acquire(number)
-      result = adapter.sendTemplate(...)
+      create message (queued) with idempotencyKey = recipientId:{generation} (unique), billing snapshot from line,
+             recipient identity {phoneE164?, bsuid?, portfolioId}
+      set message.dispatch.attemptAt = now     ← persisted BEFORE the provider call (fenced on dispatchLeaseId)
+      rateLimiter.acquire(number, portfolio)   (lease extended while waiting)
+      result = adapter.sendTemplate(..., callbackData = messageId)   [VERIFY Meta biz_opaque_callback_data]
       accepted   → message submitted + providerMessageId; recipient submitted
       notAccepted (definitive, retryable) → clear attemptAt, recipient back to pending with backoff
       rejected (non-retryable) → message failed; if non-billable → release line
-      ambiguous (timeout after send, connection reset) → message unknown; line → pending_reconciliation
+      ambiguous (timeout after send, connection reset) → message unknown; line → pending_reconciliation (deadlineAt = now + 72 h)
+   every write to the recipient or its message is conditional on {dispatchLeaseId}; a mismatch aborts that recipient (fencing)
 commit batched releases; update counters ($inc); re-enqueue if pending recipients remain, else complete campaign
 ```
 
-Recovery (CAM-014, FS-05/50): recipients in `dispatching` with an expired lease are inspected: message without `attemptAt` → back to `pending`; with `attemptAt` and no `providerMessageId` → `unknown`.
+Recovery (CAM-014, FS-05/50): recipients in `dispatching` with an expired lease get a new lease ID first (which fences out any slow worker), then: message without `attemptAt` → back to `pending`; with `attemptAt` and no `providerMessageId` → `unknown`. Unknown messages without a provider ID stay correlatable: Meta echoes the callback data in status webhooks [VERIFY], so parked status events (MSG-003) are matched on `callbackData = messageId` and the message gets its provider ID and is billed normally. If the provider does not echo it, the fallback correlation is recipient + number + send time window, and unmatched billable events open a reconciliation case (R-b also lists unknown messages without provider ID).
 
 ## 9. Provider adapter interfaces
 
@@ -155,6 +169,8 @@ POST /api/webhooks/{source}
   4. 200 OK (target p95 ≤ 500 ms)
   5. outbox kick → processor job loads the event, resolves tenant from stored mappings (never from payload claims), applies effects idempotently
 ```
+
+Tenant resolution per event type (AR-16): **status events** resolve through `providerMessageId` (or callback data) → `message.organizationId`, never through the current number mapping, because a number may have moved to another org after a disconnect (WA-004); unmatched statuses are parked (MSG-003). **Inbound messages** and **number/account events** resolve through `whatsapp_numbers` / `whatsapp_accounts` (active mapping only). **Template events** resolve through `providerTemplateId`. **`user_preferences`** events (PROVIDER_FACTS M7) resolve through the number mapping and the contact's BSUID/phone, then write a marketing-scope consent record (CRM-009). Razorpay events resolve through our `payment_orders`/`payments`; Cloudinary through `upload_intents.publicId`.
 Meta sends batched payloads; the ingress stores the whole verified payload once, and the processor fans out per change with per-change dedup keys (inbound message ID; status = message ID + status + timestamp).
 
 ## 11. Realtime (ADR-005, INBOX-002, NFR-005)
@@ -165,11 +181,11 @@ Meta sends batched payloads; the ingress stores the whole verified payload once,
 
 ## 12. Media pipeline (MEDIA-*)
 
-1. `POST /api/media/upload-intents {category, filename, mime, bytes}` → authz + quota + category policy → `upload_intents` with server-generated `publicId` (`{env}/{orgId}/{category}/{ulid}`) → signed params (timestamp, public_id, type=authenticated, resource_type, allowed formats, max size where supported [VERIFY], notification_url).
+1. `POST /api/app/media/upload-intents {category, filename, mime, bytes}` → authz + quota + category policy → `upload_intents` with server-generated `publicId` (`{env}/{orgId}/{category}/{ulid}`) → signed params (timestamp, public_id, type=authenticated, resource_type, allowed formats, max size where supported [VERIFY], notification_url).
 2. Browser uploads directly to Cloudinary.
 3. Confirmation: signed notification (verified) **or** client "done" call, both followed by an Admin API lookup of the asset; never trust browser metadata (MEDIA-002) → `media_assets (quarantined)`.
 4. `media` job validates actual format/bytes/resource type against policy → `rejected` (delete) or → scan (`scan` job streams the asset from Cloudinary to the scanner) → `available`; scanner unavailable → stays `quarantined`, alert after 1 h, never deleted for timing (MEDIA-011).
-5. Delivery: authorized route `GET /api/media/{id}/content` streams from Cloudinary after authz (default). Cloudinary signed URLs do not expire (PROVIDER_FACTS C2), so they are never sent to browsers for confidential assets; `private_download_url` with `expires_at` ≤ 5 min is the alternative for large downloads (MEDIA-005).
+5. Delivery: authorized route `GET /api/media/{id}/content` (API_DESIGN §1) streams from Cloudinary after authz (default). Cloudinary signed URLs do not expire (PROVIDER_FACTS C2), so they are never sent to browsers for confidential assets; `private_download_url` with `expires_at` ≤ 5 min is the alternative for large downloads (MEDIA-005).
 6. Outbound to Meta: worker streams the validated asset to `uploadMedia` and caches `providerMedia {mediaId, expiresAt = upload + 30 days − 1 day safety}` (PROVIDER_FACTS M16). Assets must fit Meta's per-type limits (images 5 MB, audio/video 16 MB, documents 100 MB), checked at upload-intent time for categories destined for WhatsApp.
 7. Inbound media: webhook media IDs are valid 7 days and media URLs 5 minutes, so the media job downloads immediately (re-querying the URL on expiry) into Cloudinary (MEDIA-008).
 8. Size: Cloudinary has no upload size parameter (C1), so the declared size is checked at intent time and the actual size from the Admin API after upload; oversize → rejected and deleted.

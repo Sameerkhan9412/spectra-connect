@@ -56,7 +56,7 @@ erDiagram
 | `users` | G | email (lowercased), emailVerifiedAt, passwordHash (argon2id), status (active, suspended, deleted), mfa {totpSecretEnc, enabledAt, recoveryCodeHashes[]}, isPlatformSuperAdmin, lastLoginAt | U `{email}` (partial: status ≠ deleted) | Until account deletion (AUTH-014); pseudonymised ID kept in audit |
 | `sessions` | G | userId, tokenHash, activeOrganizationId, mfaVerifiedAt, reauthAt, ip, userAgent, createdAt, lastSeenAt, absoluteExpiresAt, revokedAt, revokeReason | U `{tokenHash}`; `{userId, revokedAt}`; TTL on `absoluteExpiresAt` (cleanup only, validity checked in code) | Expiry + 30 d |
 | `auth_tokens` | G | purpose (verify_email, reset_password, email_change, email_revert, invitation), tokenHash, userId/email, expiresAt, usedAt | U `{tokenHash}`; TTL `expiresAt` + 7 d (cleanup only) | 7 d after expiry |
-| `organizations` | G (root of tenant) | name, slug, country, timezone, defaultCountryCode, status (active, suspended, pending_deletion, deleted), settings {lowBalanceThresholdPaise, campaignApprovalRequired, marketerExportEnabled, optOutKeywords[], optInKeywords[], businessHours}, planId, branding, suspension {reason, at, by} | U `{slug}` | Purge per TEN-010 except legal records |
+| `organizations` | G (root of tenant) | name, slug, country, timezone, defaultCountryCode, status (active, suspended, pending_deletion, deleted), billingMode (managed, direct; BILLING_DESIGN §11), sendingLimits {dailyCap, rampStage} (SEC-012), settings {lowBalanceThresholdPaise, campaignApprovalRequired, marketerExportEnabled, optOutKeywords[], optInKeywords[], businessHours}, planId, branding, suspension {reason, at, by} | U `{slug}` | Purge per TEN-010 except legal records |
 | `memberships` | T | organizationId, userId, role, status (invited, active, suspended, removed, expired, revoked), invitedBy, grantedBy, version | U `{organizationId, userId}`; `{userId, status}` | Kept (audit trail) |
 | `invitations` | T | organizationId, email, role, tokenHash, expiresAt, status, invitedBy | U `{tokenHash}`; `{organizationId, email, status}` | 90 d |
 
@@ -83,19 +83,19 @@ erDiagram
 
 | Collection | Class | Key fields | Indexes | Notes |
 |---|---|---|---|---|
-| `templates` | T | organizationId, numberAccountId, name, language, category (requested), providerCategory, components (validated), status (SM-007), providerTemplateId, rejectionReason, version | U `{organizationId, accountId, name, language}`; `{organizationId, status}` | Component limits come from `provider_limits` config (TPL-001) |
+| `templates` | T | organizationId, accountId, name, language, category (requested), providerCategory, components (validated), status (SM-007), providerTemplateId, rejectionReason, version | U `{organizationId, accountId, name, language}`; `{organizationId, status}` | Component limits come from `provider_limits` config (TPL-001) |
 | `conversations` | T | organizationId, contactId, numberId, status (open, pending, resolved), assigneeId, lastMessageAt, lastInboundAt, windowExpiresAt (derived, [VERIFY] rule), unreadBy {userId: count} | U `{organizationId, numberId, contactId}`; `{organizationId, status, lastMessageAt: -1}`; `{organizationId, assigneeId, status}` | One conversation thread per contact per number |
-| `messages` | T | organizationId, conversationId, contactId, numberId, direction (in, out), type, body (redactable), mediaAssetId, templateRef {id, name, language, category}, origin {kind: campaign, inbox, single, api, otp, automation, test; refId}, idempotencyKey, status (SM-002), statusHistory[] (bounded, see note), providerMessageId, error {class, code}, dispatch {attemptAt, outcome}, billing {pricingVersionId, category, market, unitPriceMicroPaise, pricePaise, reservationRef, billable, settlementState, settledAt}, version | U `{organizationId, idempotencyKey}`; U `{provider, providerMessageId}` partial (exists); `{organizationId, conversationId, createdAt: -1}`; `{organizationId, origin.kind, origin.refId, status}`; `{organizationId, createdAt}`; `{billing.settlementState, organizationId}` partial (settlementState = pending) | Bodies redacted after 12 months (D-026); archived after 13 months (ADR-011). statusHistory capped at 20 entries; overflow goes to `message_status_events` |
+| `messages` | T | organizationId, conversationId, contactId, numberId, provider, recipient {phoneE164?, bsuid?, portfolioId} (CRM-016), direction (in, out), type, body (redactable), mediaAssetId, templateRef {id, name, language, category}, origin {kind: campaign, inbox, single, api, otp, automation, test; refId}, idempotencyKey, status (SM-002), statusHistory[] (bounded, see note), providerMessageId, error {class, code}, billing {pricingVersionId, category, market, unitPriceMicroPaise, pricePaise, reservationRef, billable, settlementState, settledAt, deliveryDeadlineAt}, dispatch {attemptAt, leaseId, callbackData}, version | U `{organizationId, idempotencyKey}`; U `{provider, providerMessageId}` partial (exists); `{organizationId, conversationId, createdAt: -1}`; `{organizationId, origin.kind, origin.refId, status}`; `{organizationId, createdAt}`; `{billing.settlementState, organizationId}` partial (settlementState = pending); `{dispatch.callbackData}` partial (exists) for re-correlation (LLD §8) | Bodies redacted after 12 months (D-026); archived after 13 months (ADR-011). statusHistory capped at 20 entries; overflow goes to `message_status_events` |
 | `message_status_events` | T | organizationId, messageId, providerMessageId, status, providerTimestamp, pricing (raw, normalized), receivedAt | `{organizationId, messageId}`; TTL 90 d | Raw history for disputes and debugging |
-| `parked_status_events` | T | provider, providerMessageId, eventId, payloadRef, firstSeenAt, attempts | `{provider, providerMessageId}`; TTL 7 d (cleanup only) | MSG-003 re-correlation, flagged after 15 min |
+| `parked_status_events` | G (tenant unknown until matched) | provider, providerMessageId, callbackData, eventId, payloadRef, firstSeenAt, attempts, matchedOrganizationId | `{provider, providerMessageId}`; `{callbackData}`; TTL 7 d (cleanup only) | MSG-003 re-correlation, flagged after 15 min |
 | `notes`, `quick_replies` | T | organizationId, conversationId / shortcut, body, authorId | `{organizationId, conversationId, createdAt}`; U `{organizationId, shortcut}` | INBOX-005/006 |
 
 ### 3.5 Campaigns
 
 | Collection | Class | Key fields | Indexes | Notes |
 |---|---|---|---|---|
-| `campaigns` | T | organizationId, name, numberId, templateId, audience, variableMapping, mediaAssetId, schedule {at, timezone}, status (SM-001), approval {state, by, at, comment}, launchAttemptId, committedAttemptId, estimate {eligible, excludedByReason, totalPaise, pricingVersionId}, reservationId, counters {queued, submitted, sent, delivered, read, failed, unknown, excluded}, pausedAt, version | `{organizationId, status, updatedAt: -1}`; `{status, schedule.at}` (scheduler, platform query; status first is intentional: platform-wide scan of due campaigns) | Counters updated via `$inc` from processors; reports recompute from messages (REPORT rules) |
-| `campaign_recipients` | T | organizationId, campaignId, launchAttemptId, contactId, phoneE164 (snapshot), variables (resolved), state (pending, excluded, dispatching, submitted, done), exclusionReason, messageId, line {amountPaise, unitPriceMicroPaise, pricingVersionId, category, market, status (SM-003: held, settled, released, pending_reconciliation, reversed), closedAt} | U `{campaignId, launchAttemptId, contactId}` (CAM-012: one snapshot per committed attempt; the runner reads only `campaign.committedAttemptId`); `{organizationId, campaignId, launchAttemptId, state, _id}` (runner cursor); `{campaignId, line.status}` | The embedded `line` is the per-message reservation line (BILLING_DESIGN §4) |
+| `campaigns` | T | organizationId, name, numberId, templateId, audience, variableMapping, mediaAssetId, schedule {at, timezone}, status (SM-001), approval {state, by, at, comment}, launchAttemptId, committedAttemptId, lineGeneration, pauseReason, estimate {eligible, excludedByReason, totalPaise, pricingVersionId}, reservationId, counters {queued, submitted, sent, delivered, read, failed, unknown, excluded}, pausedAt, version | `{organizationId, status, updatedAt: -1}`; `{status, schedule.at}` (scheduler, platform query; status first is intentional: platform-wide scan of due campaigns) | Counters updated via `$inc` from processors; reports recompute from messages (REPORT rules) |
+| `campaign_recipients` | T | organizationId, campaignId, launchAttemptId, contactId, recipient {phoneE164?, bsuid?, portfolioId} (snapshot, CRM-016), variables (resolved), state (pending, excluded, dispatching, submitted, done), dispatchLeaseId, dispatchLeaseUntil, exclusionReason, messageId, line {generation, amountPaise, unitPriceMicroPaise, pricingVersionId, category, market, status (SM-003: held, settled, released, pending_reconciliation, reversed), deadlineAt, closedAt, next {…} (re-pricing, BILLING_DESIGN §4.3)} | U `{campaignId, launchAttemptId, contactId}` (CAM-012: one snapshot per committed attempt; the runner reads only `campaign.committedAttemptId`); `{organizationId, campaignId, launchAttemptId, state, _id}` (runner cursor); `{campaignId, line.status}`; `{line.deadlineAt}` partial (line.status ∈ held, pending_reconciliation) for the hourly deadline jobs | The embedded `line` is the per-message reservation line (BILLING_DESIGN §4) |
 
 ### 3.6 Billing (all T except plans and pricing)
 
@@ -106,7 +106,7 @@ erDiagram
 | `wallets` | T | organizationId, currency `INR`, availablePaise, reservedPaise, holds {refundPendingPaise, disputePaise}, outstandingPaise, ledgerSeq (Int64, last entry sequence), lowBalanceState, settlementLeaseUntil, version | U `{organizationId}` | Hot document and serialization point; only the billing module writes it (BILLING_DESIGN §1) |
 | `wallet_checkpoints` | T | organizationId, walletId, seq, sums per bucket, totalSum, at | U `{walletId, seq}` | Incremental reconciliation (BILLING_DESIGN §9) |
 | `wallet_ledger` | T | organizationId, walletId, seq (per wallet), type, amountPaise (signed effect on total), deltas {available, reserved, refundPending, dispute, outstanding}, balancesAfter {…}, idempotencyKey, ref {kind, id}, actor {type, id}, reason, createdAt | U `{walletId, seq}`; U `{walletId, idempotencyKey}`; `{organizationId, createdAt: -1}`; `{organizationId, type, createdAt}` | Append-only; no update/delete code path; insert-only DB role where feasible (BR-002) |
-| `reservations` | T | organizationId, walletId, kind (campaign, single), ref {campaignId or messageId}, totalPaise, heldPaise, settledPaise, releasedPaise, pendingReconciliationPaise, lineCount, openLineCount, status (active, closed), idempotencyKey | U `{organizationId, idempotencyKey}`; `{organizationId, status}`; `{status, updatedAt}` | Single-send reservations have exactly one implicit line (stored inline as `line`) |
+| `reservations` | T | organizationId, walletId, kind (campaign, single), ref {campaignId or messageId}, totalPaise, heldPaise (includes pending_reconciliation), settledLinePaise, releasedPaise, returnedPaise (informational), pendingReconciliationPaise (informational subset of held), lineCount, openLineCount, status (active, closed), idempotencyKey; single-send reservations embed `line {…, deadlineAt}` (partial index `{line.deadlineAt}` on open lines) | U `{organizationId, idempotencyKey}`; `{organizationId, status}`; `{status, updatedAt}` | Single-send reservations have exactly one implicit line (stored inline as `line`) |
 | `payment_orders` | T | organizationId, purpose (recharge, subscription), clientRequestKey, provider, providerOrderId, creditAmountPaise, taxAmountPaise, totalPaise, currency, status (SM-005), createdBy, expiresAt, sweepAt | U `{provider, providerOrderId}`; U `{organizationId, clientRequestKey}` (FS-44); `{status, sweepAt}` (sweeper) | |
 | `payments` | T | organizationId, orderId, provider, providerPaymentId, amountPaise, currency, method (not card data), status, capturedAt, creditedLedgerSeq, refundedPaise | U `{provider, providerPaymentId}`; `{organizationId, orderId}` | Only provider references stored (BILL-027) |
 | `refunds` | T | organizationId, paymentId, providerRefundId, amountPaise, status, caseId, requestedBy, approvedBy | U `{provider, providerRefundId}` partial (exists); `{organizationId, status}` | |
@@ -127,13 +127,15 @@ erDiagram
 
 | Collection | Class | Key fields | Indexes | Notes |
 |---|---|---|---|---|
-| `webhook_events` | G (tenant resolved later) | source (meta, razorpay, cloudinary), dedupKey, receivedAt, signatureVerified, organizationId (after resolution), payload (raw, encrypted if sensitive), status (received, processed, quarantined, failed), attempts, processedAt | U `{source, dedupKey}` (WA-007); `{status, receivedAt}`; TTL `receivedAt` 30 d (cleanup, D-026) | Payload redacted on erasure (PRIV-006) |
-| `outbox_events` | T or G | organizationId, type, payload (Zod-typed), dedupKey, status (pending, dispatched, done, failed, dead), availableAt, leaseUntil, attempts, lastError | U `{dedupKey}`; `{status, availableAt}`; TTL on `doneAt` 7 d | MSG-004; source of truth for pending work |
+| `webhook_events` | G (tenant resolved later) | scope, source (meta, razorpay, cloudinary), dedupKey, receivedAt, signatureVerified, organizationId (after resolution), contactRefs [phoneHash / bsuidHash] (set by the processor for erasure lookup, §7), payload (raw, encrypted if sensitive), status (received, processed, quarantined, failed), attempts, processedAt | U `{source, dedupKey}` (WA-007); `{status, receivedAt}`; TTL `receivedAt` 30 d (cleanup, D-026) | Payload redacted on erasure (PRIV-006) |
+| `outbox_events` | T or G | scope (org, platform), organizationId, contactRef (phoneHash / contactId when the payload has personal data), type, payload (Zod-typed), dedupKey, status (pending, dispatched, done, failed, dead), availableAt, leaseUntil, attempts, lastError, doneAt | U `{dedupKey}`; `{status, availableAt}`; `{contactRef}` partial; TTL on `doneAt` 7 d | MSG-004; source of truth for pending work |
 | `job_runs` | G | name, scheduledFor, leaseUntil, status | U `{name, scheduledFor}` | Single-run scheduler lease |
-| `audit_logs` | T or G | scope (org, platform), organizationId, actor {type, userId, pseudonym}, action, target {kind, id}, diff (redacted), reason, ip, userAgent, correlationId, at, prevHash (evaluated, ADR-012) | `{organizationId, at: -1}`; `{scope, action, at}` | Insert-only; 2 years; financial audit = ledger retention |
+| `audit_logs` | T or G | scope (org, platform), organizationId, actor {type, userId, pseudonym}, action, target {kind, id}, diff (redacted), reason, ip, userAgent, correlationId, at | `{organizationId, at: -1}`; `{scope, action, at}` | Insert-only; 2 years; financial audit = ledger retention |
 | `notifications` | T | organizationId, userId, kind, payload (minimal), readAt, channel, deliveryStatus | `{organizationId, userId, readAt, createdAt: -1}`; TTL 180 d | |
 | `feature_flags`, `platform_settings`, `provider_limits` | G | key, scope, value, source, retrievedAt | U `{key, scope.kind, scope.refId}` | provider_limits store verified provider facts with source + date |
-| `erasure_tombstones` | T | organizationId, phoneHash, contactId, erasedAt | U `{organizationId, contactId}` | Re-applied after any restore (PRIV-006) |
+| `erasure_tombstones` | T | organizationId, phoneHash, bsuidHashes[], contactId, erasedAt, propagation {store: status} | U `{organizationId, contactId}` | Re-applied after any restore (PRIV-006, §7) |
+| `audit_digests` | G | scope, organizationId (optional), day, entryCount, hash, prevHash | U `{scope, organizationId, day}` | ADR-012 |
+| `break_glass_grants` | G | adminUserId, organizationId, scope (contacts, messages, media), reason, ticketRef, createdAt, expiresAt, revokedAt | `{adminUserId, organizationId, expiresAt}` | LLD §4; audited; owner notified |
 
 ### 3.9 Release 2 collections (shape only)
 
@@ -141,15 +143,15 @@ erDiagram
 
 ## 4. Transaction boundaries
 
-Rule: a MongoDB multi-document transaction is used whenever more than one document must change atomically. Transactions are kept short (< 1 s target, ≤ 500 document writes), retried on `TransientTransactionError` / `UnknownTransactionCommitResult` with bounded exponential backoff (max 5), and never contain external calls.
+Rule: a MongoDB multi-document transaction is used whenever more than one document must change atomically. Transactions are kept short (< 1 s target on a dedicated tier, ≤ 500 document writes; batch sizes are configuration), retried on `TransientTransactionError` / `UnknownTransactionCommitResult` with bounded exponential backoff (max 5), and never contain external calls.
 
 | # | Operation | Documents in one transaction |
 |---|---|---|
 | T1 | Register org | organization, membership (owner), wallet (zeros), subscription (pending_payment), audit |
-| T2 | Campaign launch | wallet (conditional reserve), reservation, campaign (→ running / scheduled), ledger RESERVE, audit (recipients are pre-materialized for the launch attempt; BILLING_DESIGN §4) |
+| T2 | Campaign launch / scheduled start | wallet (conditional reserve), reservation, campaign (→ running), ledger RESERVE, audit (recipients are pre-materialized for the launch attempt; BILLING_DESIGN §4) |
 | T3 | Single send (inbox, 1:1, test, API) | wallet (conditional reserve), reservation (+ inline line), message (queued), outbox event, ledger RESERVE |
 | T4 | Guard exclusion of a recipient | recipient (excluded), recipient line (released), reservation counters, wallet (reserved → available), ledger RELEASE |
-| T5 | Settlement batch (per wallet) | ≤ 500 × (message billing state, line → settled, ledger SETTLE), reservation counters, wallet (single `$inc` of sums) |
+| T5 | Settlement batch (per wallet) | ≤ 150 (default, configurable) × (message billing state, line → settled, ledger SETTLE), reservation counters, wallet (single conditional update of final balances) |
 | T6 | Recharge credit | payment (captured, credited), order (credited), wallet (+available; first settle outstanding), ledger RECHARGE_CREDIT (+ OUTSTANDING_SETTLED), audit |
 | T7 | Refund approval | wallet (available → refundPending, conditional), refund (pending), ledger REFUND_HOLD, audit |
 | T8 | Refund processed / failed | refund, wallet, ledger REFUND_DEBIT or REFUND_HOLD_RELEASE |
@@ -157,7 +159,7 @@ Rule: a MongoDB multi-document transaction is used whenever more than one docume
 | T10 | Adjustment | adjustment_request (approved), wallet, ledger ADJUSTMENT_*, audit |
 | T11 | Inbound message | message, conversation (upsert), contact (upsert / lastInboundAt), consent + suppression (if opt-out keyword), outbox (realtime + automation) |
 | T12 | Number connect | whatsapp_account, whatsapp_number (unique index decides the race), audit |
-| T13 | Contact erasure | contact (redacted), messages (bodies redacted; batched in follow-up jobs keyed by tombstone), tombstone, audit |
+| T13 | Contact erasure | contact (redacted), tombstone (with propagation plan), suppression (hash kept), audit; then per-store propagation jobs (§7) |
 | T14 | Membership change | membership, sessions revoke markers, audit |
 
 Outbox events are always written inside the transaction that makes the business change (MSG-004).
@@ -176,6 +178,30 @@ Outbox events are always written inside the transaction that makes the business 
 
 ## 6. Capacity notes (D-011)
 
-- Contacts: 1 M documents × ~1 KB ≈ 1 GB + indexes; fine for a dedicated tier, not for M0 (512 MB [VERIFY]).
+- Contacts: 1 M documents × ~1 KB ≈ 1 GB + indexes; fine for a dedicated tier, not for Atlas Free (0.5 GB, verified PROVIDER_FACTS D1).
 - Messages: ~36.5 M/year × ~1.5 KB ≈ 55 GB/year before redaction/archival; archival (ADR-011) keeps the hot collection bounded to ~13 months.
 - Ledger: one SETTLE entry per billable message (~36.5 M/year) plus reservation/release entries; ~300 B each ≈ 15 GB/year, kept 8 years in a cold tier later (Phase 9 cost estimate).
+
+## 7. Erasure propagation (CRM-013, PRIV-006)
+
+Erasure creates the tombstone (T13) with a propagation plan, then one idempotent job per store updates `tombstone.propagation[store]`. The erasure is reported complete only when every store reports `done`; a verification test seeds personal data in every store and asserts none remains after erasure.
+
+| Store | Locator | Action |
+|---|---|---|
+| `contacts` | contactId | PII fields, custom fields, tags removed; `erasedAt` set (in T13) |
+| `consents` | contactId | Keep minimal evidence (scope, status, source, at) with phoneHash only [NEEDS LEGAL REVIEW] |
+| `suppressions` | phoneHash | Kept (hash only) so the opt-out survives (CRM-010) |
+| `conversations` | contactId | Notes and last-message preview redacted; conversation kept as an empty shell for reporting counts |
+| `messages` (+ `messages_archive`) | contactId | `body`, template parameters, `recipient.phoneE164`/`bsuid` redacted; billing fields kept |
+| `message_status_events` | messageId (via contact's messages) | Raw payload fields with phone/BSUID removed |
+| `parked_status_events` | providerMessageId of the contact's messages | Deleted |
+| `campaign_recipients` | contactId | `recipient` identifiers and resolved `variables` redacted; line (money) fields kept |
+| `media_assets` + Cloudinary | contact's inbound/outbound message mediaAssetIds | Cloudinary asset deleted (idempotent), record tombstoned |
+| `webhook_events` | `contactRefs` (phoneHash / bsuidHash) | Payload redacted (or event deleted if already processed) |
+| `outbox_events` | `contactRef` | Payload redacted for done/dead events; pending events for the contact cancelled |
+| BullMQ jobs + DLQ | Jobs carry only IDs (no personal data in job payloads by design); DLQ entries for the contact's messages removed | Remove |
+| `notifications` | contactRef in payload (payloads are minimal by design) | Redacted |
+| Redis SSE replay stream | Events carry IDs only; stream capped at 5 min | No action needed (expires) |
+| Exports, import error reports | `import_jobs` / export records referencing the org | Files expire (15 min links, 7 d reports); reports regenerated without the contact are not needed because they expire |
+| Logs | Redacted by design (SEC-008) | No action |
+| Backups | Tombstones re-applied after any restore (PRIV-006) | Procedure in Phase 9 runbook |

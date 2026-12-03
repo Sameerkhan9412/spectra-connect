@@ -21,3 +21,5 @@
 | CR | Date | Change | Reason | Approval |
 |---|---|---|---|---|
 | CR-001 | 02-12-2026 | Consistency fixes to SRS/PRD/PERMISSION_MATRIX (NF-01…NF-11); adds SM-009 | Independent re-review findings; no change to scope or approved defaults | Applied in Phase 2 as defect corrections; **presented for confirmation at Gate 2** |
+| CR-002 | 02-12-2026 | Provider-fact driven changes: new CRM-016 (BSUID) and TPL-008 (category changes); updates to MSG-001, WA-006, WA-009, WA-011, BILL-014, BILL-016, BILL-029, MEDIA-005, CRM-009, SM-003, U-21 proposal, SRS §13 status | Official provider documentation verified 02-12-2026 (`docs/architecture/PROVIDER_FACTS.md`) | **Presented for confirmation at Gate 2** |
+| CR-003 | 02-12-2026 | Clarifications from the independent architecture review: billing only from delivered/read events (BILL-014), TPL-008 re-pricing mechanism, credit-portion debit for external refunds (BILL-019) | Review findings AR-07, AR-02, AR-13 | **Presented for confirmation at Gate 2** |

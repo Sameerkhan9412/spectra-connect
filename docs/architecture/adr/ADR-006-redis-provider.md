@@ -15,7 +15,7 @@ BullMQ needs Redis ≥ 6.2 with `maxmemory-policy noeviction` (verified). D-012 
 Design property that reduces the dependency: all pending work lives in MongoDB (outbox, recipients, pending settlements), so the web app runs and accepts work without Redis; workers catch up when Redis is available (FS-31). Unit tests need no Redis; CI uses a free Redis service container on GitHub Actions runners.
 
 ## Options and recommendation
-1. **Upstash free for dev (recommended to start)**: TLS, ₹0, with BullMQ settings tuned for low idle command use (longer blocking/drain and stalled-check intervals, to be measured in Phase 4 against Upstash's command counter), workers started only when working on async features, and a usage alert at 70% of the monthly quota. If the quota proves insufficient, escalate to option 2 or 3 with a cost/approval request.
+1. **Upstash free for dev (recommended to start)**: TLS, ₹0, with BullMQ settings tuned for low idle command use (longer blocking/drain and stalled-check intervals, to be measured in Phase 4 against Upstash's command counter), workers started only when working on async features (and only the queues needed, via role flags), the outbox dispatcher not re-dispatching events whose BullMQ job still exists, and a usage alert at 70% of the monthly quota. If the quota proves insufficient, escalate to option 2 or 3 with a cost/approval request.
 2. Local Redis-compatible install: requires your approval for a system-level install (e.g. enabling WSL2 [VERIFY availability on this Windows Server 2022 Evaluation build]).
 3. Paid fixed plan: requires your spend approval and a cost estimate.
 

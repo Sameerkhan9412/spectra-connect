@@ -32,8 +32,9 @@ Invariants (checked by property tests, by an assertion inside every money transa
 - I2: for each bucket, Σ ledger deltas = bucket balance.
 - I3: Σ ledger `amountPaise` = A + R + H − O.
 - I4: O > 0 ⇒ new reservations are refused (BR-029, BR-011).
-- I5: for each reservation, `totalPaise = heldPaise + settledFromLinePaise + releasedPaise` and `openLineCount = 0 ⇔ status = closed`.
-- I6: R = Σ `heldPaise` over open reservations of the wallet.
+- I5: for each reservation, `totalPaise = heldPaise + settledLinePaise + releasedPaise`, and `openLineCount = 0 ⇔ heldPaise = 0 ⇔ status = closed`. Definitions: `heldPaise` = Σ amounts of lines in `held` **or** `pending_reconciliation` (funds stay held, SM-003; `pendingReconciliationPaise` is an informational subset of `heldPaise`); `settledLinePaise` = Σ full line amounts consumed by SETTLE (when p < line, the residual `line − p` returns to A inside the SETTLE entry and is reported separately as `returnedPaise`, which is not part of I5); `releasedPaise` = Σ line amounts released. Re-pricing (§4.3) adjusts `totalPaise` by its aggregate RESERVE and RELEASE entries.
+- I6: R = Σ `heldPaise` over all reservations of the wallet (closed reservations have `heldPaise = 0`).
+- Every transition in §5 has a property test asserting I5 and I6 before and after.
 
 ### 2.1 Posting engine
 
@@ -75,9 +76,11 @@ Recipient market is derived from the E.164 country code via a maintained mapping
 
 Reserving 10,000 individual lines inside one transaction would exceed safe transaction size on small clusters, so lines are **pre-materialized outside the transaction and activated atomically**:
 
+The launch endpoint validates the request, takes the launch lock and returns **202** (`status: launching` shown in the UI); steps 2–4 run in a `campaign-launch` job so large audiences never run inside an HTTP request (NFR-002).
+
 1. **Launch lock.** Conditional update: campaign `{status ∈ launchable, launchAttemptId: null}` → set `launchAttemptId = new ObjectId`. A second concurrent launch matches nothing and gets 409.
-2. **Materialize snapshot** (outside a transaction, in batches of 1,000): evaluate the audience once, deduplicate by contact, resolve variables, run launch-time eligibility (for the estimate and exclusions only; dispatch re-checks), resolve the pricing version and compute each line price. Insert `campaign_recipients` with `launchAttemptId` (unique `{campaignId, launchAttemptId, contactId}`). Excluded recipients get `line.amountPaise = 0` and `line.status = released` from the start.
-3. **Activate (T2, one transaction):** read wallet; require O = 0 and A ≥ total; post `RESERVE(total)`; insert `reservations {totalPaise: total, heldPaise: total, lineCount, openLineCount}`; set campaign `status = running` (or keep `scheduled` with a reservation for start-time launches, see 4.2), `reservationId`, `committedAttemptId = launchAttemptId`; verify the pinned pricing version is still the effective one (else abort and re-price); audit; outbox `campaign.dispatch`.
+2. **Materialize snapshot** (outside a transaction, in batches of ≤ 500 inserts): evaluate the audience once, deduplicate by contact, resolve variables, run launch-time eligibility (for the estimate and exclusions only; dispatch re-checks), resolve the pricing version and compute each line price. Insert `campaign_recipients` with `launchAttemptId` (unique `{campaignId, launchAttemptId, contactId}`). Excluded recipients get `line.amountPaise = 0` and `line.status = released` from the start.
+3. **Activate (T2, one transaction):** read wallet; require O = 0 and A ≥ total; post `RESERVE(total)`; insert `reservations {totalPaise: total, heldPaise: total, lineCount, openLineCount}`; set campaign `status = running`, `reservationId`, `committedAttemptId = launchAttemptId`; verify the pinned pricing version is still the effective one (else abort and re-price); audit; outbox `campaign.dispatch`.
 4. **Failure:** insufficient funds → transaction aborted, campaign keeps its status, `launchAttemptId` cleared, response 402-style business error with shortfall (no partial launch, BR-010). Orphan recipients of uncommitted attempts are deleted by a cleanup job (they are never read: the runner filters on `committedAttemptId`).
 
 Lines are embedded in recipients (`recipient.line`), so line transitions update one document plus reservation counters plus the wallet.
@@ -86,7 +89,15 @@ Lines are embedded in recipients (`recipient.line`), so line transitions update 
 
 No funds are reserved while `scheduled` (CAM-006). At start time the scheduler runs steps 1–4; failure → `failed_insufficient_funds` + notification (FS-13); start later than the lateness window → `failed_missed` (FS-33).
 
-### 4.3 Single-send reservation (BILL-029)
+### 4.3 Re-pricing after a provider category change (TPL-008)
+
+Re-pricing reuses the launch pattern, because releasing and re-reserving thousands of lines in one transaction is unsafe:
+1. Lines carry a `generation` (starts at 0). The campaign is `paused` (TPL-008); on resume, a job pre-materializes new prices for every recipient still `pending` into `line.next {amountPaise, unitPriceMicroPaise, pricingVersionId, category}` with `nextGeneration = g + 1` (outside a transaction, batched).
+2. **One transaction:** read wallet; compute `oldHeld` = Σ current amounts of those pending lines and `newHeld` = Σ `line.next` amounts; post one aggregate `RELEASE(oldHeld)` and one aggregate `RESERVE(newHeld)` with keys `reprice-release:{reservationId}:{g+1}` and `reprice-reserve:{reservationId}:{g+1}`; require O = 0 and A ≥ newHeld − oldHeld (otherwise abort: campaign stays paused with the shortfall shown); update reservation `totalPaise += newHeld − oldHeld`, `heldPaise += newHeld − oldHeld`; set `campaign.lineGeneration = g + 1`.
+3. Lines are switched lazily: when the runner claims a recipient whose `line.generation < campaign.lineGeneration`, it promotes `line.next` into the line in the same update. Line-level idempotency keys include the generation (`release:{lineId}:{gen}`, and settlement stays `settle:{messageId}`), so a released old-generation line never blocks the release of its replacement.
+4. Messages already submitted keep their old lines and settle per BR-025.
+
+### 4.4 Single-send reservation (BILL-029)
 
 T3 creates the reservation with one inline line, the message (`queued`) and the outbox event in one transaction. Free-form messages inside the window reserve the `service` price because service messages are billable beyond the provider's free monthly allowance (PROVIDER_FACTS M17); they settle only when the status webhook says `billable = true`, otherwise the line is released. A resolved price of zero records an explicit zero reservation so every send has the same lifecycle.
 
@@ -94,28 +105,32 @@ T3 creates the reservation with one inline line, the message (`queued`) and the 
 
 | Event | Line transition (SM-003) | Ledger | Idempotency key |
 |---|---|---|---|
-| Guard excludes recipient at dispatch | held → released | RELEASE(line) | `release:{lineId}` |
-| Non-retryable provider failure, non-billable | held → released | RELEASE(line) | `release:{lineId}` |
-| Ambiguous submission | held → pending_reconciliation (deadline = now + 72 h, D-027) | — | — |
-| Billable event (Meta: status webhook with `pricing.billable = true`, charged on delivery; PROVIDER_FACTS M17/M18) | held / pending_reconciliation → settled | SETTLE(p, line) | `settle:{messageId}` |
-| Delivery-wait deadline (default 30 days, BILL-016) for submitted/sent lines | held → released; reconciliation record | RELEASE(line) | `release:{lineId}` |
-| Provider category change on resume (TPL-008) | unsent held lines → released, new lines reserved at new price, one transaction | RELEASE + RESERVE | `reprice:{campaignId}:{n}` |
-| Terminal non-billable status | held / pending_reconciliation → released | RELEASE(line) | `release:{lineId}` |
-| Window expiry | pending_reconciliation → released; message → failed_unreconciled; reconciliation case | RELEASE(line) | `release:{lineId}` |
+| Recipient-level guard exclusion at dispatch (LLD §8; campaign-level blockers pause instead) | held → released | RELEASE(line) | `release:{lineId}:{gen}` |
+| Non-retryable provider failure, non-billable | held → released | RELEASE(line) | `release:{lineId}:{gen}` |
+| Ambiguous submission | held → pending_reconciliation (`line.deadlineAt = now + 72 h`, D-027) | — | — |
+| Submission accepted | line stays held; `line.deadlineAt = now + 30 days` (delivery wait, BILL-016) | — | — |
+| Billable event: normalized by the adapter **only from `delivered` or `read`** status events with `pricing.billable = true` (Meta charges on delivery; `pricing` also appears on `sent`, which is ignored for billing; PROVIDER_FACTS M17/M18) | held / pending_reconciliation → settled | SETTLE(p, line) | `settle:{messageId}` |
+| `delivered`/`read` with `pricing.billable = false` (free tier, free entry point) | → released | RELEASE(line) | `release:{lineId}:{gen}` |
+| Terminal failure (`failed`) without a billable event | held / pending_reconciliation → released | RELEASE(line) | `release:{lineId}:{gen}` |
+| Delivery-wait deadline (submitted/sent, never delivered or failed) | held → released; reconciliation record | RELEASE(line) | `release:{lineId}:{gen}` |
+| Reconciliation window expiry | pending_reconciliation → released; message → failed_unreconciled; reconciliation case | RELEASE(line) | `release:{lineId}:{gen}` |
+| Provider category change (TPL-008) | see §4.3 | aggregate RELEASE + RESERVE | `reprice-*:{reservationId}:{gen}` |
 | Late billable event after release | line stays released | SETTLE(p, line = 0) | `settle:{messageId}` (same key: at most once) |
 | Provider-confirmed non-billability after settle | settled → reversed | SETTLEMENT_REVERSAL(p) | `reverse:{messageId}` |
-| Campaign completed/cancelled | remaining never-submitted lines → released (batched) | RELEASE per line | `release:{lineId}` |
+| Campaign completed/cancelled | remaining never-submitted lines → released (batched) | RELEASE per line | `release:{lineId}:{gen}` |
 
 The campaign moves to `financially_closed` when `reservation.openLineCount = 0` (checked after every line-closing batch).
 
 ### 5.1 Batched settlement (NFR-022, FS-49)
 
-1. The status processor marks `message.billing.settlementState = pending` (conditional on `none`) with the provider-reported category, then enqueues `settle-wallet` with `jobId = settle:{walletId}` (BullMQ deduplicates while a job is waiting).
-2. The settlement worker takes a MongoDB lease on the wallet (`settlementLeaseUntil`, conditional update) so only one settlement loop per wallet runs at a time.
-3. Loop: load up to 500 pending messages for the wallet; compute each final price from the message's snapshot version and provider category; in **one transaction**: conditional update of each message `settlementState: pending → settled`, line update, ledger SETTLE entries (unique keys), reservation counters, a single wallet update. Repeat until no pending messages remain, then release the lease.
-4. A transient conflict (e.g. a concurrent recharge bumps the wallet version) retries the batch (bounded, max 5). A duplicate key on `settle:{messageId}` means that message was already settled; it is skipped by rebuilding the batch without it.
+1. The status processor marks `message.billing.settlementState = pending` (conditional on `none`) with the provider-reported category, then adds a `settle-wallet` job using BullMQ **deduplication with a short TTL** (default 2 s) keyed by wallet, not a fixed `jobId` (a fixed ID would be ignored while a job with that ID is active or retained after completion, stranding new work).
+2. The settlement worker takes a MongoDB lease on the wallet (`settlementLeaseUntil`, conditional update) so only one settlement loop per wallet runs at a time; a job that cannot get the lease exits (the lease holder will see its messages).
+3. Loop: load up to `SETTLEMENT_BATCH_SIZE` pending messages (default **150**, i.e. ≈ 450 document writes: message + recipient line + ledger entry each, within the ≤ 500-write rule; larger only on dedicated tiers) for the wallet; compute each final price from the message's snapshot version and provider category; in **one transaction**: conditional update of each message `settlementState: pending → settled`, line update, ledger SETTLE entries (unique keys), reservation counters, a single wallet update. Repeat until no pending messages remain.
+4. After releasing the lease, the worker queries once more for pending messages and re-adds a job if any exist (closes the race with messages marked pending during the final query).
+5. A **pending-settlement sweeper** runs every minute on the partial index `{billing.settlementState: pending}` and re-adds jobs for wallets with pending messages older than 1 minute (safety net for lost jobs or Redis loss).
+6. A transient conflict (e.g. a concurrent recharge bumps the wallet version) retries the batch (bounded, max 5). A duplicate key on `settle:{messageId}` means that message was already settled; it is skipped by rebuilding the batch without it.
 
-At 500 per batch a 10,000-message campaign needs about 20 transactions; target throughput is well within NFR-022 (to be measured in Phase 8).
+At 150 per batch a 10,000-message campaign needs about 67 transactions, within the NFR-022 budget (10 min) on a dedicated tier; Atlas Free (100 ops/s) is too slow for this and is not used for performance validation.
 
 Releases from the campaign runner (exclusions) are batched the same way per runner job (≤ 50 per transaction).
 
@@ -123,7 +138,7 @@ Releases from the campaign runner (exclusions) are batched the same way per runn
 
 ### 6.1 Recharge (BILL-011/012, FS-03/04/44/45)
 
-1. `POST /api/billing/recharges {creditAmountPaise, clientRequestKey}` (owner/billing_manager, Zod-validated, BR-013 limits). The server computes `taxAmountPaise` from configuration (`billing.gst.rateBps`, **PLACEHOLDER, NEEDS LEGAL REVIEW**; rounding half-up on the tax amount, provisional) and `totalPaise`, inserts `payment_orders (created)` (unique `{organizationId, clientRequestKey}`), then creates the Razorpay order with `receipt = paymentOrderId` and `notes.organizationId` (never trusted later, only used for reconciliation). Order-create timeout → retryable error; the same `clientRequestKey` reuses the existing local order; orphan provider orders are reconciled (FS-44).
+1. `POST /api/app/billing/recharges {creditAmountPaise, clientRequestKey}` (owner/billing_manager, Zod-validated, BR-013 limits). The server computes `taxAmountPaise` from configuration (`billing.gst.rateBps`, **PLACEHOLDER, NEEDS LEGAL REVIEW**; rounding half-up on the tax amount, provisional) and `totalPaise`, inserts `payment_orders (created)` (unique `{organizationId, clientRequestKey}`), then creates the Razorpay order with `receipt = paymentOrderId` and `notes.organizationId` (never trusted later, only used for reconciliation). Order-create timeout → retryable error; the same `clientRequestKey` reuses the existing local order; orphan provider orders are reconciled (FS-44).
 2. The browser opens Razorpay Checkout. Card/UPI data never reaches us (BILL-027).
 3. **Credit triggers (first one wins):**
    - Webhook `payment.captured` / `order.paid`: raw-body signature verified, persisted with dedup key = event ID, processed asynchronously.
@@ -142,12 +157,19 @@ Approach decided in ADR-009 (Orders per billing period vs Razorpay Subscriptions
 Implemented exactly as the SRS rules. Key mechanics:
 - Approval transaction (T7): conditional `A ≥ R_wallet` and `O = 0`; `REFUND_HOLD`; `refunds (pending)` with `providerAmount = R + floor(tax × R / credit)`; payment `→ refund_pending`. The provider refund call is made **after** commit by a worker using an idempotency reference (`refund:{refundId}` in notes/receipt [VERIFY Razorpay refund idempotency]).
 - `refund.processed` → `REFUND_DEBIT`, payment → partially_refunded/refunded; `refund.failed` → `REFUND_HOLD_RELEASE`, payment → prior state.
-- A refund event with no local refund (dashboard refund) → external `REFUND_DEBIT` + reconciliation case.
+- A refund event with no local refund (dashboard refund) of provider amount `x` → external `REFUND_DEBIT` of the **credit portion** `ceil(x × creditAmount ÷ totalAmount)` (the inverse of the BILL-019 split; the tax portion is recorded on the reconciliation case, NEEDS LEGAL REVIEW) + reconciliation case.
 - Disputes per SRS BILL-021, keyed by provider dispute ID, with credit-portion holds; subscription-payment disputes only change subscription state.
 
 ## 7. Adjustments (BILL-020, U-06)
 
 `adjustment_requests` with reason, ticket and re-auth. Above the threshold (default ₹10,000, proposal) a second, different super admin must approve; while only one super admin exists the single approval is allowed but flagged in the audit (U-06 default). Applied as `ADJUSTMENT_CREDIT` / `ADJUSTMENT_DEBIT` with key `adjust:{requestId}`.
+
+## 7a. Wallet on cancellation or deletion (BILL-028)
+
+- Subscription `cancelled` or org `pending_deletion` sets `wallet.reservationsBlocked = true` (checked by every reserve operation) in the same transaction as the state change.
+- Open lines close normally through §5 (settlement, release, deadlines); running campaigns are cancelled (deletion) or allowed to finish until period end (cancellation), per SM-001/SM-004.
+- Org deletion is refused while `O > 0`, any dispute is open, or any reservation is open.
+- The remaining A is then refunded via the BILL-019 workflow or forfeited per policy U-04 (NEEDS LEGAL REVIEW); forfeiture is an `ADJUSTMENT_DEBIT` with reason `forfeit_on_closure`, approved by a super admin.
 
 ## 8. Low-balance alerts (BILL-017)
 
@@ -169,7 +191,7 @@ Every money transaction that lowers A below the org threshold (default ₹200, D
 | Failure | Outcome | Why it is safe |
 |---|---|---|
 | Crash between launch lock and T2 | Lock remains; cleanup job clears stale `launchAttemptId` after 10 min | No money moved before T2 commits |
-| Crash after provider accepted a message, before `providerMessageId` saved | Message → unknown on recovery (dispatch.attemptAt set, no ID); line → pending_reconciliation | Never resent (MSG-005); status webhook or window resolves it |
+| Crash after provider accepted a message, before `providerMessageId` saved | Message → unknown on recovery (dispatch.attemptAt set, no ID); line → pending_reconciliation | Never resent (MSG-005); status webhooks are correlated through the echoed callback data = our message ID [VERIFY], so the message is billed normally; if not echoed, fallback correlation or a reconciliation case (LLD §8) |
 | Duplicate/concurrent payment webhooks + callback + sweeper | One `RECHARGE_CREDIT` | Unique key `recharge:{paymentOrderId}` + payment ID uniqueness |
 | Settlement batch replayed (DLQ replay) | No-op for applied messages | Conditional `pending → settled` + unique `settle:{messageId}` |
 | Mongo primary failover mid-transaction | Transaction aborted and retried | Transactions are atomic; retry on transient labels |

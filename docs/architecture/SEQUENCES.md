@@ -51,18 +51,19 @@ sequenceDiagram
   participant P as WhatsApp adapter
   participant I as Webhook ingress
   participant S as Settlement worker
-  MK->>W: POST /campaigns/{id}/launch
-  W->>DB: campaign launch lock (launchAttemptId)
-  W->>DB: materialize campaign_recipients (batches, outside Tx) + price lines
-  W->>DB: Tx{wallet A≥total & O=0 → RESERVE, reservation, campaign→running, outbox campaign.dispatch}
+  MK->>W: POST /api/app/campaigns/{id}/launch
+  W->>DB: campaign launch lock (launchAttemptId) + outbox campaign.launch
+  W-->>MK: 202 launching
+  Q->>R: campaign-launch job
+  R->>DB: materialize campaign_recipients (batches, outside Tx) + price lines
+  R->>DB: Tx{wallet A≥total & O=0 → RESERVE, reservation, campaign→running, outbox campaign.dispatch}
   alt insufficient funds
-    W-->>MK: rejected with shortfall (no partial launch)
+    R->>DB: launch rejected, lock cleared; UI shows the shortfall (no partial launch)
   end
-  W-->>MK: 202 running
   DB-->>Q: dispatcher enqueues campaign-run (jobId = outbox id)
   loop per batch of ≤ 50, round-robin across campaigns
     R->>DB: claim recipients pending→dispatching
-    R->>DB: guard chain (fresh consent, suppression, template, window, number, subscription, outstanding)
+    R->>DB: campaign-level blockers (org, subscription, number, template, outstanding, caps) → pause campaign, lines stay held
     R->>DB: Tx{excluded lines → RELEASE (batched)}
     R->>DB: message queued + dispatch.attemptAt
     R->>P: sendTemplate (rate-limited per number)
@@ -75,7 +76,7 @@ sequenceDiagram
     end
     R->>Q: re-enqueue self at queue tail
   end
-  P-->>I: status webhooks (sent/delivered/read, pricing)
+  P-->>I: status webhooks (sent/delivered/read; billing only from delivered/read with pricing.billable)
   I->>DB: verify + persist webhook_events, 200
   Q->>DB: status processor: forward-only update; billable → settlementState pending
   Q->>S: settle-wallet (deduped per wallet)
@@ -148,7 +149,7 @@ sequenceDiagram
   participant CL as Cloudinary
   participant Q as BullMQ
   participant SC as Scanner (mock / ClamAV)
-  U->>W: POST /api/media/upload-intents {category, filename, mime, bytes}
+  U->>W: POST /api/app/media/upload-intents {category, filename, mime, bytes}
   W->>W: authz, quota, category policy
   W->>DB: upload_intent (server publicId, expires 1 h)
   W-->>U: signed params (type=authenticated, fixed public_id, constraints)
@@ -182,7 +183,7 @@ sequenceDiagram
   participant RZ as Razorpay (test)
   participant I as Webhook ingress
   participant SW as Sweeper (scheduled)
-  B->>W: POST /api/billing/recharges {creditAmountPaise, clientRequestKey}
+  B->>W: POST /api/app/billing/recharges {creditAmountPaise, clientRequestKey}
   W->>DB: payment_order created (credit + tax + total fixed server-side)
   W->>RZ: create order (receipt = paymentOrderId)
   W-->>B: order id + public key → Razorpay Checkout

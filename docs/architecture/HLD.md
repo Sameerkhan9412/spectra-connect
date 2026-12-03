@@ -151,7 +151,7 @@ docs/             requirements, architecture, decisions, reviews, testing
 
 1. **Request path:** browser → Next.js route handler/server action → session resolution → tenant context (server-side active membership) → Zod validation → authz policy → module service → repository (tenant-scoped) → MongoDB. Side effects that leave the process are written as outbox events in the same transaction.
 2. **Outbox dispatch:** the dispatcher polls `outbox_events` (status `pending`, `availableAt ≤ now`) and also reacts to an enqueue hint, claims events with a lease, enqueues BullMQ jobs with `jobId = outboxEventId` (dedup), and marks them `dispatched`. Workers are idempotent per event. Redis loss is recovered from MongoDB (FS-31, FS-48).
-3. **Campaign:** launch → snapshot recipients → one transaction reserves the total and sets `running` → campaign runner processes recipient batches fairly across tenants → per-recipient guard chain → send → status webhooks → settlement worker settles per message in batched transactions per wallet → `financially_closed` once all lines close.
+3. **Campaign:** launch (202, runs as a job) → snapshot recipients → one transaction reserves the total and sets `running` → campaign runner processes recipient batches fairly across tenants → per-recipient guard chain → send → status webhooks → settlement worker settles per message in batched transactions per wallet → `financially_closed` once all lines close.
 4. **Inbound webhook:** verify signature on raw bytes → persist `webhook_events` with dedup key → 200 → processor resolves tenant from the stored number mapping → updates messages/conversations → publishes realtime event via Redis → SSE to authorized agents.
 5. **Payments:** server creates the order (amounts fixed server-side) → Razorpay Checkout → credit on the first of verified webhook or server-side fetch showing `captured` → sweeper for stragglers.
 6. **Media:** upload intent → signed, constrained direct upload to Cloudinary (authenticated) → server-side confirmation → validation → scan (fail-closed) → available → authorized delivery or server-side upload to Meta.
@@ -166,7 +166,7 @@ docs/             requirements, architecture, decisions, reviews, testing
 | Validation | Zod at every boundary (HTTP, server actions, jobs, webhooks after signature check, env) | SEC-002, PLAT-003 |
 | Idempotency | Unique indexes on business idempotency keys (payment IDs, event IDs, settlement keys, outbox IDs, API idempotency keys) | MSG-007, BILL-012/014, API-003 |
 | Concurrency control | Conditional atomic updates (`available ≥ x`), MongoDB transactions with bounded retry on `TransientTransactionError`, optimistic `version` fields on state-machine documents | BR-001, FS-32 |
-| State machines | One transition table per SM in `shared-types`; every status write goes through `transition(from, to)` with a conditional update on the current state | SM-001…008 |
+| State machines | One transition table per SM (SM-001…SM-009) in `shared-types`; every status write goes through `transition(from, to)` with a conditional update on the current state | SM-001…008 |
 | Observability | Pino JSON logs with redaction, correlation ID per request/job, OpenTelemetry-compatible metrics, health endpoints | NFR-018, SEC-008 |
 | Configuration | Zod-validated env per app; provider mode flags; live mode off by default | PLAT-003/004, BR-024 |
 | Time | UTC in storage; org timezone for display and scheduling input; server/DB time only | NFR-019, FS-34 |
@@ -187,8 +187,8 @@ Hosting choice and costs are deferred to Phase 9 (U-17); nothing is provisioned 
 
 - **Messages:** 100k/day ≈ 1.2/s average; bursts from 10k campaigns are bounded by per-number provider throughput [VERIFY]. Campaign dispatch work is chunked (default batch 50 recipients per job) so many campaigns interleave.
 - **Status events:** ≈ 400k/day ≈ 5/s average; ingress persists only, processing is async and batched.
-- **Wallet hot spot:** a 10k campaign produces 10k settlements on one wallet document. Settlement is single-flight per wallet and batched (default up to 500 messages per transaction) → ~20 transactions per campaign (NFR-022, FS-49).
-- **Data volume:** ≈ 36.5 M messages/year. Messages are partitioned logically by `organizationId` + time; bodies redacted after 12 months (D-026); an archival job moves message documents older than the hot window (default 13 months) to an archive collection (ADR-011). Atlas M0's 512 MB limit [VERIFY] means dev uses small synthetic datasets; load tests run on a separately approved environment (R9).
+- **Wallet hot spot:** a 10k campaign produces 10k settlements on one wallet document. Settlement is single-flight per wallet and batched (default 150 messages per transaction, configurable) → ~67 transactions per campaign (NFR-022, FS-49).
+- **Data volume:** ≈ 36.5 M messages/year. Messages are partitioned logically by `organizationId` + time; bodies redacted after 12 months (D-026); an archival job moves message documents older than the hot window (default 13 months) to an archive collection (ADR-011). Atlas Free's verified 0.5 GB / 100 ops/s limits (PROVIDER_FACTS D1) mean dev uses small synthetic datasets; load tests run on a separately approved environment (R9).
 
 ## 10. Release 2 extension points
 

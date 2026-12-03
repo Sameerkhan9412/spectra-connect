@@ -14,7 +14,7 @@
 | Platform admin | `/api/admin/*` | Super admin session + MFA | Admin UI | R1 |
 | Webhook ingress | `/api/webhooks/meta`, `/razorpay`, `/cloudinary` | Provider signatures (PROVIDER_FACTS M12, P3, C3) | Providers | R1 |
 | Realtime | `/api/realtime` (SSE) | Session cookie | Web UI | R1 |
-| Media content | `/api/media/{id}/content` | Session cookie (or API key, R2) | UI, API | R1 |
+| Media content | `/api/media/{id}/content` (the only media path outside `/api/app`, so API keys can use it in R2) | Session cookie (or API key, R2) | UI, API | R1 |
 | Health | `/api/health/live`, `/api/health/ready` | None (no data) / internal network for readiness details | Orchestrator | R1 |
 | Public REST | `/api/v1/*` | API key (`Authorization: Bearer sc_live_…` / `sc_test_…`) | Customer systems | R2 |
 | Mock provider | `/mock/whatsapp/*` (separate process in dev/E2E only) | None | Tests | R1 dev only |
