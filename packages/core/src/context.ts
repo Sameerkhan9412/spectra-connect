@@ -41,7 +41,15 @@ export interface RequestContext {
   userAgent?: string;
 }
 
-const storage = new AsyncLocalStorage<RequestContext>();
+/**
+ * One process-wide store, even when bundlers load this module more than once (Next.js can
+ * bundle route handlers and server actions separately). Otherwise a context set by one copy
+ * would be invisible to the tenant guard registered by another (found in 5c E2E).
+ */
+const STORE_KEY = Symbol.for('spectra.core.requestContext');
+const g = globalThis as unknown as Record<symbol, AsyncLocalStorage<RequestContext> | undefined>;
+const storage: AsyncLocalStorage<RequestContext> = (g[STORE_KEY] ??=
+  new AsyncLocalStorage<RequestContext>());
 
 /**
  * Runs `fn` with the given context. The result is awaited *inside* the context: Mongoose

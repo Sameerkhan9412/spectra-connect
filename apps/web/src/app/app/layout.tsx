@@ -33,7 +33,6 @@ const NAV: {
     label: 'Contacts',
     action: 'contacts.view',
     icon: ContactsIcon,
-    soon: true,
   },
   {
     href: '/app/templates',

@@ -61,3 +61,26 @@ export async function signIn(page: Page, email: string, password = PASSWORD) {
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Sign in' }).click();
 }
+
+/** Creates a verified owner with an organization and two-factor enabled; leaves the page on /app. */
+export async function readyOwner(
+  page: Page,
+  name = 'Olivia Owner',
+): Promise<{ email: string; secret: string }> {
+  const email = uniqueEmail('owner');
+  await signUpAndVerify(page, name, email);
+  await signIn(page, email);
+  await expect(page).toHaveURL(/\/onboarding/);
+  await page.getByLabel('Business name').fill(`${name} Retail`);
+  await page.getByRole('button', { name: 'Create organization' }).click();
+  await expect(page).toHaveURL(/\/mfa\/setup/);
+  await page.getByLabel('Confirm your password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Continue' }).click();
+  const secret = (await page.getByTestId('totp-secret').textContent())!.trim();
+  await page.getByLabel('6-digit code from the app').fill(totp(secret));
+  await page.getByRole('button', { name: 'Verify and turn on' }).click();
+  await page.getByLabel('I have saved my recovery codes').check();
+  await page.getByRole('button', { name: 'Finish' }).click();
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+  return { email, secret };
+}

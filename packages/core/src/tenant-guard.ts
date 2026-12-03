@@ -33,11 +33,13 @@ const GLOBAL_LOOKUP_ALLOW = new Set([
 ]);
 
 type CrossTenantObserver = (info: { model: string; reason: string; actor: string }) => void;
-let observer: CrossTenantObserver | undefined;
+// Process-wide (see context.ts): all bundled copies of this module share one observer.
+const OBSERVER_KEY = Symbol.for('spectra.core.crossTenantObserver');
+const shared = globalThis as unknown as Record<symbol, CrossTenantObserver | undefined>;
 
 /** Registers the mandatory audit hook for cross-tenant access (refused while unset). */
 export function onCrossTenantAccess(fn: CrossTenantObserver | undefined): void {
-  observer = fn;
+  shared[OBSERVER_KEY] = fn;
 }
 
 export class TenantScopeError extends AppError {
@@ -47,11 +49,15 @@ export class TenantScopeError extends AppError {
   }
 }
 
-const tenantCollections = new Set<string>();
+const COLLECTIONS_KEY = Symbol.for('spectra.core.tenantCollections');
+const tenantCollections: Set<string> = ((
+  globalThis as unknown as Record<symbol, Set<string> | undefined>
+)[COLLECTIONS_KEY] ??= new Set<string>());
 
 function crossTenantAllowed(model: string, reason: unknown): boolean {
   if (typeof reason !== 'string' || reason.length === 0) return false;
   const ctx = currentContext();
+  const observer = shared[OBSERVER_KEY];
   if (!ctx || !observer) return false;
   const { actor } = ctx;
   const allowed =

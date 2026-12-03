@@ -4,7 +4,9 @@ import { createAuth, type Auth } from '@spectra/auth';
 import type { ServerConfig } from '@spectra/config';
 import {
   onCrossTenantAccess,
+  registerContactModels,
   registerCoreModels,
+  type ContactsDeps,
   type CoreModels,
   type TenancyDeps,
 } from '@spectra/core';
@@ -29,6 +31,7 @@ export interface Runtime {
   /** Client-IP header list as configured (5b R5/R9). */
   ipHeaders: string[];
   tenancy: TenancyDeps;
+  contacts: ContactsDeps;
 }
 
 const globalForRuntime = globalThis as unknown as {
@@ -61,6 +64,7 @@ async function createRuntime(): Promise<Runtime> {
     appName: 'spectra-web',
   });
   const models = registerCoreModels(conn);
+  const contactModels = registerContactModels(conn);
   if (config.APP_ENV !== 'production') await conn.syncIndexes();
   const db = conn.db as unknown as Db;
 
@@ -114,6 +118,14 @@ async function createRuntime(): Promise<Runtime> {
     },
   };
 
+  const contacts: ContactsDeps = {
+    conn,
+    core: models,
+    contacts: contactModels,
+    now: () => new Date(),
+    tokenKey,
+  };
+
   await db.collection('session_state').createIndex({ sessionId: 1 }, { unique: true });
   log.info({ whatsappProvider: config.WHATSAPP_PROVIDER }, 'web runtime ready');
   return {
@@ -128,6 +140,7 @@ async function createRuntime(): Promise<Runtime> {
     mailer: sink,
     ipHeaders,
     tenancy,
+    contacts,
   };
 }
 
