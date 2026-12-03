@@ -18,7 +18,12 @@ Core journeys for manual testing: J1 sign-up/onboarding (incl. MFA), J3 import, 
 | Skip links & landmarks | "Skip to main content"; `header`, `nav`, `main`, `aside` landmarks; one `h1` per page; heading hierarchy | 2.4.1, 1.3.1, 2.4.6 |
 | Names & roles | Radix/shadcn primitives with correct roles; icon-only buttons have accessible names; status badges expose text | 4.1.2, 1.1.1 |
 | Colour & contrast | Text ≥ 4.5:1, large text and UI components ≥ 3:1, in both themes; status never by colour alone (text + icon) | 1.4.3, 1.4.11, 1.4.1 |
-| Reflow & zoom | Usable at 320 CSS px width equivalent (400% zoom) and 200% text resize; tables switch to cards | 1.4.10, 1.4.4 |
+| Reflow & zoom | Two targets: WCAG reflow at 320 CSS px (400% zoom of 1280 px) with no two-dimensional scrolling except data tables/canvas, and the product target of 360 px physical width (NFR-010); 200% text resize; tables switch to cards | 1.4.10, 1.4.4 |
+| Hover/focus content | Popovers (ⓘ) and tooltips are dismissible (Escape), hoverable and persistent until dismissed; essential information is never only in a tooltip | 1.4.13 |
+| Page titles & route changes | Unique `<title>` per page ("Campaigns · Acme Retail · {brandName}"); on client-side navigation focus moves to the page `h1` and the new title is announced | 2.4.2, 2.4.3 |
+| Label in name | Visible button text is included at the start of the accessible name (e.g. icon+text buttons) | 2.5.3 |
+| Orientation | No orientation lock; inbox and wizards work in portrait and landscape | 1.3.4 |
+| Toasts with actions | Toasts that contain actions (Undo, View) stay until dismissed or for ≥ 20 s and pause on hover/focus; the action is also available elsewhere | 2.2.1 |
 | Text spacing | Layout tolerates increased letter/word/line spacing | 1.4.12 |
 | Forms | Visible labels; required marked in text; errors in text, linked with `aria-describedby`, error summary on submit; autocomplete attributes on auth fields; no CAPTCHA-only auth; paste allowed for passwords and codes | 3.3.1, 3.3.2, 3.3.3, 1.3.5, 3.3.8 (accessible authentication) |
 | Redundant entry | Wizards keep previously entered values; no re-entry in multi-step flows | 3.3.7 |

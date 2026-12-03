@@ -77,7 +77,7 @@ Account (any org)                              /account/profile, /account/securi
 - **Desktop (≥ 1024 px):** left sidebar (collapsible to icons) + top bar. Top bar: org switcher, global search (contacts and conversations the role may see), notifications bell, wallet chip (balance, roles with wallet view), help, avatar menu.
 - **Tablet (768–1023 px):** sidebar collapsed to icons by default.
 - **Mobile (< 768 px):** top bar with menu button opening a drawer; inbox uses a single-pane list → conversation flow; tables become stacked cards.
-- **Global banners** stack under the top bar, most severe first: org suspended, subscription past due / suspended, outstanding balance, number restricted/disconnected, low balance, environment notice ("Test mode: messages go to the simulator"; PLAT-004).
+- **Global banners** stack under the top bar, most severe first: org suspended, organization scheduled for deletion (owner: "Cancel deletion"), subscription past due / suspended, outstanding balance, number restricted/disconnected, low balance, environment notice ("Test mode: messages go to the simulator"; PLAT-004).
 
 ### 3.2 Sidebar by role (✓ visible)
 
@@ -93,7 +93,7 @@ Account (any org)                              /account/profile, /account/securi
 | Reports | ✓ | ✓ | ✓ | ✓ (inbox) | | ✓ |
 | Billing | ✓ | ✓ (view) | ✓ (balance only) | | ✓ (balance only) | ✓ |
 | Developers (R2) | ✓ | ✓ | | | ✓ | |
-| Settings | ✓ | ✓ | (team list view) | (team list view) | (team list view) | (team list view) |
+| Settings | ✓ | ✓ | view only (org, WhatsApp, team list) | view only (org, WhatsApp, team list) | view only (org, WhatsApp, team list) | view only (org, WhatsApp, team list) |
 
 Derived mechanically from PERMISSION_MATRIX; the UI reads the same matrix data as the server (`authz/matrix.ts`) so they cannot drift. UI hiding is cosmetic; the server enforces (SEC-001).
 
@@ -119,21 +119,24 @@ Derived mechanically from PERMISSION_MATRIX; the UI reads the same matrix data a
 
 | Domain | System state → label (badge tone) |
 |---|---|
-| Message | queued → Queued (neutral) · submitted → Sent to WhatsApp (info) · sent → Sent (info) · delivered → Delivered (success) · read → Read (success) · failed → Failed (danger, with reason) · unknown → **Outcome unknown** (warning, "We're confirming with WhatsApp") · failed_unreconciled → **Not confirmed** (warning, "No confirmation received; you were not charged") |
-| Campaign | draft → Draft · pending_approval → Waiting for approval · approved → Approved · scheduled → Scheduled (with time + timezone) · (display-only, while the launch job holds the launch lock; not an SM-001 state) → Preparing · running → Sending · paused → Paused (with reason) · completed → Completed, settling charges · financially_closed → Closed · cancelled → Cancelled · failed → Failed · failed_insufficient_funds → Not started: insufficient balance · failed_missed → Not started: missed start time |
+| Message | queued → Queued (neutral) · submitted → Accepted by WhatsApp (info) · sent → Sent (info) · delivered → Delivered (success) · read → Read (success) · failed → Failed (danger, with reason) · unknown → **Outcome unknown** (warning, "We're confirming with WhatsApp") · failed_unreconciled → **Not confirmed** (warning, "Not charged so far. If WhatsApp later confirms delivery, it will be charged.") |
+| Campaign | draft → Draft · pending_approval → Waiting for approval · approved → Approved · scheduled → Scheduled (with time + timezone) · paused before start → Paused (scheduled) · (display-only, while the launch job holds the launch lock; not an SM-001 state) → Preparing · running → Sending · paused → Paused (with reason) · completed → Completed, settling charges · financially_closed → Closed (completed / cancelled / failed, showing the prior outcome) · cancelled → Cancelled, settling charges (until financially closed) · failed → Failed · failed_insufficient_funds → Not started: insufficient balance · failed_missed → Not started: missed start time |
 | Template | draft · pending → In review · approved · rejected (reason) · paused · disabled · category changed (TPL-008 notice) |
-| Payment / order | created/attempted → Awaiting payment · paid → Payment received, crediting · credited → Credited · expired → Expired · failed → Failed · refund_pending → Refund in progress · partially_refunded / refunded · disputed → Disputed |
-| Subscription | pending_payment → Payment required · active → Active · past_due → Payment overdue (grace ends DD-MM-YYYY) · suspended → Suspended · cancelled → Cancelled |
-| Media | pending_upload → Uploading · quarantined/scanning → Checking file · available → Ready · rejected → Rejected (reason) |
+| Payment order (SM-005) | created / attempted → Awaiting payment · paid → Payment received, processing · credited → **Credited** (recharge) or **Subscription activated** (subscription order) · expired → Expired · failed → Failed |
+| Payment (SM-009) | created / authorized → Awaiting confirmation (never shown as success) · captured → Payment received · failed → Failed · refund_pending → Refund in progress · partially_refunded → Partly refunded · refunded → Refunded · disputed → Disputed by your bank · won → Dispute closed in your favour (returns to prior label) · lost → Dispute lost (charged back) |
+| Subscription | pending_payment → Payment required · active → Active (plus "Cancels on DD-MM-YYYY" when cancel at period end is set) · past_due → Payment overdue (grace ends DD-MM-YYYY) · suspended → Suspended · cancelled → Cancelled |
+| Media | pending_upload → Uploading · expired → Upload not completed · quarantined/scanning → Checking file · available → Ready · rejected → Rejected (reason) · deleted → Deleted |
+| Membership / invitation | invited → Invitation sent · active → Active · suspended → Suspended · removed → Removed · expired → Invitation expired · revoked → Invitation revoked |
+| Organization | active · suspended → Suspended (banner) · pending_deletion → Scheduled for deletion on DD-MM-YYYY (banner with "Cancel deletion" for owner) |
 | Number | connected · restricted (reason) · disconnected; quality: High/Medium/Low/Unknown |
 
-Colour is never the only signal: each badge has text and an icon (ACCESSIBILITY_PLAN §3).
+Colour is never the only signal: each badge has text and an icon (ACCESSIBILITY_PLAN §3). In compact places (message ticks, list rows) success states may use icons with accessible names, but **non-success states (Failed, Outcome unknown, Not confirmed, warnings) always show visible text**, because touch devices have no hover.
 
 ### 4.3 Money display (ADR-010)
 - Format `₹1,00,000.00` (en-IN). Integers from the API are converted only for display.
 - Wallet chip and wallet page show four amounts with plain-language names: **Available**, **Reserved for sending**, **On hold** (refunds/disputes), **Amount owed** (outstanding; only shown when > 0, red banner, "Sending is paused until this is cleared").
-- Estimates: "Estimated cost ₹2,450.00 (excl. GST) · price list of 01-01-2027" with an info popover explaining reservation and settlement.
-- GST shown separately wherever a payment is made (BR-023); placeholder rate clearly marked in non-production builds.
+- Estimates: "Estimated cost ₹2,464.00 from your credits · price list of 01-01-2027" with an info popover explaining reservation and settlement. Message prices are paid from credits; no GST is added when credits are spent.
+- GST is shown separately only where money is paid (recharge, subscription; BR-023), with the placeholder rate clearly marked in non-production builds. The exact wording of tax statements on estimates and receipts ("GST was applied at recharge" or other) is **NEEDS LEGAL REVIEW** (U-02) and kept in one message catalogue entry so it can change without redesign.
 
 ### 4.4 Time display
 - All times in the org timezone with the zone abbreviation on scheduling screens: "05-12-2026 10:00 IST". Relative times ("3 min ago") in lists, absolute time on hover/focus and in details.
@@ -146,7 +149,7 @@ Colour is never the only signal: each badge has text and an icon (ACCESSIBILITY_
 | Simple confirm | Pause campaign, resolve conversation, delete draft | Dialog with consequence sentence + primary action named for the action ("Pause campaign") |
 | Money confirm | Launch campaign, send billable message from inbox, recharge, test send | Summary panel: recipients, estimate, balance after reservation, pricing date; checkbox not required; button "Reserve ₹X and launch" |
 | Destructive confirm | Cancel campaign, delete template/media/contact, remove member, erase contact | Dialog listing what is lost and what cannot be undone ("Messages already sent cannot be recalled", BR-021); type the name for erase and org deletion |
-| Re-auth | AUTH-010 list (ownership transfer, privileged role grants, MFA reset, email change, number disconnect, data export, API keys, admin money actions, pricing activation, break-glass) | Modal asking password + TOTP; valid 5 min; the original action continues after success |
+| Re-auth | Exactly the AUTH-010 list (ownership transfer, org deletion, granting owner/admin/billing_manager/developer, MFA reset, email change, wallet adjustment, refund, pricing activation, API key creation, webhook secret rotation, **tenant** data export (not contact or report exports), break-glass, number disconnect) | Modal asking password + TOTP; valid 5 min; the original action continues after success |
 
 ### 4.6 Forms
 - Labels always visible (no placeholder-only labels); required fields marked with text "(required)".
@@ -195,8 +198,12 @@ Stepper with persistent checklist (also shown as a card on the Overview until co
 - **Three-pane desktop:** conversation list (filters: Open / Pending / Resolved, Assigned to me / Unassigned / All; search) · conversation thread · contact side panel (consent per scope, opt-out badge, tags, notes, assignment).
 - **List item:** contact name and phone (support agents may see contacts that are in conversations, PERMISSION_MATRIX), last message preview, time, unread count, assignee avatar, **window timer** ("Window open: 3 h 12 m left" / "Window closed").
 - **Thread:** messages grouped by day; outbound status ticks with text labels on focus/hover; failed messages show reason and a "Retry as new message" only for definitively failed ones (never for unknown); internal notes visually distinct (yellow surface, "Internal note — not sent to customer", INBOX-005); system events (assigned, resolved, opted out) inline.
-- **Composer:** when the window is open: text, emoji, attach (library or upload), quick replies (`/` shortcut). When closed: text input disabled with the reason, "Send template" button opening a template picker with variable form and preview. Billable sends show "Estimated cost ₹0.88" before send; if balance insufficient or owed > 0, the send button is disabled with the reason and a link to Billing (roles with access) or "Ask your billing manager".
-- **Opt-out awareness:** banner in thread when the contact opted out: "This contact opted out of messages. You can reply only if they message you." Marketing templates hidden in the picker for opted-out contacts (INBOX-008, §4.1).
+- **Composer:** Reply / Internal note toggle (clearly labelled, note mode changes the composer surface colour). When the window is open: text, emoji, attach (library or upload), quick replies (`/` shortcut). When closed: text input disabled with the reason, "Send template" button opening a template picker with variable form and preview.
+- **Inbox cost pattern (single pattern, BILL-029):** every send shows an inline estimate next to the Send button before sending: free-form replies "Up to ₹0.xx from credits (often free within WhatsApp's monthly allowance)"; templates "₹0.88 from credits". The Send button reads "Send" (no extra dialog) because amounts are small and the estimate is already visible; the money-confirm dialog (§4.5) is used only for campaign launches, test sends and recharges.
+- **Disabled send reasons** (each as visible text + fix link where the role can act): org suspended; subscription payment required / suspended (BR-011); WhatsApp number disconnected or restricted; amount owed > 0; insufficient available balance; outside the window (templates only); template not allowed for this contact (below); live mode off in this environment (simulator note instead).
+- **Opt-out and consent awareness (INBOX-008, §4.1):** banner in thread when the contact opted out: "This contact opted out. You can reply only after they message you." The template picker evaluates SRS §4.1 **per template category scope**: templates whose scope is opted out, suppressed or without opt-in (marketing and utility alike) are shown disabled with the reason ("No utility consent recorded"); authentication templates are not offered in the inbox (contact-requested OTP is an R2 API flow) and never to BSUID-only contacts. The same filter applies to "Send template" from the contact profile (MSG-009).
+- **Assignment by role:** owners/admins see "Assign to…" (any agent); support agents see only "Assign to me" / "Unassign" (PERMISSION_MATRIX).
+- **Quick replies management (INBOX-006, Should):** `/app/inbox/quick-replies`: list, create, edit, delete (OWN/ADM); support agents can search and use them only.
 - **Collision awareness (Should):** "Priya is viewing" / "Priya replied 1 min ago" indicator (INBOX-010).
 - **Realtime:** new messages appear without reload (SSE); connection lost → small "Reconnecting…" status; fallback polling.
 - **Mobile:** list → thread navigation, contact panel as a sheet.
@@ -205,7 +212,7 @@ Stepper with persistent checklist (also shown as a card on the Overview until co
 ### 5.5 Contacts (J3, CRM-*)
 - **List:** search (phone prefix, name), filter by tag, group, consent status, created date, last inbound; columns: name, phone (or "WhatsApp user ID only" badge for BSUID-only contacts, CRM-016), tags, consent summary icons per scope, last inbound. Bulk: add tag, add to group, delete (OWN/ADM/MKT).
 - **Create/edit:** phone with country selector defaulting to org country, E.164 preview and validation message; name; email; language; custom fields; tags. Duplicate phone → message with link to the existing contact (409, CRM-002).
-- **Detail:** profile, consent history timeline (scope, status, source, actor, evidence), "Record consent" and "Record opt-out" actions (OWN/ADM/MKT; SUP opt-out and customer-stated opt-in), conversations, campaign history, "Send template" (MSG-009, permitted roles). "Erase contact" in a danger zone (OWN/ADM), typed confirmation, explains what is kept (hashed opt-out, minimal consent evidence).
+- **Detail:** profile, consent history timeline (scope, status, source, actor, evidence), "Record consent" and "Record opt-out" actions (OWN/ADM/MKT; SUP opt-out and customer-stated opt-in), conversations, campaign history, "Send template" (MSG-009; roles OWN/ADM/MKT/SUP per the PERMISSION_MATRIX row added in CR-005; template list filtered per §4.1 as in 5.4). "Erase contact" in a danger zone (OWN/ADM), typed confirmation, explains what is kept (hashed opt-out, minimal consent evidence).
 - **Import wizard** (async, CRM-003/005): 1) Upload CSV (≤ 10 MB, drag-and-drop; file type and size checked) → 2) Map columns (auto-detect phone/name; custom fields; preview first 5 rows) → 3) **Consent declaration** (source, scopes, date, or map a consent column; warning that rows without consent are ineligible for business-initiated messages) → 4) Duplicate policy (skip / update) → 5) Preview counts (valid, invalid, in-file duplicates, existing, over quota → blocking error before commit) → 6) Confirm → progress page with live counts → summary + "Download error report" (available 7 days).
 - **Export** (CRM-012): async; notification when ready; link valid 15 minutes; marketers only when the org setting allows (D-027).
 - **Groups and segments:** segment builder with AND-combined filter rows (field, operator, value) and live preview count (CRM-006).
@@ -217,6 +224,7 @@ Stepper with persistent checklist (also shown as a card on the Overview until co
 - **Submit:** confirmation; status moves to In review; rejected → reason shown with "Edit and resubmit".
 - **Category changed notice** (TPL-008): banner on the template and on affected campaigns: "WhatsApp changed this template to Marketing on 03-12-2026. Campaigns using it are paused. Marketing consent is now required and the price changed."
 - **Delete:** blocked with a list of scheduled/running campaigns using it (TPL-007).
+- **Imported templates (TPL-006, Should):** templates synced from the WABA show a "Synced from WhatsApp (read-only)" badge; "Edit as new draft" creates an editable copy.
 
 ### 5.7 Campaigns (J5, CAM-*)
 - **List:** name, state badge, number, template, scheduled/started time, progress (sent/delivered), reserved vs settled amount; filters by state.
@@ -227,16 +235,26 @@ Stepper with persistent checklist (also shown as a card on the Overview until co
   4. *Review & cost:* **eligibility breakdown** (eligible; excluded by reason: no consent for category, opted out, suppressed, invalid, duplicate, missing variable, BSUID-only for authentication, quota) with "Download excluded list"; **cost estimate** (eligible × price, pricing version date, excl. GST), **available balance and shortfall** with "Recharge" link (CAM-002/003).
   5. *Schedule:* send now or schedule (date/time in org timezone, ≥ 5 min ahead).
   6. *Approval* (when enabled): "Submit for approval" instead of launch; approver sees the same review page with Approve / Reject (comment) (CAM-004).
-- **Launch confirmation:** "Reserve ₹2,450.00 and start sending to 2,800 contacts? Messages that are sent cannot be recalled." (BR-021). After confirm: state "Preparing" (202 launch job) → "Sending".
-- **Live view / report** (`/app/campaigns/{id}`): progress bar and counters updated ≤ 5 s (CAM-007): queued, sent to WhatsApp, sent, delivered, read, failed, **outcome unknown**, excluded; money panel: reserved, settled, released, "still held for messages awaiting confirmation"; actions Pause / Resume / Cancel with confirmations; pause reason banner (e.g. "Paused: subscription payment overdue", "Paused: template category changed", "Paused: daily sending limit reached, resumes tomorrow 00:00 IST"). After completion: "Completed — settling charges (412 messages awaiting delivery confirmation)" until financially closed. Export CSV (REPORT-002). Failure breakdown by reason.
+- **Shortfall handling (CAM-006):** with "Send now", a shortfall blocks launch ("Recharge or reduce the audience"); for a scheduled start or approval submission it is a warning only ("Funds are reserved at the start time; if the balance is still short then, the campaign will not start").
+- **Launch confirmation:** "Reserve ₹2,464.00 and start sending to 2,800 contacts? Messages that are sent cannot be recalled." (BR-021).
+- **Paused-campaign warnings:** 48 h before the CAM-017 auto-cancel, a banner and notification: "This campaign will be cancelled on DD-MM-YYYY HH:MM IST and its unused reservation returned. Resume or cancel now."
+- **Resume after template category change (TPL-008):** resume opens a review panel: new category, eligibility recomputed (newly excluded counts), old vs new price per message, additional amount to reserve and shortfall; "Re-price and resume" (progress shown while re-pricing runs; insufficient funds keep the campaign paused with "Re-pricing needs ₹X more").
+- **Role gating:** OWN/ADM/MKT see edit/launch actions (MKT launch only if approved or approval disabled); approvers (OWN/ADM) see Approve/Reject; billing managers see campaigns read-only with costs and no action buttons. After confirm: state "Preparing" (202 launch job) → "Sending".
+- **Live view / report** (`/app/campaigns/{id}`): progress bar and counters updated ≤ 5 s (CAM-007). Counters are **mutually exclusive current states** of the snapshot recipients and always add up to the snapshot total shown beside them: excluded, queued (not yet sent), accepted by WhatsApp, sent, delivered, read, failed, **outcome unknown**, not confirmed; money panel: reserved, settled, released, "still held for messages awaiting confirmation"; actions Pause / Resume / Cancel with confirmations; pause reason banner (e.g. "Paused: subscription payment overdue", "Paused: template category changed", "Paused: daily sending limit reached, resumes tomorrow 00:00 IST"). After completion: "Completed — settling charges (412 messages awaiting delivery confirmation)" until financially closed. Export CSV (REPORT-002). Failure breakdown by reason.
 - **Scheduled campaign:** shows start time + timezone, "Edit" (returns to draft) and "Cancel"; warning that funds are reserved at start time and the campaign will not start if the balance is insufficient (CAM-006).
 - **Test send (Should):** up to 5 org members' verified numbers, shows cost.
+
+### 5.7a Reports `/app/reports` (REPORT-001…005)
+- **Tabs:** Overview (same KPIs as 5.3 for a chosen period), **Usage & spend** (REPORT-003: by day and by category; columns: messages, settled amount, reserved (still held) amount; stacked bar chart with a data-table alternative and text summary), **Campaigns** (list with per-campaign outcome counts and spend), **Inbox** (open, resolved, first-response time; the only tab support agents see).
+- Period and timezone selector; all figures from authoritative records; "Outcome unknown" and pending always separate (REPORT-005); localisation per REPORT-004.
+- **Export CSV** (REPORT-002): OWN/ADM/MKT all report types; BIL spend reports only; SUP none; async for large exports, audited, CSV-injection safe.
+- States: empty period ("No messages in this period"), loading skeletons, partial data notice while archives are queried.
 
 ### 5.8 Media library `/app/media` (MEDIA-*)
 - Grid/list toggle; filters by category, type, status; usage references ("Used by 2 templates").
 - **Upload:** drag-and-drop or picker; category select; client-side pre-check of type/size against category and WhatsApp limits (images 5 MB, audio/video 16 MB, documents 100 MB); progress bar; then status "Checking file" (quarantine/scan) → "Ready" or "Rejected: file type does not match its content". Never shows a preview of unscanned files (BR-026).
 - Preview modal for ready assets (images, video, audio player, document icon + download via authorized route).
-- Delete with reference check (blocked list) (MEDIA-010).
+- Delete with reference check (blocked list) (MEDIA-010). Owners/admins can delete any asset; marketers only assets they uploaded (others show the delete action disabled with the reason); support agents cannot delete.
 - Storage quota bar (MEDIA-009).
 
 ### 5.9 Billing (J7, J8, BILL-*)
@@ -244,16 +262,21 @@ Stepper with persistent checklist (also shown as a card on the Overview until co
 - **Recharge `/app/billing/recharge`:** amount input (₹, min ₹500, max configurable) with quick picks (₹500, ₹1,000, ₹5,000); summary: credit amount, GST (rate from config, marked provisional), total payable; "Pay ₹X" opens Razorpay Checkout (test mode badge). Result page polls the order: "Payment received, crediting…" → "₹X credited" (or "We're confirming your payment. This can take a few minutes; you don't need to pay again." for delayed confirmation, FS-03). Never shows success before `credited`.
 - **Ledger `/app/billing/ledger`:** table with date, type (plain names: Recharge, Reserved for campaign X, Released, Charged for messages, Refund, Adjustment…), amount (+/−), available after, reference link; filters; export CSV (BILL-018).
 - **Subscription:** plan, status badge, current period, next renewal date, "Pay renewal" (creates renewal order, ADR-009), reminders, cancel (owner, effective at period end, with consequences listed: sending stops at period end; wallet balance handling per policy, BILL-028).
-- **Payments:** orders/payments with statuses; receipt download (non-tax receipt in R1, BILL-026); refund request form (OWN/BIL) with refundable amount shown (unreserved available, none while owed > 0).
+- **Payments:** orders/payments with statuses; receipt download (non-tax receipt in R1, BILL-026); refund request form (OWN/BIL) choosing the original payment and showing: refundable from wallet (min of unreserved available and that payment's remaining credit amount; none while an amount is owed), the proportional GST that would be refunded with it, and the total refund to the payment method, marked NEEDS LEGAL REVIEW (BILL-019).
+- **Role gating on billing pages:** Recharge, low-balance threshold and refund request are visible only to OWN/BIL; admins see the wallet and ledger read-only; marketers and developers see balance only (chip); subscription cancel is owner-only.
 
 ### 5.10 Settings
 - **Organization:** name, timezone, default country code, logo (public category upload), business hours (Should) (TEN-008).
 - **WhatsApp `/app/settings/whatsapp`:** connect button (Embedded Signup in Meta mode; simulator flow in mock mode, clearly labelled); connected number card: display number, verified name, status, quality, portfolio messaging limit, throughput, last synced, "Sync now"; disconnect (re-auth, consequences: running and scheduled campaigns pause) (WA-003/009/010).
 - **Team:** members table (name, email, role, status, MFA status, last active); invite (email + role; role options limited by TEN-004: admins see only Marketer and Support agent); change role/suspend/remove with the same restrictions; pending invitations with resend/revoke; ownership transfer (owner, re-auth) (TEN-003…006).
+- **Team, member actions (AUTH-012):** owners see "Reset MFA" for other members (re-auth; member must re-enrol at next login). An owner who lost MFA uses recovery codes or contacts platform support (admin procedure with a 24 h delay, shown in 5.11).
+- **Security policy (owner, AUTH-004):** "Require MFA for all members" toggle with the count of members who will be forced to enrol.
+- **Custom fields:** create (OWN/ADM/MKT), delete only OWN/ADM (shown disabled with the reason for marketers).
+- **Read-only settings for other roles:** marketers, support agents, developers and billing managers can open Organization and WhatsApp settings in view-only mode (no edit controls), matching the 👁 cells in PERMISSION_MATRIX.
 - **Compliance:** opt-out and opt-in keywords (defaults STOP, UNSUBSCRIBE / START), optional opt-out confirmation reply, campaign approval on/off, marketer export permission (owner only) (CRM-009, CAM-004, U-19).
 - **Audit log:** filterable list (actor, action, target, date), export (OWN/ADM) (AUDIT-002).
 - **Data:** tenant export (owner, re-auth, PRIV-005, Should), organization deletion (owner, re-auth, 30-day pending period with cancel, blocked reasons listed: amount owed, open dispute, open reservations) (TEN-010, BILL-028).
-- **Account:** profile, password change, MFA (regenerate recovery codes), active sessions with revoke, email change flow (AUTH-011), notification preferences.
+- **Account:** profile, password change, MFA (regenerate recovery codes), active sessions with revoke, email change flow (AUTH-011), notification preferences, **delete my account** (AUTH-014, Should; blocked with an explanation while the user is the sole owner of any org).
 
 ### 5.11 Platform admin `/admin` (ADMIN-*)
 - Distinct visual frame (dark header with "Platform admin" label) so admins always know they are in the privileged area; 30-minute idle timeout warning (AUTH-009).
@@ -263,6 +286,7 @@ Stepper with persistent checklist (also shown as a card on the Overview until co
 - **Refunds and adjustments:** queue with request details, refundable amount checks, approve/reject with reason; adjustments with reason + ticket + re-auth; dual-approval status when above threshold (BILL-019/020).
 - **Reconciliation:** cases list (kind, tenant, expected vs actual, age), detail with notes and resolution actions (ADMIN-007).
 - **Operations:** queue depths, DLQ counts with replay, webhook backlog, provider error rates, Razorpay webhook failure alert (ADMIN-008).
+- **Owner MFA reset (AUTH-012):** tenant detail action "Reset owner MFA" requiring an identity-verification checklist, reason, re-auth; shows "Takes effect on DD-MM-YYYY HH:MM (24 h delay); owner notified by email; can be cancelled until then".
 - **Plans, flags, branding:** forms with audit trail.
 
 ### 5.12 Error and system pages

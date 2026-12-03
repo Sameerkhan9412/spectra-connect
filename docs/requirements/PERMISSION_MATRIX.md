@@ -52,6 +52,7 @@
 | Launch / schedule / pause / resume / cancel | ✅ | ✅ | ⚙ | ❌ | ❌ | ❌ | ⚙ Marketer: launch only if approved or approval disabled |
 | **Inbox** view conversations | ✅ | ✅ | ❌ | ⚙ | ❌ | ❌ | ⚙ Support: all org conversations (assignment-only visibility is an R2 option) |
 | Reply / send media / template in inbox | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ | Billable messages show cost |
+| Send a template to one contact from the contact profile (MSG-009) | ✅ | ✅ | ✅ | ⚙ | ❌ | ❌ | ⚙ Support: only contacts they can view (in conversations). Templates filtered per SRS §4.1. Added in CR-005 |
 | Assign to others | ✅ | ✅ | ❌ | ⚙ | ❌ | ❌ | ⚙ Support: self-assign and unassign only |
 | Notes, resolve / reopen | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ | |
 | Quick replies manage | ✅ | ✅ | ❌ | 👁 | ❌ | ❌ | |
