@@ -14,6 +14,8 @@ export class ClamAvScanner implements Scanner {
     private readonly port: number,
     private readonly timeoutMs = 30_000,
     private readonly chunkSize = 64 * 1024,
+    /** Must not exceed clamd's StreamMaxLength (default 25 MB; raise it to 100 MB for documents). */
+    readonly maxBytes = 25 * 1024 * 1024,
   ) {}
 
   scan(data: Buffer): Promise<ScanVerdict> {

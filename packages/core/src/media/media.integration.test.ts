@@ -28,7 +28,9 @@ import { seedSyntheticPricing } from '../billing/pricing';
 import { balancesOf, type BillingDeps } from '../billing/wallet';
 import { createCampaignDeps } from '../campaigns/factory';
 import { registerContactModels } from '../contacts/models';
-import { eraseContact, recordOptIn, type ContactsDeps } from '../contacts/service';
+import { createContact, eraseContact, recordOptIn, type ContactsDeps } from '../contacts/service';
+import { createCampaign, launchCampaign } from '../campaigns/service';
+import { getCampaign } from '../campaigns/views';
 import { runWithContext, systemTenantContext, type RequestContext } from '../context';
 import { createJobHandlers } from '../jobs/handlers';
 import { registerOutboxModel, runDueEvents, type OutboxModel } from '../jobs/outbox';
@@ -79,12 +81,8 @@ let waDeps: WhatsAppDeps;
 let billing: BillingDeps;
 let deps: InboxDeps;
 let media: MediaDeps;
-const storage = new MockMediaStorage(
-  memoryMockMediaStore(),
-  'media-test-secret-000000',
-  '/u',
-  () => clock,
-);
+const memStore = memoryMockMediaStore();
+const storage = new MockMediaStorage(memStore, 'media-test-secret-000000', '/u', () => clock);
 let clock: Date;
 const APP_SECRET = 'test-meta-app-secret-5h-not-real';
 const box = createSecretBox({ id: 't1', key: randomBytes(32) });
@@ -611,5 +609,103 @@ describe('media pipeline (MEDIA-001…012)', () => {
     await as('m5', org, () => deleteTemplate(waDeps, { templateId: t2.templateId }));
     await drain();
     await as('m5', org, () => deleteMedia(media, img.id));
+  });
+
+  it('5h review regressions: no overwrite after the scan, integrity re-check, marketers see the library only, header media failures pause campaigns', async () => {
+    const { org, ids } = await readyOrg('m6');
+    await addMember(org, 'm6', 'mk6', 'marketer');
+    // 5h-S01: the signed fields cannot replace a scanned file.
+    const img = await upload('m6', org, 'header.png', PNG);
+    expect(
+      await storage.acceptUpload(img.intent.fields, Buffer.concat([PNG, Buffer.from('x')])),
+    ).toEqual({ ok: false, reason: 'exists' });
+    // 5h-S08: fields must be exactly the signed set.
+    const partial = { ...img.intent.fields };
+    delete (partial as Record<string, string | undefined>).allowed_formats;
+    expect((await storage.acceptUpload(partial, PNG)).ok).toBe(false);
+    // 5h-S03: marketers cannot read conversation files.
+    await inbound(ids, '919876543290', 'photo');
+    const p = metaInboundMediaPayload({
+      wabaId: ids.wabaId,
+      phoneNumberId: ids.phoneNumberId,
+      from: '919876543290',
+      id: 'wamid.R6',
+      mediaId: 'media.p6',
+      kind: 'image',
+      at: clock,
+    });
+    const b = Buffer.from(JSON.stringify(p));
+    await ingestMetaWebhook(waDeps, b, signMetaBody(b, APP_SECRET));
+    await drain();
+    const inboundAsset = (await sys(org, () =>
+      media.media.MediaAsset.findOne({ organizationId: org, category: 'inbound' }).lean(),
+    ))!;
+    expect(await code(as('mk6', org, () => listMedia(media, { category: 'inbound' })))).toBe(
+      'FORBIDDEN',
+    );
+    expect(
+      await code(as('mk6', org, () => readMediaContent(media, inboundAsset._id.toString()))),
+    ).toBe('NOT_FOUND');
+    expect(
+      (await as('mk6', org, () => listMedia(media, {}))).assets.every(
+        (a) => a.category === 'library',
+      ),
+    ).toBe(true);
+    // 5h-B01 + 5h-S01: the stored file changes after its scan → a campaign using it as header
+    // media pauses (funds stay reserved, nothing stuck), and the file is re-scanned.
+    const t = await as('m6', org, () =>
+      createTemplate(waDeps, {
+        name: 'promo_hdr6',
+        language: 'en',
+        category: 'utility',
+        header: { type: 'image', mediaRef: img.id },
+        body: 'Hi {{1}}',
+        examples: ['A'],
+      }),
+    );
+    await as('m6', org, () => submitTemplate(waDeps, { templateId: t.templateId }));
+    await drain();
+    for (const phone of ['+919876543291', '+919876543292']) {
+      const { contactId } = await as('m6', org, () =>
+        createContact(contacts, { phone, name: 'C', tags: ['vip'] }),
+      );
+      await as('m6', org, () =>
+        recordOptIn(contacts, {
+          contactId,
+          data: { scopes: ['utility'], source: 'manual', evidenceNote: 'Form' },
+        }),
+      );
+    }
+    const number = await sys(org, () => wa.WhatsAppNumber.findOne({ organizationId: org }).lean());
+    const { id: campaignId } = await as('m6', org, () =>
+      createCampaign(deps.c, {
+        name: 'Header promo',
+        numberId: number!._id.toString(),
+        templateId: t.templateId,
+        audience: { tags: ['vip'] },
+        variableMapping: [{ source: 'name', fallback: 'there' }],
+      }),
+    );
+    const doc = (await assetDoc(org, img.id))!;
+    const stored = (await memStore.get(doc.publicId))!;
+    await memStore.put({ ...stored, data: Buffer.concat([PNG, Buffer.from('tampered')]) });
+    expect(await code(as('m6', org, () => readMediaContent(media, img.id)))).toBe('CONFLICT');
+    await drain(); // re-scan of the changed file
+    expect((await assetDoc(org, img.id))!.status).toBe('available');
+    await memStore.put({ ...stored, data: Buffer.concat([PNG, Buffer.from('again')]) });
+    await as('m6', org, () => launchCampaign(deps.c, campaignId, { mode: 'now' }));
+    await drain();
+    const v = await as('m6', org, () => getCampaign(deps.c, campaignId));
+    expect(v.status).toBe('paused');
+    expect(v.report.states).toMatchObject({ queued: 2, delivered: 0 }); // waiting, not stuck
+    const dispatching = await sys(org, () =>
+      deps.c.campaigns.CampaignRecipient.countDocuments({
+        organizationId: org,
+        state: 'dispatching',
+      }),
+    );
+    expect(dispatching).toBe(0);
+    expect(BigInt(v.report.money!.reservedPaise)).toBeGreaterThan(0n);
+    expect((await wallet(org)).reserved).toBeGreaterThan(0n);
   });
 });

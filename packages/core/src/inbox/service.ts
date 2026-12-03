@@ -802,6 +802,13 @@ export async function sendReply(deps: InboxDeps, input: unknown) {
       filename: `${a.originalName.replace(/\.[a-z0-9]{1,5}$/i, '')}.${a.ext}`,
     };
   }
+  // 5h-B07: WhatsApp audio messages carry no caption [VERIFY]; the text goes separately.
+  if (media?.kind === 'audio' && d.text) {
+    throw new AppError(
+      'VALIDATION_FAILED',
+      'Audio files are sent without text. Send the text separately.',
+    );
+  }
   // BR-007: replies inside a window the contact opened stay allowed even after an opt-out.
   return queueSend(deps, ctx!, {
     org,
@@ -1054,7 +1061,7 @@ export async function runSingleSend(
     }).lean();
     const blocker = await sendBlocker(deps, org, msg.numberId, contact);
     if (blocker) {
-      await failAndRelease(deps, ctx, org, msg._id, resId, `blocked:${blocker.reason}`);
+      await failAndRelease(deps, ctx, org, msg._id, resId, `blocked:${blocker.reason}`, true);
       return;
     }
     // 5g-S07: consent and the service window are checked again right before sending.
@@ -1066,7 +1073,7 @@ export async function runSingleSend(
         msg.templateRef.category,
       );
       if (why) {
-        await failAndRelease(deps, ctx, org, msg._id, resId, `blocked:${why}`);
+        await failAndRelease(deps, ctx, org, msg._id, resId, `blocked:${why}`, true);
         return;
       }
     } else if (msg.conversationId) {
@@ -1075,7 +1082,7 @@ export async function runSingleSend(
         organizationId: org,
       }).lean();
       if (!windowState(cv, deps.c.now()).open) {
-        await failAndRelease(deps, ctx, org, msg._id, resId, 'blocked:window_closed');
+        await failAndRelease(deps, ctx, org, msg._id, resId, 'blocked:window_closed', true);
         return;
       }
     }
@@ -1103,7 +1110,9 @@ export async function runSingleSend(
           _id: msg.templateRef.id,
           organizationId: org,
         }).lean();
-        const h = tpl?.definition.header;
+        // 5h-B05: a deleted template is never sent without its header.
+        if (!tpl) throw new PermanentJobError('template no longer exists');
+        const h = tpl.definition.header;
         if (h && h.type !== 'text') {
           if (!h.mediaRef || !deps.c.media) throw new PermanentJobError('header media missing');
           header = {
@@ -1122,7 +1131,7 @@ export async function runSingleSend(
       }
     } catch (err) {
       if (err instanceof PermanentJobError || attempt >= MAX_SEND_ATTEMPTS) {
-        await failAndRelease(deps, ctx, org, msg._id, resId, 'media_unavailable');
+        await failAndRelease(deps, ctx, org, msg._id, resId, 'media_unavailable', true);
         return;
       }
       throw err; // transient: the outbox retries
@@ -1253,10 +1262,17 @@ async function failAndRelease(
   messageId: Types.ObjectId,
   resId: Types.ObjectId,
   code: string,
+  /** 5h-B03: before the claim, only a message no run has claimed may be failed. */
+  preClaim = false,
 ) {
   await moneyTxn(deps.c.billing, async (session) => {
     const m = await deps.c.campaigns.Message.findOneAndUpdate(
-      { _id: messageId, organizationId: org, status: 'queued' },
+      {
+        _id: messageId,
+        organizationId: org,
+        status: 'queued',
+        ...(preClaim ? { 'dispatch.attemptAt': trusted({ $exists: false }) } : {}),
+      },
       {
         $set: {
           status: 'failed',

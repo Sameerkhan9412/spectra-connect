@@ -53,6 +53,8 @@ export type ScanVerdict =
 /** Pluggable malware scanner (MEDIA-004, ADR-008). Errors never mean "clean" (fail-closed). */
 export interface Scanner {
   readonly name: 'mock' | 'clamav';
+  /** Largest file the scanner accepts; larger files are rejected, never passed (5h-S11). */
+  readonly maxBytes?: number;
   scan(data: Buffer): Promise<ScanVerdict>;
 }
 

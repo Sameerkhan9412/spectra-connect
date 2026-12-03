@@ -28,6 +28,8 @@ export interface MockObject {
 export interface MockMediaStore {
   get(publicId: string): Promise<MockObject | null>;
   put(obj: MockObject): Promise<void>;
+  /** Stores only when nothing exists under the public ID (5h-S01: uploads never overwrite). */
+  insert(obj: MockObject): Promise<boolean>;
   delete(publicId: string): Promise<void>;
 }
 
@@ -36,6 +38,11 @@ export function memoryMockMediaStore(): MockMediaStore {
   return {
     get: (id) => Promise.resolve(m.get(id) ?? null),
     put: (o) => (m.set(o.publicId, { ...o }), Promise.resolve()),
+    insert: (o) => {
+      if (m.has(o.publicId)) return Promise.resolve(false);
+      m.set(o.publicId, { ...o });
+      return Promise.resolve(true);
+    },
     delete: (id) => (m.delete(id), Promise.resolve()),
   };
 }
@@ -91,6 +98,16 @@ export class MockMediaStorage implements MediaStorage {
     data: Buffer,
   ): Promise<{ ok: true } | { ok: false; reason: string }> {
     const { signature, ...rest } = fields;
+    // 5h-S08: exactly the signed field set, each well-formed.
+    const keys = Object.keys(rest).sort().join(',');
+    if (keys !== 'allowed_formats,public_id,resource_type,timestamp,type')
+      return { ok: false, reason: 'fields' };
+    if (
+      !/^[A-Za-z0-9_/-]{1,200}$/.test(rest.public_id!) ||
+      !['image', 'video', 'raw'].includes(rest.resource_type!) ||
+      rest.type !== 'authenticated'
+    )
+      return { ok: false, reason: 'fields' };
     const expected = signFields(rest, this.secret);
     const given = Buffer.from(signature ?? '', 'hex');
     const want = Buffer.from(expected, 'hex');
@@ -104,13 +121,14 @@ export class MockMediaStorage implements MediaStorage {
     const allowed = (rest.allowed_formats ?? '').split(',').filter(Boolean);
     const format = allowed.find((ext) => FORMATS[ext]?.sniff === sniffed);
     if (!format) return { ok: false, reason: 'format' };
-    await this.store.put({
+    // 5h-S01: a signed upload never replaces a stored (possibly already scanned) object.
+    const stored = await this.store.insert({
       publicId: rest.public_id!,
-      resourceType: (rest.resource_type as ResourceType) ?? 'raw',
+      resourceType: rest.resource_type as ResourceType,
       format,
       data,
     });
-    return { ok: true };
+    return stored ? { ok: true } : { ok: false, reason: 'exists' };
   }
 
   async getAsset(publicId: string): Promise<StoredAssetInfo | null> {

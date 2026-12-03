@@ -90,6 +90,8 @@ export class CloudinaryStorage implements MediaStorage {
       public_id: input.publicId,
       type: 'authenticated',
       allowed_formats: input.allowedFormats.join(','),
+      // 5h-S01: a re-post of the signed fields must never replace a scanned file.
+      overwrite: 'false',
       timestamp: this.ts(),
       ...(input.notificationUrl ? { notification_url: input.notificationUrl } : {}),
     };
@@ -151,9 +153,22 @@ export class CloudinaryStorage implements MediaStorage {
       throw new MediaProviderError(`Cloudinary download failed (${res.status})`, res.status >= 500);
     const declared = Number(res.headers.get('content-length') ?? '0');
     if (declared > maxBytes) throw new MediaProviderError('object too large', false);
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > maxBytes) throw new MediaProviderError('object too large', false);
-    return buf;
+    // 5h-S07: counted while reading, so an unannounced large body is cut off early.
+    const reader = (res.body as ReadableStream<Uint8Array> | null)?.getReader();
+    if (!reader) return Buffer.alloc(0);
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel();
+        throw new MediaProviderError('object too large', false);
+      }
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks);
   }
 
   async delete(publicId: string, resourceType: ResourceType): Promise<void> {

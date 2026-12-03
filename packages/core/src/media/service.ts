@@ -21,6 +21,7 @@ import {
 import { Types, type ClientSession, type Connection } from 'mongoose';
 import { z } from 'zod';
 import { recordAudit } from '../audit';
+import { decide } from '../authz/matrix';
 import { assertCan } from '../authz/policy';
 import type { CampaignModels } from '../campaigns/models';
 import {
@@ -87,7 +88,7 @@ export const CATEGORY_FORMATS: Readonly<Record<MediaCategory, readonly string[]>
 const INTENT_TTL_MS = 60 * 60_000; // MEDIA-011
 const SCAN_ALERT_MS = 60 * 60_000; // MEDIA-011
 const PROVIDER_MEDIA_TTL_MS = 29 * 24 * 3600_000; // M16: 30 days, minus a day of safety
-const MAX_OPEN_INTENTS_PER_USER = 30;
+const MAX_OPEN_INTENTS_PER_USER = 10; // 5h-S04/S05: also bounds the quota race
 const LIVE_STATUSES: MediaStatus[] = ['pending_upload', 'quarantined', 'available'];
 
 const STATUS_LABEL: Record<MediaStatus, string> = {
@@ -123,8 +124,16 @@ export function maxBytesFor(deps: MediaDeps, ext: string) {
 /** Support agents see conversation files only (PERMISSION_MATRIX: media.view ⚙). */
 const AGENT_CATEGORIES: MediaCategory[] = ['attachment', 'inbound'];
 
+/**
+ * Categories a role may see. 5h-S03: conversation files (received and sent attachments) only for
+ * roles with inbox access; others (e.g. marketers) see the library only.
+ */
 function viewerCategories(ctx: RequestContext | undefined): MediaCategory[] | null {
-  return ctx?.tenant?.role === 'support_agent' ? AGENT_CATEGORIES : null;
+  const role = ctx?.tenant?.role;
+  if (!role) return ['library'];
+  if (role === 'support_agent') return AGENT_CATEGORIES;
+  if (decide(role, 'inbox.view').kind === 'deny') return ['library'];
+  return null;
 }
 
 export async function storageUsage(deps: MediaDeps, org: Types.ObjectId) {
@@ -133,6 +142,9 @@ export async function storageUsage(deps: MediaDeps, org: Types.ObjectId) {
       $match: {
         organizationId: org,
         status: trusted({ $in: LIVE_STATUSES }),
+        // 5h-S04: files customers send are not counted, so outside senders cannot fill the
+        // quota and block the team's uploads (they are tracked in storage usage reports).
+        category: trusted({ $ne: 'inbound' }),
       },
     },
     { $group: { _id: null, used: { $sum: '$bytes' } } },
@@ -276,7 +288,9 @@ export async function confirmUpload(deps: MediaDeps, assetId: string) {
   if (!info) throw new AppError('CONFLICT', 'The upload has not arrived yet. Please try again.');
   const max = maxBytesFor(deps, a.ext);
   let reason: string | null = null;
-  if (info.format !== a.ext) reason = 'File type does not match its content';
+  // 5h-S02: the same signed fields posted to another resource type are refused (and deleted).
+  if (await strayCopies(deps, a)) reason = 'Unexpected upload';
+  else if (info.format !== a.ext) reason = 'File type does not match its content';
   else if (info.bytes > max || info.bytes === 0) reason = 'File is too large or empty';
   else if (info.deliveryType === 'upload') reason = 'File was not stored privately';
   if (!reason) {
@@ -340,6 +354,56 @@ export async function confirmUpload(deps: MediaDeps, assetId: string) {
     { maxAttempts: 10, baseBackoffMs: 10, maxBackoffMs: 200 },
   );
   return mediaStatus(deps, assetId);
+}
+
+const RESOURCE_TYPES = ['image', 'video', 'raw'] as const;
+
+async function strayCopies(deps: MediaDeps, a: MediaAssetDoc) {
+  if (deps.storage.name === 'mock') return false; // the mock keys objects by public ID only
+  for (const rt of RESOURCE_TYPES) {
+    if (rt !== a.resourceType && (await deps.storage.getAsset(a.publicId, rt))) return true;
+  }
+  return false;
+}
+
+/**
+ * 5h-S01: the bytes read from storage must be the bytes that were scanned. A mismatch puts the
+ * file back into quarantine (re-scanned) and raises an alert; the content is never used.
+ */
+async function verifiedDownload(deps: MediaDeps, a: MediaAssetDoc): Promise<Buffer | null> {
+  const data = await deps.storage.download(a.publicId, a.resourceType, maxBytesFor(deps, a.ext));
+  const digest = createHash('sha256').update(data).digest('hex');
+  if (a.sha256 && digest === a.sha256) return data;
+  const now = deps.now();
+  deps.log?.error(
+    { alert: 'media.integrity_mismatch', assetId: a._id.toString() },
+    'stored file differs from the scanned file; back to quarantine',
+  );
+  await withTxn(deps.conn, async (session) => {
+    const r = await deps.media.MediaAsset.updateOne(
+      { _id: a._id, organizationId: a.organizationId, status: 'available' },
+      {
+        $set: { status: 'quarantined', 'scan.nextAt': now, 'scan.since': now },
+        $unset: { sha256: 1, 'scan.verdict': 1 },
+        $inc: { version: 1 },
+      },
+      { session },
+    );
+    if (r.modifiedCount === 1) {
+      await enqueue(
+        deps.outbox,
+        session,
+        {
+          type: 'media.scan',
+          organizationId: a.organizationId,
+          dedupKey: `media.scan:${a._id.toString()}:${a.scan.attempts}:recheck`,
+          payload: { organizationId: a.organizationId.toString(), assetId: a._id.toString() },
+        },
+        now,
+      );
+    }
+  });
+  return null;
 }
 
 async function expireIntent(deps: MediaDeps, a: MediaAssetDoc) {
@@ -444,7 +508,8 @@ export async function readMediaContent(deps: MediaDeps, assetId: string) {
   const cats = viewerCategories(ctx);
   if (!a || (cats && !cats.includes(a.category))) throw new AppError('NOT_FOUND', 'File not found');
   if (a.status !== 'available') throw new AppError('CONFLICT', 'This file is not available');
-  const data = await deps.storage.download(a.publicId, a.resourceType, maxBytesFor(deps, a.ext));
+  const data = await verifiedDownload(deps, a);
+  if (!data) throw new AppError('CONFLICT', 'This file is being checked again');
   const info = FORMATS[a.ext]!;
   return { data, mime: info.mime, kind: info.kind, filename: `${stem(a.originalName)}.${a.ext}` };
 }
@@ -512,7 +577,10 @@ export async function deleteMedia(deps: MediaDeps, assetId: string) {
       {
         action: 'media.deleted',
         target: { kind: 'media', id: id.toString() },
-        diff: { name: a.originalName, category: a.category },
+        diff: {
+          category: a.category,
+          ...(a.category === 'library' ? { name: a.originalName } : {}),
+        },
       },
       session,
       now,
@@ -527,6 +595,10 @@ export async function deleteStoredObject(deps: MediaDeps, org: Types.ObjectId, a
   if (!a || a.storageDeleted) return;
   if (!['rejected', 'expired', 'deleted'].includes(a.status)) return;
   await deps.storage.delete(a.publicId, a.resourceType);
+  if (deps.storage.name !== 'mock') {
+    for (const rt of RESOURCE_TYPES)
+      if (rt !== a.resourceType) await deps.storage.delete(a.publicId, rt);
+  }
   await deps.media.MediaAsset.updateOne(
     { _id: a._id, organizationId: org },
     { $set: { storageDeleted: true }, $inc: { version: 1 } },
@@ -640,6 +712,11 @@ export async function runScan(
       await reject(deps, a, 'File type does not match its content', ctx);
       return;
     }
+    // 5h-S11: files larger than the scanner accepts are rejected, never passed or left stuck.
+    if (deps.scanner.maxBytes !== undefined && data.length > deps.scanner.maxBytes) {
+      await reject(deps, a, 'File too large to check for malware', ctx);
+      return;
+    }
     let verdict;
     try {
       verdict = await deps.scanner.scan(data);
@@ -658,7 +735,7 @@ export async function runScan(
           $inc: { 'scan.attempts': 1, version: 1 },
         },
       );
-      deps.log?.error({ assetId, signature: verdict.signature }, 'malware detected in upload');
+      deps.log?.error({ assetId, malwareName: verdict.signature }, 'malware detected in upload');
       await reject(deps, a, 'Malware detected', ctx);
       return;
     }
@@ -813,7 +890,8 @@ export async function providerMediaIdFor(
     (p) => p.numberId.equals(numberId) && p.expiresAt.getTime() > now.getTime() + 3600_000,
   );
   if (cached) return cached.mediaId;
-  const data = await deps.storage.download(a.publicId, a.resourceType, maxBytesFor(deps, a.ext));
+  const data = await verifiedDownload(deps, a);
+  if (!data) throw new PermanentJobError('media changed after its scan');
   const info = FORMATS[a.ext]!;
   const { mediaId } = await deps.provider.uploadMedia(acc, {
     data,
@@ -948,6 +1026,15 @@ export async function ingestInboundMedia(
       if (!again) throw err;
       asset = again;
     }
+    // 5h-S06: an erasure that ran meanwhile removed the message's media reference: drop the file.
+    const still = await deps.campaigns.Message.findOne(
+      { _id: msg._id, organizationId: org },
+      { mediaId: 1 },
+    ).lean();
+    if (!still?.mediaId) {
+      if (msg.contactId) await eraseContactMedia(deps, org, msg.contactId);
+      return;
+    }
     await linkInbound(deps, org, msg._id, asset, info.kind);
   });
 }
@@ -1024,6 +1111,7 @@ export async function eraseContactMedia(
             deletedAt: now,
             deletedBy: 'system:erasure',
             originalName: 'file',
+            providerMedia: [],
           },
           $unset: { intentExpiresAt: 1 },
           $inc: { version: 1 },

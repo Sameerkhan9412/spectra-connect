@@ -67,6 +67,20 @@ export function mongoMockMediaStore(conn: Connection): MockMediaStore {
         { upsert: true },
       );
     },
+    async insert(o) {
+      try {
+        await M.create({
+          _id: o.publicId,
+          resourceType: o.resourceType,
+          format: o.format,
+          data: o.data,
+        });
+        return true;
+      } catch (err) {
+        if ((err as { code?: number }).code === 11000) return false;
+        throw err;
+      }
+    },
     async delete(publicId) {
       await M.deleteOne({ _id: publicId });
     },

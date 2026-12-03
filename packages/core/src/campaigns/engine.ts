@@ -595,7 +595,12 @@ export async function runBatch(
         continue;
       }
       attempted++;
-      await sendOne(deps, c, r, lease, { template, number, acc, category }, ctx);
+      const outcome = await sendOne(deps, c, r, lease, { template, number, acc, category }, ctx);
+      if (outcome === 'media_failed') {
+        // 5h-B01: header media cannot be prepared: pause (funds stay reserved, recoverable by
+        // resume or cancel); this row and the rest of the batch go back to pending below.
+        break;
+      }
       await new Promise((res) => setTimeout(res, minIntervalMs));
     }
     // Batched releases for exclusions (T4). 5f-B05: only rows this batch still owns are released.
@@ -794,12 +799,29 @@ async function sendOne(
   let header: { type: 'image' | 'video' | 'document'; mediaId: string } | undefined;
   const h = refs.template.definition.header;
   if (h && h.type !== 'text') {
-    if (!h.mediaRef || !deps.media) throw new Error('template header media is not available');
-    header = {
-      type: h.type,
-      mediaId: await deps.media.providerMediaId(org, h.mediaRef, refs.number._id, accRef),
-    };
+    // 5h-B01: never throw out of the batch (that stranded claimed rows and the run job). A
+    // missing file pauses the campaign; a transient upload error is retried briefly, then pauses.
+    let reason: string | null = null;
+    if (!h.mediaRef || !deps.media) reason = 'media_unavailable';
+    for (let i = 0; !reason && !header; i++) {
+      try {
+        header = {
+          type: h.type,
+          mediaId: await deps.media!.providerMediaId(org, h.mediaRef!, refs.number._id, accRef),
+        };
+      } catch (err) {
+        if (err instanceof PermanentJobError) reason = 'media_unavailable';
+        else if (i >= 2) reason = 'media_upload_failed';
+        else await new Promise((res) => setTimeout(res, 1000 * 2 ** i));
+      }
+    }
+    if (reason) {
+      await pauseWith(deps, c, reason, ctx);
+      return 'media_failed' as const;
+    }
   }
+  // 5h-B02: the lease is checked against the time after the (possibly slow) media upload.
+  const fenceNow = deps.now();
   // Persist the attempt BEFORE the provider call, fenced on a live lease. The delivery-wait
   // deadline is set now as well, so a crash at any later point is caught by the deadline sweep
   // (5f-B03). A reused message gets the current line's billing snapshot (BILLING_DESIGN §4.3/6).
@@ -809,10 +831,13 @@ async function sendOne(
       organizationId: org,
       dispatchLeaseId: lease,
       state: 'dispatching',
-      dispatchLeaseUntil: trusted({ $gt: now }),
+      dispatchLeaseUntil: trusted({ $gt: fenceNow }),
     },
     {
-      $set: { messageId: msg._id, 'line.deadlineAt': new Date(now.getTime() + DELIVERY_WAIT_MS) },
+      $set: {
+        messageId: msg._id,
+        'line.deadlineAt': new Date(fenceNow.getTime() + DELIVERY_WAIT_MS),
+      },
       $inc: { version: 1 },
     },
   );

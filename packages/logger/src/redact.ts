@@ -14,6 +14,8 @@ const SECRET_KEYS = new Set([
   'refreshtoken',
   'secret',
   'apikey',
+  'apisecret',
+  'cloudinaryurl',
   'authorization',
   'cookie',
   'signature',
