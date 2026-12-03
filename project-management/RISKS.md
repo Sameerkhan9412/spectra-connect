@@ -1,6 +1,6 @@
 # Risk Register
 
-Last updated: 02-12-2026 (Phase 2; provider facts verified, see `docs/architecture/PROVIDER_FACTS.md`). Severity = likelihood × impact. Linked requirement and decision IDs refer to the SRS and PHASE0_DECISIONS.
+Last updated: 03-12-2026 (Phase 4 foundation). Severity = likelihood × impact. Linked requirement and decision IDs refer to the SRS and PHASE0_DECISIONS.
 
 | ID | Risk | Likelihood | Impact | Severity | Mitigation | Linked | Owner | Status |
 |---|---|---|---|---|---|---|---|---|
@@ -24,3 +24,7 @@ Last updated: 02-12-2026 (Phase 2; provider facts verified, see `docs/architectu
 | R18 | Free Redis tiers unsuitable for BullMQ (Redis Cloud free: no TLS, 100 ops/s; Upstash free: 500K commands/month vs idle polling) | High | Dev interruptions; possible small spend | Medium | ADR-006 / G2-2: Upstash free with tuned polling and quota alert, or approved local install / paid plan; MongoDB holds all pending state | NFR-013 | DevOps | Open |
 | R19 | Fast-moving Meta platform changes (BSUIDs since 04-2026, portfolio-level limits since 10-2025, Embedded Signup v4, pricing changes 10-2026) | High | Rework; broken integration | Medium | Adapter isolation (WA-001); provider facts stored as dated configuration; re-verification before Phase 6 and production; CRM-016, TPL-008 added | WA-001, CRM-016, TPL-008 | Architect | Open |
 | R20 | Meta template reclassification (utility → marketing) changes consent eligibility and price mid-campaign | Medium | Policy breach or under-reservation | Medium | TPL-008 auto-pause, re-eligibility and re-pricing on resume; BR-025 | TPL-008 | Product | Open |
+| R21 | ESLint 9 is out of upstream support; Next.js ESLint plugins (react, jsx-a11y) do not yet support ESLint 10 | Certain | Dev tooling only; no runtime exposure | Low | Stay on latest 9.39.x; `pnpm audit` in CI; move to ESLint 10 when eslint-config-next supports it | SEC-007 | Dev | Open |
+| R22 | Supply-chain: very new package versions (several dependencies published the same day) | Medium | Malicious or broken release | Medium | `minimumReleaseAge` 7 days, allow-listed install scripts, lockfile, audit; narrow documented exceptions only for security patches (cross-spawn) | SEC-007 | Dev | Mitigated |
+| R23 | BullMQ 6 made ioredis an optional peer and changed its client API | Low | Integration surprises in Phase 5 | Low | ioredis 5 pinned explicitly; queue code covered by integration tests against Redis in CI | ADR-013 | Dev | Open |
+| R24 | Windows 260-character path limit breaks `pnpm --filter` (task-run-state files) in deeply nested checkouts | Medium | Commands fail in long paths (seen in the independent clone check) | Low | Keep checkouts at short paths; optionally enable Windows long paths (system setting, approval required); CI runs on Linux | — | Dev | Open |

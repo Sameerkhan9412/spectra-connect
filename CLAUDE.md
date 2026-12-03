@@ -24,4 +24,8 @@ Multi-tenant WhatsApp CPaaS SaaS (working title). The governing configuration an
 SRS requirement rows use the format `| ID | Rel | Pri | Requirement | Acceptance criterion | Stories | Verify |`, with IDs like `BILL-011`. Never reuse or renumber IDs. Mark external provider facts [VERIFY] and legal items [NEEDS LEGAL REVIEW].
 
 ## Environment notes
-Windows Server 2022 with PowerShell 5.1 (no `&&`). Node 24. pnpm is not enabled yet (authorized for Phase 4 via Corepack). Docker is not used for dev. MongoDB Atlas and cloud Redis free tiers are used for dev (D-012). Run Python with `-I`.
+Windows Server 2022 with PowerShell 5.1 (no `&&`). Node 24. Docker is not used for dev. MongoDB Atlas Free and Upstash Redis free are used for dev (D-012, D-030), with credentials only in git-ignored `.env.local`. Run Python with `-I`.
+
+**Every PowerShell session:** run `. .\scripts\dev-env.ps1` first. It puts a project-local pnpm shim (Corepack, no global change) on PATH, disables Turborepo/Next.js telemetry and keeps Playwright browsers inside node_modules. Then use `pnpm verify` (all checks), `pnpm test`, `pnpm --filter @spectra/web test:e2e`. See README.md.
+
+Code conventions: TypeScript strict; extensionless relative imports; money only as bigint paise via `@spectra/billing-math`; operator filters built in code wrapped with `trusted()` from `@spectra/database` (connections use `sanitizeFilter`); logs via `@spectra/logger` (redaction); never `console`. Project reviewer agents live in `.claude/agents/` (security-reviewer, billing-integrity-reviewer, test-runner).
