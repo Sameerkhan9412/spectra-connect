@@ -30,6 +30,8 @@ export interface TenantContext {
   membershipId: Types.ObjectId;
   /** Org policy "require MFA for all members" (AUTH-004). */
   requireMfaForAll?: boolean;
+  /** TEN-009: a suspended organization is read-only (plus billing). */
+  organizationStatus?: string;
 }
 
 export interface RequestContext {

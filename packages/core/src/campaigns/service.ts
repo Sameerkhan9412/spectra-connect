@@ -1,4 +1,5 @@
 import { trusted } from '@spectra/database';
+import { assertFeature } from '../admin/flags';
 import { defineStateMachine } from '@spectra/shared-types';
 import { AppError } from '@spectra/shared-types';
 import { Types, type ClientSession } from 'mongoose';
@@ -484,6 +485,13 @@ export async function launchCampaign(deps: CampaignDeps, id: string, input: unkn
     constraints: { approved_or_approval_off: () => !approvalOn || c0?.status === 'approved' },
   });
   const c = c0!;
+  // PLAT-002: a feature switched off by the platform blocks launches (after authorization).
+  await assertFeature(
+    deps.conn,
+    'campaigns',
+    c.organizationId,
+    (await findLiveSubscription(deps.billing, c.organizationId))?.planCode,
+  );
   if (approvalOn && c.status !== 'approved') {
     throw new AppError('CONFLICT', 'This campaign needs approval before it can be launched');
   }

@@ -48,3 +48,7 @@ export * from './media/models';
 export * from './media/service';
 export * from './media/factory';
 export * from './media/adapters';
+export * from './admin/models';
+export * from './admin/flags';
+export * from './admin/service';
+export * from './reports/service';

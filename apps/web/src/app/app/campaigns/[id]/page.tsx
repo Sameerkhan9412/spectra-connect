@@ -1,4 +1,5 @@
 import {
+  decide,
   getCampaign,
   listGroups,
   listNumbers,
@@ -34,7 +35,25 @@ export default async function CampaignPage({ params }: { params: Promise<{ id: s
     throw err;
   }
   if (!EDITABLE.includes(view.status) || view.preparing || !view.can.edit) {
-    return <LiveView initial={view} />;
+    // REPORT-002: CSV export for people allowed to export campaign reports.
+    const canExport =
+      decide(r.ctx.tenant!.role, 'reports.export').kind === 'allow' && !view.preparing;
+    return (
+      <>
+        {canExport && (
+          <p className="mb-3 text-right">
+            <a
+              href={`/api/campaigns/${view.id}/export`}
+              className="rounded-lg border border-border px-3 py-1.5 text-sm font-semibold"
+              download
+            >
+              Download report (CSV)
+            </a>
+          </p>
+        )}
+        <LiveView initial={view} />
+      </>
+    );
   }
   const [numbers, templates, groups, segments] = await runWithContext(r.ctx, () =>
     Promise.all([

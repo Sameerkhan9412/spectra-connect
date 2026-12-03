@@ -59,6 +59,20 @@ async function loadCampaignSys(deps: CampaignDeps, org: Types.ObjectId, id: stri
   }).lean();
 }
 
+/** TEN-009: an organization suspension pauses its scheduled and running campaigns. */
+export async function pauseCampaignsForSuspension(
+  deps: CampaignDeps,
+  organizationId: Types.ObjectId,
+  ctx: RequestContext,
+): Promise<number> {
+  const active = await deps.campaigns.Campaign.find({
+    organizationId,
+    status: trusted({ $in: ['running', 'scheduled'] }) as unknown as 'running',
+  }).lean();
+  for (const c of active) await pauseWith(deps, c, 'org_suspended', ctx);
+  return active.length;
+}
+
 async function pauseWith(deps: CampaignDeps, c: CampaignDoc, reason: string, ctx: RequestContext) {
   await moneyTxn(deps.billing, async (session) => {
     const res = await deps.campaigns.Campaign.updateOne(

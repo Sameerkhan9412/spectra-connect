@@ -5,6 +5,9 @@ import {
   createBillingDeps,
   createCampaignDeps,
   createInboxDeps,
+  registerAdminModels,
+  runWithContext,
+  type AdminDeps,
   createMediaAdapters,
   createMediaDeps,
   ensureDefaultPlan,
@@ -52,6 +55,7 @@ export interface Runtime {
   campaigns: CampaignDeps;
   inbox: InboxDeps;
   media: MediaDeps;
+  admin: AdminDeps;
   /** Mock storage (development and test only) for the mock upload route; null otherwise. */
   mockMedia: ReturnType<typeof createMediaAdapters>['mock'];
   /** GET handshake token for the webhook endpoint (WA-006). */
@@ -191,6 +195,41 @@ async function createRuntime(): Promise<Runtime> {
   const inbox = createInboxDeps(whatsapp, campaigns, {
     allowSimulation: config.APP_ENV === 'development' || config.APP_ENV === 'test',
   });
+  // Platform admin console (5i). Owners are told by email about suspensions and support access.
+  const admin: AdminDeps = {
+    conn,
+    core: models,
+    admin: registerAdminModels(conn),
+    billing,
+    campaigns,
+    wa: waModels,
+    outbox,
+    now: () => new Date(),
+    dualApprovalPaise: BigInt(config.ADMIN_DUAL_APPROVAL_PAISE),
+    log,
+    notifyOwners: async (organizationId, subject) => {
+      const owners = await runWithContext(
+        { actor: { kind: 'system', job: 'membership-directory' }, correlationId: 'notify-owners' },
+        () =>
+          models.Membership.find({
+            organizationId,
+            role: 'organization_owner',
+            status: 'active',
+          })
+            .setOptions({ crossTenant: 'owner notification' })
+            .lean(),
+      );
+      const ids = owners.map((o) => o.userId).filter((i) => ObjectId.isValid(i));
+      const users = await db
+        .collection('user')
+        .find({ _id: { $in: ids.map((i) => new ObjectId(i)) } }, { projection: { email: 1 } })
+        .toArray();
+      for (const u of users) {
+        if (typeof u.email === 'string')
+          await sink.send({ to: u.email, subject, url: `${config.APP_BASE_URL}/app` });
+      }
+    },
+  };
   const adapters = createMediaAdapters(config, conn, tokenKey);
   const media = createMediaDeps(whatsapp, campaigns, inbox, {
     storage: adapters.storage,
@@ -232,6 +271,7 @@ async function createRuntime(): Promise<Runtime> {
     inbox,
     media,
     mockMedia: adapters.mock,
+    admin,
     webhookVerifyToken: secret(config, 'META_WEBHOOK_VERIFY_TOKEN'),
   };
 }

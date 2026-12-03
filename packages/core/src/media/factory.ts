@@ -31,6 +31,7 @@ export function createMediaDeps(
     media: registerMediaModels(wa.conn),
     wa: wa.wa,
     campaigns: c.campaigns,
+    billing: c.billing,
     outbox: wa.outbox,
     storage: opts.storage,
     scanner: opts.scanner,

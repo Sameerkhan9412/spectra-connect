@@ -27,6 +27,8 @@ const NAV: {
   action: Action;
   icon: typeof InboxIcon;
   soon?: boolean;
+  /** Roles whose conditional access does not cover this page. */
+  hideFor?: string[];
 }[] = [
   { href: '/app', label: 'Overview', action: 'org.view', icon: ChartIcon },
   { href: '/app/inbox', label: 'Inbox', action: 'inbox.view', icon: InboxIcon },
@@ -48,6 +50,13 @@ const NAV: {
     label: 'Campaigns',
     action: 'campaigns.view',
     icon: MegaphoneIcon,
+  },
+  {
+    href: '/app/reports',
+    label: 'Reports',
+    action: 'reports.view',
+    icon: ChartIcon,
+    hideFor: ['support_agent'],
   },
   {
     href: '/app/billing',
@@ -74,7 +83,9 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const activeOrgId = r.ctx.tenant!.organizationId.toString();
   const active = orgs.find((o) => o.id === activeOrgId);
   const brand = serverConfig().BRAND_NAME;
-  const nav = NAV.filter((n) => decide(role, n.action).kind !== 'deny');
+  const nav = NAV.filter(
+    (n) => decide(role, n.action).kind !== 'deny' && !n.hideFor?.includes(role),
+  );
 
   return (
     <div className="flex min-h-screen flex-col">

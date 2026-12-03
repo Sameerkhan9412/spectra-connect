@@ -92,6 +92,8 @@ const serverSchema = z
     /** clamd host and port (SCANNER=clamav, ADR-008): a private, isolated container. */
     CLAMAV_HOST: z.string().min(1).optional(),
     CLAMAV_PORT: z.coerce.number().int().min(1).max(65535).default(3310),
+    /** Wallet adjustments above this (paise) need a second platform admin (U-06): ₹10,000. */
+    ADMIN_DUAL_APPROVAL_PAISE: z.coerce.number().int().min(0).default(1_000_000),
     /** Media storage per organization in MB (MEDIA-009). PLACEHOLDER until plans set it. */
     MEDIA_QUOTA_MB: z.coerce.number().int().min(1).max(1_000_000).default(1024),
     /** Port for the worker's liveness endpoint (optional). */

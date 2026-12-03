@@ -10,7 +10,8 @@
     "typecheck": "tsc -p tsconfig.json",
     "build": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "redis:check": "tsx src/scripts/redis-check.ts"
+    "redis:check": "tsx src/scripts/redis-check.ts",
+    "admin:grant": "tsx src/scripts/grant-admin.ts"
   },
   "dependencies": {
     "@spectra/config": "workspace:*",

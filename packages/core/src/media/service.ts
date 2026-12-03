@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { assertFeature } from '../admin/flags';
+import { findLiveSubscription } from '../billing/subscriptions';
+import type { BillingDeps } from '../billing/wallet';
 import { isDuplicateKeyError, trusted, withTxn } from '@spectra/database';
 import {
   extForMime,
@@ -49,6 +52,8 @@ export interface MediaDeps {
   media: MediaModels;
   wa: WhatsAppModels;
   campaigns: CampaignModels;
+  /** Plan lookups for feature flags (PLAT-002). */
+  billing?: BillingDeps;
   outbox: OutboxModel;
   storage: MediaStorage;
   scanner: Scanner;
@@ -209,6 +214,12 @@ export async function createUploadIntent(deps: MediaDeps, input: unknown) {
   const { actor, tenant } = assertCan(ctx, 'media.upload');
   const d = parse(intentInput, input);
   const org = tenant.organizationId;
+  await assertFeature(
+    deps.conn,
+    'media_uploads',
+    org,
+    deps.billing ? (await findLiveSubscription(deps.billing, org))?.planCode : undefined,
+  );
   if (d.category === 'library' && tenant.role === 'support_agent') {
     throw new AppError('FORBIDDEN', 'Support agents can attach files to conversations only');
   }

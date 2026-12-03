@@ -4,8 +4,8 @@
 |---|---|
 | Project | Spectra Connect (repo name `spectra-connect`, Spectra Technologies) |
 | Execution mode | Phase-wise (approval required at every gate) |
-| Current phase | 5 — Core features: increment **5h complete, awaiting approval** (media) |
-| Next step | 5i (after 5h approval) |
+| Current phase | 5 — Core features: increment **5i in progress** (admin + reporting) |
+| Next step | 5i checkpoint |
 | Last updated | 03-12-2026 |
 
 ## Stack baseline (D-020; final choices at Gate 2)
@@ -67,7 +67,8 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | 03-12-2026 | Phase 5e | Authorized (D-047); completed (commits `8cd8ef8`, `eeef78a`, `1c6ffea`, `913d0ee`); security review 9 and billing-integrity review 15 findings, all addressed or deferred with reasons; **approved** with proposed defaults (D-048) |
 | 03-12-2026 | Phase 5f | Authorized (D-048); completed (commits `4cc8ef1`, `dcf9f6a`, `a7a3055`); security review 12 and billing-integrity review 13 findings, all fixed, accepted or deferred with reasons; **approved** with proposed defaults (D-049) |
 | 03-12-2026 | Phase 5g | Authorized (D-049); completed (commits `cabbfd0`, `ec5ec2b`, `15be6fa`); security review 11 and billing-integrity review 10 findings, fixed or deferred with reasons; **approved** with proposed defaults (D-050) |
-| 03-12-2026 | Phase 5h | Authorized (D-050); completed (commits `bb758b3`, `912066c`); security review 12 and billing-integrity review 7 findings, fixed, accepted or deferred with reasons; **awaiting approval** |
+| 03-12-2026 | Phase 5h | Authorized (D-050); completed (commits `bb758b3`, `912066c`); security review 12 and billing-integrity review 7 findings, fixed, accepted or deferred with reasons; **approved** with proposed defaults (D-051) |
+| 03-12-2026 | Phase 5i | Authorized (D-051); in progress |
 
 ## Blocked / open
 - B2 / PG-1: partner-managed billing eligibility (production blocker)

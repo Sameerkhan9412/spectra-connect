@@ -3,6 +3,19 @@ import type { Actor, RequestContext, TenantContext } from '../context';
 import { decide, type Action } from './matrix';
 import { MFA_REQUIRED_ROLES } from './roles';
 
+const SUSPENDED_EXTRA = new Set<string>([
+  'wallet.view_balance',
+  'wallet.view_ledger',
+  'wallet.recharge',
+  'wallet.request_refund',
+  'subscription.pay',
+  'reports.export',
+  'org.data_export',
+]);
+function SUSPENDED_ALLOWED(action: Action): boolean {
+  return action.endsWith('.view') || SUSPENDED_EXTRA.has(action);
+}
+
 /** Re-auth window for sensitive actions (AUTH-010). */
 export const REAUTH_WINDOW_MS = 5 * 60 * 1000;
 
@@ -35,6 +48,15 @@ export function assertCan(
 
   if ((MFA_REQUIRED_ROLES.has(tenant.role) || tenant.requireMfaForAll) && !actor.mfaVerified) {
     throw new AppError('MFA_REQUIRED', 'Two-factor authentication is required for your role');
+  }
+
+  // TEN-009: a suspended organization keeps read access and its billing pages only.
+  if (tenant.organizationStatus === 'suspended' && !SUSPENDED_ALLOWED(action)) {
+    throw new AppError(
+      'FORBIDDEN',
+      'This organization is suspended. You can view data and manage billing only.',
+      { action, suspended: true },
+    );
   }
 
   const decision = decide(tenant.role, action);

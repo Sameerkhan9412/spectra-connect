@@ -160,6 +160,7 @@ export async function resolveTenant(
           role: membership.role,
           membershipId: membership._id,
           requireMfaForAll: org.settings.requireMfaForAll,
+          organizationStatus: org.status,
         },
         organizationStatus: org.status,
       };

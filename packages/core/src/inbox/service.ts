@@ -1,4 +1,5 @@
 import { isDuplicateKeyError, trusted } from '@spectra/database';
+import { assertFeature } from '../admin/flags';
 import { AppError } from '@spectra/shared-types';
 import {
   metaInboundTextPayload,
@@ -765,6 +766,12 @@ export async function sendReply(deps: InboxDeps, input: unknown) {
   const { actor, tenant } = assertCan(ctx, 'inbox.reply');
   const d = parse(replyInput, input);
   const org = tenant.organizationId;
+  await assertFeature(
+    deps.c.conn,
+    'inbox_replies',
+    org,
+    (await findLiveSubscription(deps.c.billing, org))?.planCode,
+  );
   const conv = await loadConversation(deps, org, d.conversationId);
   if (!windowState(conv, deps.c.now()).open) {
     throw new AppError(
@@ -924,6 +931,12 @@ export async function sendTemplate(deps: InboxDeps, input: unknown) {
   const ctx = currentContext();
   const d = parse(templateSendInput, input);
   const contact = await loadContactForSend(deps, ctx!, d.contactId);
+  await assertFeature(
+    deps.c.conn,
+    'inbox_replies',
+    ctx!.tenant!.organizationId,
+    (await findLiveSubscription(deps.c.billing, ctx!.tenant!.organizationId))?.planCode,
+  );
   const { actor, tenant } = {
     actor: ctx!.actor as Extract<RequestContext['actor'], { kind: 'user' }>,
     tenant: ctx!.tenant!,

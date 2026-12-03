@@ -1,6 +1,7 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
 import {
+  isPlatformAdmin,
   listMyOrganizations,
   MFA_REQUIRED_ROLES,
   resolveTenant,
@@ -28,6 +29,9 @@ export interface SessionInfo {
   name: string;
   emailVerified: boolean;
   twoFactorEnabled: boolean;
+  createdAt: Date;
+  /** Server-only: used to end the session row (never sent to the client). */
+  token: string;
   state: SessionStateDoc | null;
 }
 
@@ -73,6 +77,8 @@ export async function getSessionInfo(opts: { touch?: boolean } = {}): Promise<Se
     name: user.name,
     emailVerified: user.emailVerified,
     twoFactorEnabled: Boolean((user as { twoFactorEnabled?: boolean | null }).twoFactorEnabled),
+    createdAt: new Date(session.createdAt),
+    token: session.token,
     state,
   };
 }
@@ -151,6 +157,50 @@ export async function getRequestContext(opts: { touch?: boolean } = {}): Promise
   const needsMfa = MFA_REQUIRED_ROLES.has(resolved.tenant.role) || resolved.tenant.requireMfaForAll;
   if (needsMfa && !session.twoFactorEnabled) return { kind: 'mfa-required', session, ctx };
   return { kind: 'ready', session, ctx, organizationStatus: resolved.organizationStatus };
+}
+
+/** Platform admin sessions are shorter (AUTH-009 proposed defaults): 30 min idle, 12 h absolute. */
+export const ADMIN_IDLE_MS = 30 * 60 * 1000;
+export const ADMIN_ABSOLUTE_MS = 12 * 60 * 60 * 1000;
+
+export type AdminContextResult =
+  | { kind: 'anonymous' }
+  | { kind: 'not-admin' }
+  | { kind: 'mfa-required' }
+  | { kind: 'ready'; session: SessionInfo; ctx: RequestContext };
+
+/**
+ * Platform admin context (ADMIN-001): a signed-in user listed as an active platform admin, with
+ * two-factor authentication. Admin sessions end after 30 minutes idle or 12 hours. Callers show
+ * a 404 for `not-admin`, so the admin area is invisible to tenant users.
+ */
+export async function getAdminContext(): Promise<AdminContextResult> {
+  const session = await getSessionInfo();
+  if (!session) return { kind: 'anonymous' };
+  const rt = await getRuntime();
+  if (!(await isPlatformAdmin(rt.admin, session.userId))) return { kind: 'not-admin' };
+  const now = Date.now();
+  const lastSeen = (session.state?.lastSeenAt ?? session.createdAt).getTime();
+  if (now - session.createdAt.getTime() > ADMIN_ABSOLUTE_MS || now - lastSeen > ADMIN_IDLE_MS) {
+    await rt.db.collection('session').deleteOne({ token: session.token });
+    await rt.db.collection('session_state').deleteOne({ sessionId: session.sessionId });
+    rt.log.info({ reason: 'admin_session_timeout' }, 'admin session expired');
+    return { kind: 'anonymous' };
+  }
+  if (!session.twoFactorEnabled) return { kind: 'mfa-required' };
+  const h = await headers();
+  const ctx: RequestContext = {
+    actor: {
+      kind: 'platform_admin',
+      userId: session.userId,
+      sessionId: session.sessionId,
+      mfaVerified: true,
+      ...(session.state?.reauthAt ? { reauthAt: session.state.reauthAt } : {}),
+    },
+    correlationId: randomUUID(),
+    ...clientMeta(h, rt.ipHeaders),
+  };
+  return { kind: 'ready', session, ctx };
 }
 
 export async function setActiveOrganization(

@@ -1,0 +1,337 @@
+import { trusted } from '@spectra/database';
+import { AppError } from '@spectra/shared-types';
+import { Types } from 'mongoose';
+import { z } from 'zod';
+import { recordAudit } from '../audit';
+import { assertCan } from '../authz/policy';
+import { balancesOf, big } from '../billing/wallet';
+import type { CampaignDeps } from '../campaigns/deps';
+import { currentContext, type RequestContext } from '../context';
+
+/**
+ * Tenant reports (REPORT-001…005) from authoritative records: message statuses and settlement
+ * snapshots, the wallet, campaigns. Days follow the organization's timezone (REPORT-004);
+ * pending and unknown outcomes are reported separately and never counted as delivered (REPORT-005).
+ */
+
+const periodInput = z.strictObject({
+  days: z.union([z.literal(7), z.literal(30), z.literal(90)]).default(30),
+});
+
+/** Status buckets shown to users. */
+const BUCKET: Record<string, string> = {
+  queued: 'pending',
+  submitted: 'pending',
+  sent: 'sent',
+  delivered: 'delivered',
+  read: 'read',
+  failed: 'failed',
+  unknown: 'unknown',
+  failed_unreconciled: 'unknown',
+};
+
+async function orgTimezone(deps: CampaignDeps, org: Types.ObjectId) {
+  const o = await deps.core.Organization.findById(org, { timezone: 1 }).lean();
+  return o?.timezone ?? 'Asia/Kolkata';
+}
+
+function since(deps: CampaignDeps, days: number) {
+  return new Date(deps.now().getTime() - days * 24 * 3600_000);
+}
+
+const sumLong = (v: unknown) => big(v ?? 0n);
+
+/** REPORT-001: overview for a period. Support agents see message counts only (⚙ inbox metrics). */
+export async function overviewReport(deps: CampaignDeps, input: unknown = {}) {
+  const ctx = currentContext();
+  const { tenant } = assertCan(ctx, 'reports.view', {
+    constraints: { inbox_metrics_only: () => true },
+  });
+  const d = periodInput.parse(input);
+  const org = tenant.organizationId;
+  const metricsOnly = tenant.role === 'support_agent';
+  const rows = await deps.campaigns.Message.aggregate<{ _id: string; n: number; spend: unknown }>([
+    {
+      $match: {
+        organizationId: org,
+        direction: 'out',
+        createdAt: trusted({ $gte: since(deps, d.days) }),
+      },
+    },
+    {
+      $group: {
+        _id: '$status',
+        n: { $sum: 1 },
+        spend: {
+          $sum: {
+            $cond: [{ $eq: ['$billing.settlementState', 'settled'] }, '$billing.pricePaise', 0],
+          },
+        },
+      },
+    },
+  ]);
+  const counts: Record<string, number> = {
+    pending: 0,
+    sent: 0,
+    delivered: 0,
+    read: 0,
+    failed: 0,
+    unknown: 0,
+  };
+  let spend = 0n;
+  for (const r of rows) {
+    const b = BUCKET[r._id] ?? 'unknown';
+    counts[b] = (counts[b] ?? 0) + r.n;
+    spend += sumLong(r.spend);
+  }
+  const received = await deps.campaigns.Message.countDocuments({
+    organizationId: org,
+    direction: 'in',
+    createdAt: trusted({ $gte: since(deps, d.days) }) as unknown as Date,
+  });
+  const activeCampaigns = await deps.campaigns.Campaign.countDocuments({
+    organizationId: org,
+    status: trusted({
+      $in: ['launching', 'running', 'scheduled', 'paused'],
+    }) as unknown as 'running',
+  });
+  const wallet = metricsOnly
+    ? null
+    : await deps.billing.billing.Wallet.findOne({ organizationId: org }).lean();
+  const b = wallet ? balancesOf(wallet) : null;
+  return {
+    days: d.days,
+    timezone: await orgTimezone(deps, org),
+    sent: Object.values(counts).reduce((a, n) => a + n, 0),
+    counts,
+    received,
+    activeCampaigns,
+    money: metricsOnly
+      ? null
+      : {
+          spendPaise: spend.toString(),
+          availablePaise: (b?.available ?? 0n).toString(),
+          reservedPaise: (b?.reserved ?? 0n).toString(),
+          outstandingPaise: (b?.outstanding ?? 0n).toString(),
+        },
+  };
+}
+
+/** REPORT-003: usage and spend by day (org timezone) and category, settled vs still reserved. */
+export async function usageReport(deps: CampaignDeps, input: unknown = {}) {
+  const ctx = currentContext();
+  const { tenant } = assertCan(ctx, 'reports.view', {
+    constraints: { inbox_metrics_only: () => true },
+  });
+  if (tenant.role === 'support_agent')
+    throw new AppError('FORBIDDEN', 'You do not have permission to do this');
+  const d = periodInput.parse(input);
+  const org = tenant.organizationId;
+  const timezone = await orgTimezone(deps, org);
+  const rows = await deps.campaigns.Message.aggregate<{
+    _id: { day: string; category: string };
+    messages: number;
+    settled: unknown;
+    reserved: unknown;
+    released: number;
+  }>([
+    {
+      $match: {
+        organizationId: org,
+        direction: 'out',
+        'billing.category': trusted({ $exists: true }),
+        createdAt: trusted({ $gte: since(deps, d.days) }),
+      },
+    },
+    {
+      $group: {
+        _id: {
+          day: { $dateToString: { date: '$createdAt', format: '%d-%m-%Y', timezone } },
+          category: '$billing.category',
+        },
+        messages: { $sum: 1 },
+        settled: {
+          $sum: {
+            $cond: [{ $eq: ['$billing.settlementState', 'settled'] }, '$billing.pricePaise', 0],
+          },
+        },
+        reserved: {
+          $sum: {
+            $cond: [{ $eq: ['$billing.settlementState', 'none'] }, '$billing.pricePaise', 0],
+          },
+        },
+        released: { $sum: { $cond: [{ $eq: ['$billing.settlementState', 'released'] }, 1, 0] } },
+      },
+    },
+  ]);
+  const sortKey = (day: string) => day.split('-').reverse().join('');
+  const out = rows
+    .map((r) => ({
+      day: r._id.day,
+      category: r._id.category,
+      messages: r.messages,
+      settledPaise: sumLong(r.settled).toString(),
+      reservedPaise: sumLong(r.reserved).toString(),
+      released: r.released,
+    }))
+    .sort(
+      (a, b) =>
+        sortKey(b.day).localeCompare(sortKey(a.day)) || a.category.localeCompare(b.category),
+    );
+  const total = out.reduce(
+    (t, r) => ({
+      messages: t.messages + r.messages,
+      settled: t.settled + BigInt(r.settledPaise),
+      reserved: t.reserved + BigInt(r.reservedPaise),
+    }),
+    { messages: 0, settled: 0n, reserved: 0n },
+  );
+  return {
+    days: d.days,
+    timezone,
+    rows: out,
+    total: {
+      messages: total.messages,
+      settledPaise: total.settled.toString(),
+      reservedPaise: total.reserved.toString(),
+    },
+  };
+}
+
+// ---------------------------------------------------------------- CSV export (REPORT-002)
+
+/** CSV cell, safe against formula injection (OWASP): risky leading characters are neutralised. */
+export function csvCell(v: string | number | null | undefined): string {
+  let s = v === null || v === undefined ? '' : String(v);
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function fmt(d: Date | undefined, timezone: string) {
+  if (!d) return '';
+  const p = new Intl.DateTimeFormat('en-IN', {
+    timeZone: timezone,
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(d);
+  const g = (t: string) => p.find((x) => x.type === t)?.value ?? '';
+  return `${g('day')}-${g('month')}-${g('year')} ${g('hour')}:${g('minute')}`;
+}
+
+/** Lets spreadsheet apps detect UTF-8 (names in Indian scripts). */
+const UTF8_BOM = String.fromCharCode(0xfeff);
+
+const maskPhone = (p: string) =>
+  p.length > 6 ? `${p.slice(0, 3)}${'•'.repeat(p.length - 7)}${p.slice(-4)}` : p;
+const rupees = (paise: bigint) => {
+  const r = paise / 100n;
+  const f = (paise % 100n).toString().padStart(2, '0');
+  return `${new Intl.NumberFormat('en-IN').format(r)}.${f}`;
+};
+
+/**
+ * Campaign report rows for the CSV export (permissioned, tenant-scoped, audited). Phone numbers
+ * are masked: the full list is a contacts export, which has its own permission.
+ */
+export async function campaignExport(deps: CampaignDeps, campaignId: string) {
+  const ctx = currentContext();
+  const { tenant } = assertCan(ctx, 'reports.export', {
+    constraints: { spend_reports_only: () => false },
+  });
+  assertCan(ctx, 'campaigns.view');
+  if (!Types.ObjectId.isValid(campaignId)) throw new AppError('NOT_FOUND', 'Campaign not found');
+  const org = tenant.organizationId;
+  const c = await deps.campaigns.Campaign.findOne({
+    _id: new Types.ObjectId(campaignId),
+    organizationId: org,
+  }).lean();
+  if (!c) throw new AppError('NOT_FOUND', 'Campaign not found');
+  const timezone = await orgTimezone(deps, org);
+  const lines = [
+    [
+      'Recipient',
+      'Phone',
+      'Recipient state',
+      'Message status',
+      'Excluded because',
+      'Error',
+      'Charged (INR)',
+      'Sent',
+      'Delivered',
+    ]
+      .map(csvCell)
+      .join(','),
+  ];
+  const recipients = await deps.campaigns.CampaignRecipient.find({
+    organizationId: org,
+    campaignId: c._id,
+    ...(c.committedAttemptId ? { launchAttemptId: c.committedAttemptId } : {}),
+  })
+    .limit(100_000)
+    .lean();
+  for (let i = 0; i < recipients.length; i += 500) {
+    const batch = recipients.slice(i, i + 500);
+    const msgIds = batch.flatMap((r) => (r.messageId ? [r.messageId] : []));
+    const contactIds = batch.map((r) => r.contactId);
+    const msgs = new Map(
+      (
+        await deps.campaigns.Message.find({
+          organizationId: org,
+          _id: trusted({ $in: msgIds }) as unknown as Types.ObjectId,
+        }).lean()
+      ).map((m) => [m._id.toString(), m]),
+    );
+    const names = new Map(
+      (
+        await deps.contacts.contacts.Contact.find(
+          { organizationId: org, _id: trusted({ $in: contactIds }) },
+          { name: 1 },
+        ).lean()
+      ).map((ct) => [ct._id.toString(), ct.name ?? '']),
+    );
+    for (const r of batch) {
+      const m = r.messageId ? msgs.get(r.messageId.toString()) : undefined;
+      const at = (s: string) => m?.statusHistory.find((h) => h.status === s)?.at;
+      const status = m ? (BUCKET[m.status] ?? m.status) : '';
+      lines.push(
+        [
+          names.get(r.contactId.toString()) ?? '',
+          maskPhone(r.recipient.phoneE164),
+          r.state,
+          status,
+          r.exclusionReason ?? '',
+          m?.error?.code ?? '',
+          m?.billing?.settlementState === 'settled' ? rupees(big(m.billing.pricePaise)) : '0.00',
+          fmt(at('sent') ?? at('submitted'), timezone),
+          fmt(at('delivered'), timezone),
+        ]
+          .map(csvCell)
+          .join(','),
+      );
+    }
+  }
+  await recordAuditOutsideTxn(deps, ctx!, {
+    action: 'report.exported',
+    target: { kind: 'campaign', id: c._id.toString() },
+    diff: { rows: recipients.length },
+  });
+  const safeName = c.name.replace(/[^\w-]+/g, '_').slice(0, 60) || 'campaign';
+  return { filename: `${safeName}-report.csv`, csv: `${UTF8_BOM}${lines.join('\r\n')}\r\n` };
+}
+
+async function recordAuditOutsideTxn(
+  deps: CampaignDeps,
+  ctx: RequestContext,
+  event: { action: string; target: { kind: string; id: string }; diff?: Record<string, unknown> },
+) {
+  const session = await deps.conn.startSession();
+  try {
+    await session.withTransaction(() => recordAudit(deps.core, ctx, event, session, deps.now()));
+  } finally {
+    await session.endSession();
+  }
+}

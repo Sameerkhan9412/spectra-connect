@@ -1,0 +1,38 @@
+import { campaignExport, runWithContext } from '@spectra/core';
+import { AppError } from '@spectra/shared-types';
+import { getRuntime } from '@/server/runtime';
+import { getRequestContext } from '@/server/session';
+
+export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
+
+const STATUS: Partial<Record<string, number>> = {
+  NOT_FOUND: 404,
+  FORBIDDEN: 403,
+  MFA_REQUIRED: 403,
+};
+
+/** REPORT-002: campaign report CSV (permissioned, tenant-scoped, audited, injection-safe). */
+export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const r = await getRequestContext();
+  if (r.kind === 'anonymous') return new Response('Sign in required', { status: 401 });
+  if (r.kind !== 'ready') return new Response('Not found', { status: 404 });
+  const { id } = await params;
+  const rt = await getRuntime();
+  try {
+    const out = await runWithContext(r.ctx, () => campaignExport(rt.campaigns, id));
+    return new Response(out.csv, {
+      headers: {
+        'content-type': 'text/csv; charset=utf-8',
+        'content-disposition': `attachment; filename="${out.filename}"`,
+        'cache-control': 'private, no-store',
+        'x-content-type-options': 'nosniff',
+      },
+    });
+  } catch (err) {
+    if (err instanceof AppError)
+      return new Response(err.message, { status: STATUS[err.code] ?? 400 });
+    rt.log.error({ err }, 'campaign export failed');
+    return new Response('Something went wrong', { status: 500 });
+  }
+}
