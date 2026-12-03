@@ -9,7 +9,7 @@ Format: context → options → decision → consequences. Status: Proposed, Acc
 | [003](ADR-003-mongodb-mongoose.md) | MongoDB access with Mongoose, transactions and an in-process replica set for tests | Accepted |
 | [004](ADR-004-auth-library.md) | Better Auth for identity; own tenancy and authorization | Accepted |
 | [005](ADR-005-realtime-sse.md) | Realtime via Server-Sent Events + Redis pub/sub | Accepted |
-| [006](ADR-006-redis-provider.md) | Redis provider for development (**needs your decision, G2-2**) | Accepted (D-030: Upstash free, tuned) |
+| [006](ADR-006-redis-provider.md) | Redis provider for development | Accepted (D-030: Upstash free, tuned) |
 | [007](ADR-007-email-provider.md) | Email adapter with a dev sink; vendor chosen in Phase 6 | Accepted |
 | [008](ADR-008-malware-scanner.md) | Pluggable scanner: mock in dev, ClamAV container in staging/production | Accepted |
 | [009](ADR-009-subscription-payments.md) | Subscription payments via per-period Razorpay Orders in R1 | Accepted |

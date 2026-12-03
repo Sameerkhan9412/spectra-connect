@@ -40,7 +40,8 @@ type TenantContext = { organizationId: Id; role: Role; membershipId: Id } // nev
 
 1. **Explicit parameter:** every tenant repository method takes `ctx: TenantContext` as its first argument and adds `organizationId` to every filter and insert. The context is also stored in `AsyncLocalStorage` for the duration of the request or job.
 2. **Mongoose plugin (`tenantGuard`):** registered on every tenant-owned model; on `find*`, `count*`, `distinct`, `update*`, `delete*`, `replaceOne`, `insert*`, `bulkWrite` and `aggregate` it requires `organizationId` to be an **equality** match equal to the AsyncLocalStorage context (operators such as `$exists`, `$ne`, `$in` with other IDs are rejected). For `aggregate`, the first stage must be that `$match`, and `$lookup`, `$unionWith` and `$graphLookup` sub-pipelines must target tenant-owned collections and carry the same equality match, otherwise they are rejected. `populate` is disabled on tenant models (explicit repository joins instead).
-3. **Cross-tenant escape hatch:** `.setOptions({ crossTenant: '<reason>' })` is honoured only when the AsyncLocalStorage actor is `platform_admin` (with an active break-glass grant for content reads, §4) or `system` (scheduled jobs); every use is logged.
+   Document middleware is covered too: `save`, `validate`, `Model.create`/`insertMany` require `organizationId` equal to the context (set automatically from the context when absent). Pipeline stages `$merge` and `$out` are rejected on tenant models; `$facet` sub-pipelines are checked recursively. `$lookup` into **global** collections is allowed only for an allow-list of read-only reference collections (`pricing_versions`, `plans`, `provider_limits`, `feature_flags`) (RC-04).
+3. **Cross-tenant escape hatch:** `.setOptions({ crossTenant: '<reason>' })` is honoured only when the AsyncLocalStorage actor is `platform_admin` (with an active break-glass grant for content reads, §4) or a `system` actor whose job name is on a code-reviewed allow-list (dispatcher, schedulers, reconciliation, retention, erasure propagation); every use is logged with the job name.
 4. **Native driver access** (bulk settlement writes, ADR-003) goes only through a `guardedCollection(ctx, name)` wrapper that applies the same checks.
 5. **Mixed collections** (`outbox_events`, `audit_logs`, `reconciliation_cases`, `webhook_events`) carry an explicit `scope: 'org' | 'platform'`; tenant reads must filter `scope: 'org'` + `organizationId`; platform-scope documents are readable only by platform admins and system jobs.
 6. **Indexes:** tenant-prefixed (DATA_MODEL), so unscoped queries are also slow and visible in profiling.
@@ -121,11 +122,11 @@ Guards are split into two classes (MSG-008):
 ```
 load campaign (tenant-scoped); if status ≠ running → stop
 evaluate campaign-level blockers once per batch → if any: pause campaign, stop
-claim ≤ 50 recipients: state pending → dispatching, set dispatchLeaseId = uuid, dispatchLeaseUntil = now + 2 min
+claim ≤ 50 recipients (filter excludes campaigns with an active re-pricing, BILLING_DESIGN §4.3): state pending → dispatching, set dispatchLeaseId = uuid, dispatchLeaseUntil = now + 2 min
 for each recipient (bounded concurrency, default 8):
    recipient-level guards (fresh reads, CRM-011) → excluded: collect for batched release (T4)
    else:
-      create message (queued) with idempotencyKey = recipientId:{generation} (unique), billing snapshot from line,
+      create or reuse the message (queued) with idempotencyKey = recipientId (unique; a queued message from an earlier unattempted claim is reused and its billing snapshot refreshed from the current line), billing snapshot from line,
              recipient identity {phoneE164?, bsuid?, portfolioId}
       set message.dispatch.attemptAt = now     ← persisted BEFORE the provider call (fenced on dispatchLeaseId)
       rateLimiter.acquire(number, portfolio)   (lease extended while waiting)

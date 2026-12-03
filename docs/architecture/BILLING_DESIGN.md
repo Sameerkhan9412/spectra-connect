@@ -32,7 +32,7 @@ Invariants (checked by property tests, by an assertion inside every money transa
 - I2: for each bucket, Σ ledger deltas = bucket balance.
 - I3: Σ ledger `amountPaise` = A + R + H − O.
 - I4: O > 0 ⇒ new reservations are refused (BR-029, BR-011).
-- I5: for each reservation, `totalPaise = heldPaise + settledLinePaise + releasedPaise`, and `openLineCount = 0 ⇔ heldPaise = 0 ⇔ status = closed`. Definitions: `heldPaise` = Σ amounts of lines in `held` **or** `pending_reconciliation` (funds stay held, SM-003; `pendingReconciliationPaise` is an informational subset of `heldPaise`); `settledLinePaise` = Σ full line amounts consumed by SETTLE (when p < line, the residual `line − p` returns to A inside the SETTLE entry and is reported separately as `returnedPaise`, which is not part of I5); `releasedPaise` = Σ line amounts released. Re-pricing (§4.3) adjusts `totalPaise` by its aggregate RESERVE and RELEASE entries.
+- I5: for each reservation, `totalPaise = heldPaise + settledLinePaise + releasedPaise`, `heldPaise = Σ amounts of open lines`, and `openLineCount = 0 ⇔ status = closed` (zero-amount lines, e.g. zero-price or `direct`-mode free sends, are open lines with amount 0 until closed, so `heldPaise = 0` does not by itself mean closed). Definitions: `heldPaise` = Σ amounts of lines in `held` **or** `pending_reconciliation` (funds stay held, SM-003; `pendingReconciliationPaise` is an informational subset of `heldPaise`); `settledLinePaise` = Σ full line amounts consumed by SETTLE (when p < line, the residual `line − p` returns to A inside the SETTLE entry and is reported separately as `returnedPaise`, which is not part of I5); `releasedPaise` = Σ line amounts released. Re-pricing (§4.3) adjusts `totalPaise` by its aggregate RESERVE and RELEASE entries.
 - I6: R = Σ `heldPaise` over all reservations of the wallet (closed reservations have `heldPaise = 0`).
 - Every transition in §5 has a property test asserting I5 and I6 before and after.
 
@@ -91,11 +91,14 @@ No funds are reserved while `scheduled` (CAM-006). At start time the scheduler r
 
 ### 4.3 Re-pricing after a provider category change (TPL-008)
 
-Re-pricing reuses the launch pattern, because releasing and re-reserving thousands of lines in one transaction is unsafe:
-1. Lines carry a `generation` (starts at 0). The campaign is `paused` (TPL-008); on resume, a job pre-materializes new prices for every recipient still `pending` into `line.next {amountPaise, unitPriceMicroPaise, pricingVersionId, category}` with `nextGeneration = g + 1` (outside a transaction, batched).
-2. **One transaction:** read wallet; compute `oldHeld` = Σ current amounts of those pending lines and `newHeld` = Σ `line.next` amounts; post one aggregate `RELEASE(oldHeld)` and one aggregate `RESERVE(newHeld)` with keys `reprice-release:{reservationId}:{g+1}` and `reprice-reserve:{reservationId}:{g+1}`; require O = 0 and A ≥ newHeld − oldHeld (otherwise abort: campaign stays paused with the shortfall shown); update reservation `totalPaise += newHeld − oldHeld`, `heldPaise += newHeld − oldHeld`; set `campaign.lineGeneration = g + 1`.
-3. Lines are switched lazily: when the runner claims a recipient whose `line.generation < campaign.lineGeneration`, it promotes `line.next` into the line in the same update. Line-level idempotency keys include the generation (`release:{lineId}:{gen}`, and settlement stays `settle:{messageId}`), so a released old-generation line never blocks the release of its replacement.
-4. Messages already submitted keep their old lines and settle per BR-025.
+Re-pricing is **eager and batched while the campaign is held**, so every line always carries its true current amount (no lazy promotion; revised after the re-check findings RC-01/RC-02/RC-07, CR-004):
+
+1. **Hold.** The campaign is `paused` (TPL-008) with `campaign.repricing = {targetGeneration: g + 1, state: running}`. The runner refuses to claim recipients while `repricing` is set (checked in the claim filter). The re-pricing job first waits until no recipient of the campaign is `dispatching` with a live lease (in-flight batches finish or are fenced by lease expiry, LLD §8).
+2. **Batches of ≤ 150 recipients** in `pending` state with `line.status = held` and `line.generation = g` (the set is defined by this filter and therefore fixed: dispatch is stopped). For each batch, **one transaction**: compute each new price from the pinned new pricing snapshot; conditional update of each line `{generation: g} → {generation: g+1, amountPaise: new, unitPriceMicroPaise, pricingVersionId, category}`; post aggregate `RELEASE(Σ old)` and `RESERVE(Σ new)` with keys `reprice:{reservationId}:{g+1}:{firstRecipientId}:{lastRecipientId}`; reservation `totalPaise` and `heldPaise` += Σ new − Σ old; require O = 0 and A ≥ Σ new − Σ old for this batch. A crash or retry re-selects only lines still at generation g, so no line is re-priced twice.
+3. **Insufficient funds** in any batch → the job stops; already re-priced lines keep their new amounts (all invariants hold after every batch); the campaign stays paused with "Re-pricing needs ₹X more"; after a recharge, resume continues with the remaining generation-g lines.
+4. **Finish.** When no `pending` + `held` line remains at generation g: `campaign.lineGeneration = g + 1`, `repricing` cleared, and the campaign may resume (guards re-run).
+5. Lines not in `pending` (submitted, settled, released) keep their amounts and settle per BR-025. Release, cancel (BILL-015), CAM-017 auto-cancel, a later second re-pricing and reconciliation all use the line's **stored** amount, which is always current, so no "effective amount" logic is needed. Release keys include the generation (`release:{lineId}:{gen}`).
+6. Messages are keyed by `recipientId` (not by generation): a recipient that was claimed and returned to `pending` before any provider attempt reuses its existing `queued` message, whose billing snapshot is refreshed from the current line when it is claimed again (RC-07).
 
 ### 4.4 Single-send reservation (BILL-029)
 
@@ -114,7 +117,7 @@ T3 creates the reservation with one inline line, the message (`queued`) and the 
 | Terminal failure (`failed`) without a billable event | held / pending_reconciliation → released | RELEASE(line) | `release:{lineId}:{gen}` |
 | Delivery-wait deadline (submitted/sent, never delivered or failed) | held → released; reconciliation record | RELEASE(line) | `release:{lineId}:{gen}` |
 | Reconciliation window expiry | pending_reconciliation → released; message → failed_unreconciled; reconciliation case | RELEASE(line) | `release:{lineId}:{gen}` |
-| Provider category change (TPL-008) | see §4.3 | aggregate RELEASE + RESERVE | `reprice-*:{reservationId}:{gen}` |
+| Provider category change (TPL-008) | see §4.3 (eager, batched, campaign held) | per-batch aggregate RELEASE + RESERVE | `reprice:{reservationId}:{gen}:{firstRecipientId}:{lastRecipientId}` |
 | Late billable event after release | line stays released | SETTLE(p, line = 0) | `settle:{messageId}` (same key: at most once) |
 | Provider-confirmed non-billability after settle | settled → reversed | SETTLEMENT_REVERSAL(p) | `reverse:{messageId}` |
 | Campaign completed/cancelled | remaining never-submitted lines → released (batched) | RELEASE per line | `release:{lineId}:{gen}` |
@@ -123,10 +126,10 @@ The campaign moves to `financially_closed` when `reservation.openLineCount = 0` 
 
 ### 5.1 Batched settlement (NFR-022, FS-49)
 
-1. The status processor marks `message.billing.settlementState = pending` (conditional on `none`) with the provider-reported category, then adds a `settle-wallet` job using BullMQ **deduplication with a short TTL** (default 2 s) keyed by wallet, not a fixed `jobId` (a fixed ID would be ignored while a job with that ID is active or retained after completion, stranding new work).
+1. The status processor marks `message.billing.settlementState = pending` (conditional on `none`) with the provider-reported category, then adds a `settle-wallet` job using BullMQ **deduplication with a short TTL** (default 3 s) keyed by wallet, not a fixed `jobId` (a fixed ID would be ignored while a job with that ID is active or retained after completion, stranding new work).
 2. The settlement worker takes a MongoDB lease on the wallet (`settlementLeaseUntil`, conditional update) so only one settlement loop per wallet runs at a time; a job that cannot get the lease exits (the lease holder will see its messages).
 3. Loop: load up to `SETTLEMENT_BATCH_SIZE` pending messages (default **150**, i.e. ≈ 450 document writes: message + recipient line + ledger entry each, within the ≤ 500-write rule; larger only on dedicated tiers) for the wallet; compute each final price from the message's snapshot version and provider category; in **one transaction**: conditional update of each message `settlementState: pending → settled`, line update, ledger SETTLE entries (unique keys), reservation counters, a single wallet update. Repeat until no pending messages remain.
-4. After releasing the lease, the worker queries once more for pending messages and re-adds a job if any exist (closes the race with messages marked pending during the final query).
+4. Lease: 60 s, renewed after every committed batch. Before releasing the lease the worker re-queries for pending messages and, if any, simply continues the loop in-process. After releasing it, a final re-query that finds pending messages re-adds a job with a delay ≥ the deduplication TTL (3 s), so the add cannot be dropped by the deduplication window (closes the race with messages marked pending during the final query, RC-05).
 5. A **pending-settlement sweeper** runs every minute on the partial index `{billing.settlementState: pending}` and re-adds jobs for wallets with pending messages older than 1 minute (safety net for lost jobs or Redis loss).
 6. A transient conflict (e.g. a concurrent recharge bumps the wallet version) retries the batch (bounded, max 5). A duplicate key on `settle:{messageId}` means that message was already settled; it is skipped by rebuilding the batch without it.
 

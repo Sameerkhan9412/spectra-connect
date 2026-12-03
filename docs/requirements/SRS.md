@@ -128,7 +128,7 @@ D-001…D-021 in [PHASE0_DECISIONS.md](../decisions/PHASE0_DECISIONS.md) are bin
 | CRM-010 | R1 | Must | Org suppression list. | Suppressed numbers persist as a keyed hash (HMAC) of the E.164 number, even after contact deletion, and block all business-initiated messages except legally/operationally required ones per BR-007. | US-024, US-026 | U,I |
 | CRM-011 | R1 | Must | Permission recheck at send time. | Consent and suppression are read at the moment of dispatch (not only at launch); an opt-out arriving mid-campaign prevents all not-yet-submitted messages to that contact. | US-024 | I,C |
 | CRM-012 | R1 | Must | Contact export. | Permissioned (PERMISSION_MATRIX), tenant-scoped, async for large sets, audited, CSV-injection safe, link expires in 15 min. | US-025 | I,S |
-| CRM-013 | R1 | Must | Contact erasure. | Erasure immediately removes PII fields, custom fields, message bodies and the contact's media across all stores listed in PRIV-006; the hashed suppression entry and minimal consent evidence are retained as permitted [NEEDS LEGAL REVIEW]; audited. | US-026 | I,S |
+| CRM-013 | R1 | Must | Contact erasure. | Erasure immediately removes the contact's PII and custom fields from the contact record and hides the contact everywhere in the UI; propagation to message bodies, media and all other stores listed in PRIV-006 completes within 24 h [PROVISIONAL] and is tracked per store (CR-004); the hashed suppression entry and minimal consent evidence are retained as permitted [NEEDS LEGAL REVIEW]; audited. | US-026 | I,S |
 | CRM-014 | R1 | Must | Contact quota. | Default 10,000 per org (plan-configurable); enforced on create and import with a clear error. | US-020 | U,I |
 | CRM-015 | R1 | Must | Contact search. | Search by phone prefix, name and tag; cursor pagination; p95 within NFR-002 at 10,000 contacts per org. | US-020 | I,P |
 | CRM-016 | R1 | Must | Business-scoped user IDs (BSUID). | A contact is identified by its E.164 phone, its provider BSUID, or both (verified 02-12-2026: webhooks always carry `user_id`, `wa_id` may be omitted; PROVIDER_FACTS M20); unique per org on each identifier present (BSUIDs scoped per provider portfolio); inbound events match on BSUID first, then phone, and merge when both later appear (audited); sends use the phone when known, else the BSUID; authentication templates are never sent to a BSUID-only contact (excluded with reason); consent and suppression apply to both identifiers. | US-020, US-040 | U,I,C |
@@ -143,7 +143,7 @@ D-001…D-021 in [PHASE0_DECISIONS.md](../decisions/PHASE0_DECISIONS.md) are bin
 | TPL-005 | R1 | Must | Media headers via Cloudinary. | Header media chosen from the library; server uploads to provider as required [VERIFY mechanism]; no confidential public URL is exposed. | US-030, US-071 | I,S |
 | TPL-006 | R1 | Should | Import existing templates. | Templates already in the WABA are synced into the library as read-only until edited. | US-031 | I |
 | TPL-007 | R1 | Must | Edit and delete rules. | Edits follow provider rules [VERIFY]; deletion blocked while referenced by scheduled or running campaigns. | US-031 | U,I |
-| TPL-008 | R1 | Must | Provider category changes. | A provider category change (Meta `template_category_update` webhook or sync; verified 02-12-2026, PROVIDER_FACTS M3) updates the template's provider category, notifies template owners, and auto-pauses scheduled and running campaigns using it; resume re-runs eligibility (consent for the new category, §4.1) and re-prices: unsent lines are re-priced at the new category price and the difference is reserved or released atomically (pre-materialized new prices + one aggregate transaction, `docs/architecture/BILLING_DESIGN.md` §4.3; insufficient funds → campaign stays paused with the shortfall shown); messages already submitted are settled per BR-025. | US-031, US-053 | U,I,C |
+| TPL-008 | R1 | Must | Provider category changes. | A provider category change (Meta `template_category_update` webhook or sync; verified 02-12-2026, PROVIDER_FACTS M3) updates the template's provider category, notifies template owners, and auto-pauses scheduled and running campaigns using it; resume re-runs eligibility (consent for the new category, §4.1) and re-prices: unsent lines are re-priced at the new category price and the difference is reserved or released atomically (eager per-batch re-pricing while the campaign is held, `docs/architecture/BILLING_DESIGN.md` §4.3; insufficient funds → campaign stays paused with the shortfall shown); messages already submitted are settled per BR-025. | US-031, US-053 | U,I,C |
 
 ### 3.7 Campaigns (CAM)
 | ID | Rel | Pri | Requirement | Acceptance criterion | Stories | Verify |
@@ -369,7 +369,7 @@ Specified in BILL-001…029, INV-001/002, BR-001…029 and SM-003/004/005/009. K
 1. `available ≥ 0`, `reserved ≥ 0`, `holds ≥ 0` (refund_pending + dispute), `outstanding ≥ 0`, and Σ(ledger) = available + reserved + holds − outstanding per wallet.
 2. Every money-changing operation is: one MongoDB transaction + unique idempotency key + ledger entry + audit event.
 3. Credit only on authoritative, verified, amount-matched capture.
-4. Settlement keyed per message; release keyed per reservation remainder.
+4. Settlement keyed per message; release keyed per reservation line (and generation); TPL-008 re-pricing uses per-batch aggregate RELEASE/RESERVE entries.
 5. The pricing version and price are stored on every billed message.
 6. No production billing without PG-1, PG-2 and PG-3.
 
@@ -381,7 +381,7 @@ Specified in BILL-001…029, INV-001/002, BR-001…029 and SM-003/004/005/009. K
 | ADJUSTMENT_CREDIT | +x | | | | +x | Same outstanding rule |
 | CHARGEBACK_REVERSAL | +x | | | | +x | Same outstanding rule |
 | RESERVE | −x | +x | | | 0 | Transfer |
-| RELEASE | +x | −x | | | 0 | Transfer; per line; outstanding rule applies |
+| RELEASE | +x | −x | | | 0 | Transfer; per line (per-batch aggregate only for TPL-008 re-pricing); outstanding rule applies |
 | SETTLE | +(line − p) if p ≤ line, else −min(p − line, A) | −line | | +max(0, p − line − A) | −p | p = final price; a late settlement after release has line = 0 |
 | SETTLEMENT_REVERSAL | +p | | | | +p | Provider-confirmed non-billable; outstanding rule applies |
 | REFUND_HOLD | −x | | +x | | 0 | Transfer |

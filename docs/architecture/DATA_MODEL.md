@@ -94,8 +94,8 @@ erDiagram
 
 | Collection | Class | Key fields | Indexes | Notes |
 |---|---|---|---|---|
-| `campaigns` | T | organizationId, name, numberId, templateId, audience, variableMapping, mediaAssetId, schedule {at, timezone}, status (SM-001), approval {state, by, at, comment}, launchAttemptId, committedAttemptId, lineGeneration, pauseReason, estimate {eligible, excludedByReason, totalPaise, pricingVersionId}, reservationId, counters {queued, submitted, sent, delivered, read, failed, unknown, excluded}, pausedAt, version | `{organizationId, status, updatedAt: -1}`; `{status, schedule.at}` (scheduler, platform query; status first is intentional: platform-wide scan of due campaigns) | Counters updated via `$inc` from processors; reports recompute from messages (REPORT rules) |
-| `campaign_recipients` | T | organizationId, campaignId, launchAttemptId, contactId, recipient {phoneE164?, bsuid?, portfolioId} (snapshot, CRM-016), variables (resolved), state (pending, excluded, dispatching, submitted, done), dispatchLeaseId, dispatchLeaseUntil, exclusionReason, messageId, line {generation, amountPaise, unitPriceMicroPaise, pricingVersionId, category, market, status (SM-003: held, settled, released, pending_reconciliation, reversed), deadlineAt, closedAt, next {…} (re-pricing, BILLING_DESIGN §4.3)} | U `{campaignId, launchAttemptId, contactId}` (CAM-012: one snapshot per committed attempt; the runner reads only `campaign.committedAttemptId`); `{organizationId, campaignId, launchAttemptId, state, _id}` (runner cursor); `{campaignId, line.status}`; `{line.deadlineAt}` partial (line.status ∈ held, pending_reconciliation) for the hourly deadline jobs | The embedded `line` is the per-message reservation line (BILLING_DESIGN §4) |
+| `campaigns` | T | organizationId, name, numberId, templateId, audience, variableMapping, mediaAssetId, schedule {at, timezone}, status (SM-001), approval {state, by, at, comment}, launchAttemptId, committedAttemptId, lineGeneration, repricing {targetGeneration, state, shortfallPaise}, pauseReason, estimate {eligible, excludedByReason, totalPaise, pricingVersionId}, reservationId, counters {queued, submitted, sent, delivered, read, failed, unknown, excluded}, pausedAt, version | `{organizationId, status, updatedAt: -1}`; `{status, schedule.at}` (scheduler, platform query; status first is intentional: platform-wide scan of due campaigns) | Counters updated via `$inc` from processors; reports recompute from messages (REPORT rules) |
+| `campaign_recipients` | T | organizationId, campaignId, launchAttemptId, contactId, recipient {phoneE164?, bsuid?, portfolioId} (snapshot, CRM-016), variables (resolved), state (pending, excluded, dispatching, submitted, done), dispatchLeaseId, dispatchLeaseUntil, exclusionReason, messageId, line {generation, amountPaise, unitPriceMicroPaise, pricingVersionId, category, market, status (SM-003: held, settled, released, pending_reconciliation, reversed), deadlineAt, closedAt} (re-pricing updates lines eagerly, BILLING_DESIGN §4.3) | U `{campaignId, launchAttemptId, contactId}` (CAM-012: one snapshot per committed attempt; the runner reads only `campaign.committedAttemptId`); `{organizationId, campaignId, launchAttemptId, state, _id}` (runner cursor); `{campaignId, line.status}`; `{line.deadlineAt}` partial (line.status ∈ held, pending_reconciliation) for the hourly deadline jobs | The embedded `line` is the per-message reservation line (BILLING_DESIGN §4) |
 
 ### 3.6 Billing (all T except plans and pricing)
 
@@ -184,7 +184,7 @@ Outbox events are always written inside the transaction that makes the business 
 
 ## 7. Erasure propagation (CRM-013, PRIV-006)
 
-Erasure creates the tombstone (T13) with a propagation plan, then one idempotent job per store updates `tombstone.propagation[store]`. The erasure is reported complete only when every store reports `done`; a verification test seeds personal data in every store and asserts none remains after erasure.
+Erasure removes the contact's personal data from `contacts` immediately (T13) and hides the contact everywhere in the UI at once; it then creates the tombstone with a propagation plan, and one idempotent job per store updates `tombstone.propagation[store]`, completing within 24 h [PROVISIONAL] (CRM-013 as clarified by CR-004). The erasure is reported complete only when every store reports `done`; a verification test seeds personal data in every store and asserts none remains after erasure.
 
 | Store | Locator | Action |
 |---|---|---|
@@ -197,11 +197,16 @@ Erasure creates the tombstone (T13) with a propagation plan, then one idempotent
 | `parked_status_events` | providerMessageId of the contact's messages | Deleted |
 | `campaign_recipients` | contactId | `recipient` identifiers and resolved `variables` redacted; line (money) fields kept |
 | `media_assets` + Cloudinary | contact's inbound/outbound message mediaAssetIds | Cloudinary asset deleted (idempotent), record tombstoned |
-| `webhook_events` | `contactRefs` (phoneHash / bsuidHash) | Payload redacted (or event deleted if already processed) |
+| `webhook_events` (all statuses, incl. unprocessed, quarantined, failed) | `contactRefs` (phoneHash / bsuidHash), computed **at ingress** right after signature verification for Meta payloads (cheap extraction of `wa_id`/`user_id`), so unprocessed events are findable | Payload redacted (or event deleted if already processed); unprocessed events for the contact are processed with redaction or discarded with an audit note |
+| `parked_status_events` (unmatched) | `contactRefs` set at parking time from the payload's recipient fields | Deleted |
 | `outbox_events` | `contactRef` | Payload redacted for done/dead events; pending events for the contact cancelled |
 | BullMQ jobs + DLQ | Jobs carry only IDs (no personal data in job payloads by design); DLQ entries for the contact's messages removed | Remove |
 | `notifications` | contactRef in payload (payloads are minimal by design) | Redacted |
 | Redis SSE replay stream | Events carry IDs only; stream capped at 5 min | No action needed (expires) |
 | Exports, import error reports | `import_jobs` / export records referencing the org | Files expire (15 min links, 7 d reports); reports regenerated without the contact are not needed because they expire |
 | Logs | Redacted by design (SEC-008) | No action |
+| `audit_logs.diff` | Diffs store IDs and changed field names, not personal values, by design (redaction at write time); any diff entry with `target.id = contactId` | Remaining personal values redacted |
+| Import error reports (7 d) | `import_jobs.errorReportAssetId` of the org whose rows contain the phoneHash (row hashes stored with the report) | Report regenerated without the contact's rows or deleted early |
+| Caches / search indexes | Contact and conversation caches keyed by IDs; search uses MongoDB indexes on the redacted documents (no separate search engine in R1) | Cache keys for the contact invalidated |
+| `automation_runs` logs (R2) | contactId / conversationId | Inputs/outputs redacted |
 | Backups | Tombstones re-applied after any restore (PRIV-006) | Procedure in Phase 9 runbook |

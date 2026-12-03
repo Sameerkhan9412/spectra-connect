@@ -166,7 +166,7 @@ docs/             requirements, architecture, decisions, reviews, testing
 | Validation | Zod at every boundary (HTTP, server actions, jobs, webhooks after signature check, env) | SEC-002, PLAT-003 |
 | Idempotency | Unique indexes on business idempotency keys (payment IDs, event IDs, settlement keys, outbox IDs, API idempotency keys) | MSG-007, BILL-012/014, API-003 |
 | Concurrency control | Conditional atomic updates (`available ≥ x`), MongoDB transactions with bounded retry on `TransientTransactionError`, optimistic `version` fields on state-machine documents | BR-001, FS-32 |
-| State machines | One transition table per SM (SM-001…SM-009) in `shared-types`; every status write goes through `transition(from, to)` with a conditional update on the current state | SM-001…008 |
+| State machines | One transition table per SM (SM-001…SM-009) in `shared-types`; every status write goes through `transition(from, to)` with a conditional update on the current state | SM-001…SM-009 |
 | Observability | Pino JSON logs with redaction, correlation ID per request/job, OpenTelemetry-compatible metrics, health endpoints | NFR-018, SEC-008 |
 | Configuration | Zod-validated env per app; provider mode flags; live mode off by default | PLAT-003/004, BR-024 |
 | Time | UTC in storage; org timezone for display and scheduling input; server/DB time only | NFR-019, FS-34 |

@@ -62,8 +62,8 @@ sequenceDiagram
   end
   DB-->>Q: dispatcher enqueues campaign-run (jobId = outbox id)
   loop per batch of ≤ 50, round-robin across campaigns
-    R->>DB: claim recipients pending→dispatching
     R->>DB: campaign-level blockers (org, subscription, number, template, outstanding, caps) → pause campaign, lines stay held
+    R->>DB: claim recipients pending→dispatching (lease ID; none while re-pricing)
     R->>DB: Tx{excluded lines → RELEASE (batched)}
     R->>DB: message queued + dispatch.attemptAt
     R->>P: sendTemplate (rate-limited per number)
@@ -80,7 +80,7 @@ sequenceDiagram
   I->>DB: verify + persist webhook_events, 200
   Q->>DB: status processor: forward-only update; billable → settlementState pending
   Q->>S: settle-wallet (deduped per wallet)
-  S->>DB: Tx{≤500 × (message settled, line settled, ledger SETTLE), wallet single update}
+  S->>DB: Tx{≤150 × (message settled, line settled, ledger SETTLE), wallet single update}
   S->>DB: reservation.openLineCount = 0 → campaign financially_closed
 ```
 

@@ -9,7 +9,7 @@
 | Verdict | "Ready for Gate 2 after fixes": core ledger and recharge design sound; AR-01…AR-05 real defects fixable in documents without architectural change |
 | Findings | 20 (0 Critical, 5 High, 1 Medium-High, 9 Medium, 5 Low) |
 | Disposition | All 20 accepted and applied by the author on 02-12-2026 (below) |
-| Re-review of fixes | **NOT EXECUTED.** Fixes were applied by the author; only the traceability generator was re-run (283 requirements, 59 stories, 0 errors). Recommended as the first task of Phase 3 or as part of Gate 3 readiness |
+| Re-review of fixes | **EXECUTED 02-12-2026** (after Gate 2 approval) by another independent subagent: 15 FIXED, 3 PARTIAL (AR-02, AR-09, AR-19), 2 fixed with gaps (AR-04, AR-10); 8 new findings RC-01…RC-08 (2 High), all applied as CR-004 (below). The CR-004 edits themselves have not been re-checked |
 
 ## Reviewer confirmed as sound
 Every SRS §5 posting-table row satisfies E = ΔA + ΔR + ΔH − ΔO; recharge single-credit across webhook/callback/sweeper; launch lock + committed attempt + atomic activation (no partial launch); late settlement keyed per message; refund/dispute credit-portion formulas; provider facts reflected correctly; ADRs justified; money never in Redis; STRIDE covers all §2.2 boundaries.
@@ -38,3 +38,19 @@ Every SRS §5 posting-table row satisfies E = ΔA + ΔR + ΔH − ΔO; recharge 
 | AR-18 | C | Low | Launch materialization inside the HTTP request | Launch returns 202; `campaign-launch` job (BILLING §4.1, LLD §7.2, SEQUENCES S2) |
 | AR-19 | D | Low | Editorial inconsistencies (SM-009 refs, 512 MB VERIFY, prevHash vs digests, field names, routes, CR-002 record) | Fixed across HLD, DATA_MODEL, LLD, SEQUENCES, API_DESIGN, GATE1_DECISIONS |
 | AR-20 | C | Low | Upstash quota could be exhausted by polling and re-dispatch | ADR-006 option 1 tuning (only needed queues, no re-dispatch while the job exists) |
+
+## Re-check of fixes (02-12-2026) and change CR-004
+
+Verdict: "15 of 20 are fixed. AR-02, AR-09 and AR-19 are partial, and AR-04 and AR-10 are fixed but have gaps (RC-06, RC-04). RC-01 and RC-02 are real money-integrity holes in re-pricing and must be fixed in the documents."
+
+| ID | Sev | Finding | Resolution (CR-004) |
+|---|---|---|---|
+| RC-01 | High | Lazy re-pricing let in-flight or post-resume claims spend lines that were already counted at new prices (R ≠ Σ held) | BILLING §4.3 rewritten: campaign held (`repricing` flag blocks claims; wait for live leases), eager per-batch re-pricing with line updates and ledger in the same transaction |
+| RC-02 | High | Unpromoted lines released or re-priced at old amounts by cancel, auto-cancel, second re-pricing and reconciliation | Eager re-pricing: stored line amount is always current; no `next` field |
+| RC-03 | Medium | I5 closed zero-amount reservations on creation | I5 restated (`openLineCount = 0 ⇔ closed`) |
+| RC-04 | Medium | Tenant guard missed document middleware, `$merge`/`$out`/`$facet`, global lookups, broad `system` escape | LLD §3 extended; allow-listed global lookups and named system jobs |
+| RC-05 | Low | Settlement re-add could be dropped by dedup TTL; lease unspecified | BILLING §5.1: 60 s lease renewed per batch, in-process loop, delayed re-add ≥ TTL (3 s) |
+| RC-06 | Medium | Erasure gaps (run logs, caches, import reports, audit diffs, unprocessed webhooks, unmatched parked events); "immediate" vs async | DATA_MODEL §7 rows added; contactRefs at ingress/parking; SRS CRM-013 clarified (immediate in contact record and UI, full propagation within 24 h [PROVISIONAL]) |
+| RC-07 | Low | Generation in message key orphaned queued messages | Message key = recipientId; queued message reused with refreshed snapshot |
+| RC-08 | Low | SRS §5 point 4 said release per reservation remainder | SRS §5 point 4 and posting-table note aligned |
+| AR-09/19 leftovers | Low | S2 "≤500"; HLD trace "SM-001…008"; S2 claim-before-blocker order | Fixed |
