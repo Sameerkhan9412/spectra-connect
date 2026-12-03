@@ -4,8 +4,8 @@
 |---|---|
 | Project | Spectra Connect (repo name `spectra-connect`, Spectra Technologies) |
 | Execution mode | Phase-wise (approval required at every gate) |
-| Current phase | 5 — Core features: increment **5g in progress** (inbox and realtime) |
-| Next step | 5g checkpoint |
+| Current phase | 5 — Core features: increment **5g complete, awaiting approval** (inbox and realtime) |
+| Next step | 5h — media (after 5g approval) |
 | Last updated | 03-12-2026 |
 
 ## Stack baseline (D-020; final choices at Gate 2)
@@ -34,6 +34,7 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | `project-management/PHASE5B_REPORT.md` / `PHASE5C_REPORT.md` | 5b and 5c checkpoint reports |
 | `docs/reviews/PHASE5B_SECURITY_REVIEW.md` / `PHASE5C_SECURITY_REVIEW.md` / `PHASE5D_SECURITY_REVIEW.md` | 5b (R1–R12), 5c (C5c-01…12) and 5d (5d-01…15) security reviews |
 | `project-management/PHASE5D_REPORT.md` | 5d checkpoint report |
+| `project-management/PHASE5G_REPORT.md` / `docs/reviews/PHASE5G_REVIEWS.md` | 5g checkpoint report and review record (5g-S01…S11, 5g-B01…B10) |
 | `project-management/PHASE5F_REPORT.md` / `docs/reviews/PHASE5F_REVIEWS.md` | 5f checkpoint report and review record (5f-S01…S12, 5f-B01…B13) |
 | `project-management/PHASE5E_REPORT.md` / `docs/reviews/PHASE5E_REVIEWS.md` | 5e checkpoint report and review record (5e-S01…S09, 5e-B01…B15) |
 | `docs/decisions/PHASE4_DECISIONS.md` | Phase 4 decisions D-040…D-043 (increment plan 5a–5i) |
@@ -64,7 +65,7 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | 03-12-2026 | Phase 5d | Authorized (D-046); completed (commits `3ec872a`, `e21a25f`, `bfc243b`, `5ad4f50`); security review 15 findings, all addressed; **approved** with proposed defaults (D-047) |
 | 03-12-2026 | Phase 5e | Authorized (D-047); completed (commits `8cd8ef8`, `eeef78a`, `1c6ffea`, `913d0ee`); security review 9 and billing-integrity review 15 findings, all addressed or deferred with reasons; **approved** with proposed defaults (D-048) |
 | 03-12-2026 | Phase 5f | Authorized (D-048); completed (commits `4cc8ef1`, `dcf9f6a`, `a7a3055`); security review 12 and billing-integrity review 13 findings, all fixed, accepted or deferred with reasons; **approved** with proposed defaults (D-049) |
-| 03-12-2026 | Phase 5g | Authorized (D-049); in progress |
+| 03-12-2026 | Phase 5g | Authorized (D-049); completed (commits `cabbfd0`, `ec5ec2b`, `15be6fa`); security review 11 and billing-integrity review 10 findings, fixed or deferred with reasons; **awaiting approval** |
 
 ## Blocked / open
 - B2 / PG-1: partner-managed billing eligibility (production blocker)
@@ -86,4 +87,4 @@ Windows Server 2022 Eval, 16 GB RAM · Node 24.22.1, npm 12.2.1, corepack 0.36.0
 - Phase 4: `pnpm verify` PASS (39 tests), E2E 10/10 PASS, audit clean; Atlas/Redis checks NOT EXECUTED (no credentials); CI NOT EXECUTED (no remote). Details: `project-management/PHASE4_REPORT.md`
 
 ## Next action
-User reviews the 5f checkpoint (`project-management/PHASE5F_REPORT.md`, 4 proposed decisions) → on approval, 5g (inbox and realtime) starts. Optional anytime: provide MONGODB_URI and REDIS_URL in `.env.local` (Redis is needed for campaign throughput at scale).
+User reviews the 5g checkpoint (`project-management/PHASE5G_REPORT.md`, 4 proposed decisions) → on approval, 5h (media) starts. Optional anytime: provide MONGODB_URI and REDIS_URL in `.env.local`.

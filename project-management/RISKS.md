@@ -1,6 +1,6 @@
 # Risk Register
 
-Last updated: 03-12-2026 (5f campaigns). Severity = likelihood × impact. Linked requirement and decision IDs refer to the SRS and PHASE0_DECISIONS.
+Last updated: 03-12-2026 (5g inbox). Severity = likelihood × impact. Linked requirement and decision IDs refer to the SRS and PHASE0_DECISIONS.
 
 | ID | Risk | Likelihood | Impact | Severity | Mitigation | Linked | Owner | Status |
 |---|---|---|---|---|---|---|---|---|
@@ -33,4 +33,5 @@ Last updated: 03-12-2026 (5f campaigns). Severity = likelihood × impact. Linked
 | R28 | No platform-admin console until 5i: refund requests stay "waiting for review", pricing versions can only be created through service code | Certain (until 5i) | Refunds cannot be completed in the UI; real prices cannot be entered | Low (dev only) | Service functions are built and tested (MFA + re-auth, audited); admin screens in 5i | BILL-019/022, ADMIN-* | Dev | Open |
 | R29 | Billing emails (low balance, renewal reminders, credits) are only logged until an email provider adapter exists | Certain (until ADR-007 adapter) | Users miss alerts outside the app | Low | In-app banners from wallet/subscription state; outbox events are kept for the email adapter | BILL-017, NOTIF-* | Dev | Open |
 | R30 | Campaign throughput and fairness limited without Redis: per-process rate limits, one settlement job per message, no portfolio/daily caps or circuit breaker yet | Certain (until REDIS_URL) | Slow large campaigns; possible provider throttling when live | Medium | Outbox stays the source of truth; BullMQ fan-out, shared token buckets and per-wallet settlement dedup when Upstash is provisioned (D-047); WA-011/SEC-012/FS-42 before live sending | CAM-007, NFR-007, WA-011 | Dev | Open |
+| R31 | Meta may omit `pricing` on `delivered` for free service replies, and BSUID field names are unverified | Medium | Lines held 30 days then released with a case; BSUID-only contacts mis-matched | Low–Medium | Unknown shapes kept and cased, never dropped; verify against Meta before live sending (PG-1) | BILL-029, CRM-016 | Dev | Open |
 | R24 | Windows 260-character path limit breaks `pnpm --filter` (task-run-state files) in deeply nested checkouts | Medium | Commands fail in long paths (seen in the independent clone check) | Low | Keep checkouts at short paths; optionally enable Windows long paths (system setting, approval required); CI runs on Linux | — | Dev | Open |
