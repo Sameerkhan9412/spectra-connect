@@ -1,6 +1,6 @@
 import { isDuplicateKeyError, trusted } from '@spectra/database';
 import { creditPortion, refundTaxPortion } from '@spectra/billing-math';
-import { PaymentsProviderError, type PaymentEvent } from '@spectra/payments';
+import { isPaymentsProviderError, type PaymentEvent } from '@spectra/payments';
 import { AppError } from '@spectra/shared-types';
 import { Types, type ClientSession } from 'mongoose';
 import { z } from 'zod';
@@ -378,7 +378,7 @@ export async function submitRefund(
         if (!isDuplicateKeyError(err)) throw err; // the processed event recorded it first
       });
     } catch (err) {
-      if (err instanceof PaymentsProviderError && !err.retryable) {
+      if (isPaymentsProviderError(err) && !err.retryable) {
         await failRefund(deps, ctx, refund, 'The payment provider refused the refund');
         return;
       }

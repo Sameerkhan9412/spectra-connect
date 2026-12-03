@@ -1,5 +1,5 @@
 import {
-  MockPaymentsProvider,
+  isMockPaymentsProvider,
   signRazorpayBody,
   type MockCheckoutOutcome,
   type MockEmittedEvent,
@@ -82,7 +82,7 @@ export async function simulateMockCheckout(
 ) {
   const ctx = currentContext();
   const { tenant } = assertCan(ctx, 'wallet.view_ledger');
-  if (deps.config.production || !(deps.payments instanceof MockPaymentsProvider)) {
+  if (deps.config.production || !isMockPaymentsProvider(deps.payments)) {
     throw new AppError('FORBIDDEN', 'Simulated payments are only available in test mode');
   }
   if (!Types.ObjectId.isValid(args.orderId)) throw new AppError('NOT_FOUND', 'Payment not found');

@@ -154,7 +154,7 @@ export async function runDueEvents(
           ],
         },
         { $set: { status: 'dispatched', leaseUntil }, $inc: { attempts: 1 } },
-        { sort: { availableAt: 1 }, new: true },
+        { sort: { availableAt: 1 }, returnDocument: 'after' },
       )
       .lean();
     if (!ev) break;

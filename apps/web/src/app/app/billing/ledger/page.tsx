@@ -104,55 +104,60 @@ export default async function LedgerPage({ searchParams }: { searchParams: Promi
         </form>
       </Card>
       {error && <Alert tone="danger">{error}</Alert>}
-      <Card className="overflow-x-auto p-0">
-        <table className="w-full min-w-[640px] text-sm">
-          <caption className="sr-only">Wallet ledger, newest first</caption>
-          <thead>
-            <tr className="border-b border-border text-left text-muted-foreground">
-              <th scope="col" className="px-4 py-2 font-medium">
-                Date
-              </th>
-              <th scope="col" className="px-4 py-2 font-medium">
-                Type
-              </th>
-              <th scope="col" className="px-4 py-2 text-right font-medium">
-                Amount
-              </th>
-              <th scope="col" className="px-4 py-2 text-right font-medium">
-                Available after
-              </th>
-              <th scope="col" className="px-4 py-2 font-medium">
-                Reference
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {page.entries.length === 0 && (
-              <tr>
-                <td colSpan={5} className="px-4 py-6 text-center text-muted-foreground">
-                  No entries.
-                </td>
+      <Card className="p-0">
+        {/* Scrollable on small screens; focusable so keyboard users can scroll it (axe). */}
+        <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Ledger entries">
+          <table className="w-full min-w-[640px] text-sm">
+            <caption className="sr-only">Wallet ledger, newest first</caption>
+            <thead>
+              <tr className="border-b border-border text-left text-muted-foreground">
+                <th scope="col" className="px-4 py-2 font-medium">
+                  Date
+                </th>
+                <th scope="col" className="px-4 py-2 font-medium">
+                  Type
+                </th>
+                <th scope="col" className="px-4 py-2 text-right font-medium">
+                  Amount
+                </th>
+                <th scope="col" className="px-4 py-2 text-right font-medium">
+                  Available after
+                </th>
+                <th scope="col" className="px-4 py-2 font-medium">
+                  Reference
+                </th>
               </tr>
-            )}
-            {page.entries.map((e) => (
-              <tr key={e.seq} className="border-b border-border last:border-0">
-                <td className="px-4 py-2 whitespace-nowrap">
-                  {new Date(e.at).toLocaleString('en-IN')}
-                </td>
-                <td className="px-4 py-2">{e.label}</td>
-                <td className="px-4 py-2 text-right tabular-nums">
-                  {BigInt(e.availableDeltaPaise) > 0n ? '+' : ''}
-                  {inr(e.availableDeltaPaise)}
-                </td>
-                <td className="px-4 py-2 text-right tabular-nums">{inr(e.availableAfterPaise)}</td>
-                <td className="px-4 py-2 text-muted-foreground">
-                  {e.reference}{' '}
-                  <span className="font-mono text-xs">{e.referenceId.slice(-10)}</span>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {page.entries.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="px-4 py-6 text-center text-muted-foreground">
+                    No entries.
+                  </td>
+                </tr>
+              )}
+              {page.entries.map((e) => (
+                <tr key={e.seq} className="border-b border-border last:border-0">
+                  <td className="px-4 py-2 whitespace-nowrap">
+                    {new Date(e.at).toLocaleString('en-IN')}
+                  </td>
+                  <td className="px-4 py-2">{e.label}</td>
+                  <td className="px-4 py-2 text-right tabular-nums">
+                    {BigInt(e.availableDeltaPaise) > 0n ? '+' : ''}
+                    {inr(e.availableDeltaPaise)}
+                  </td>
+                  <td className="px-4 py-2 text-right tabular-nums">
+                    {inr(e.availableAfterPaise)}
+                  </td>
+                  <td className="px-4 py-2 text-muted-foreground">
+                    {e.reference}{' '}
+                    <span className="font-mono text-xs">{e.referenceId.slice(-10)}</span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </Card>
       {page.nextBeforeSeq && (
         <Link

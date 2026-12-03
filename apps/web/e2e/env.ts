@@ -8,6 +8,7 @@ export const E2E_WORKER_HEALTH_PORT = 3901;
 export const E2E_SINK_DIR = '.email-sink-e2e';
 export const E2E_META_APP_SECRET = 'e2e-only-meta-app-secret-not-real';
 export const E2E_WEBHOOK_VERIFY_TOKEN = 'e2e-only-verify-token-not-real';
+export const E2E_PAYMENTS_WEBHOOK_SECRET = 'e2e-only-payments-webhook-secret-not-real';
 
 export const E2E_ENV: Record<string, string> = {
   APP_ENV: 'test',
@@ -20,4 +21,7 @@ export const E2E_ENV: Record<string, string> = {
   META_APP_SECRET: E2E_META_APP_SECRET,
   META_WEBHOOK_VERIFY_TOKEN: E2E_WEBHOOK_VERIFY_TOKEN,
   EMAIL_SINK_DIR: E2E_SINK_DIR,
+  PAYMENTS_WEBHOOK_SECRET: E2E_PAYMENTS_WEBHOOK_SECRET,
+  // Synthetic (fake) message prices for tests only; refused in production (D-006).
+  BILLING_ALLOW_SYNTHETIC_PRICING: 'true',
 };

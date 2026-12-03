@@ -16,6 +16,7 @@ import {
 import type { CheckoutConfig, MockCheckoutOutcome } from '@spectra/payments';
 import { AppError } from '@spectra/shared-types';
 import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
 import type { ActionResult } from './actions';
 import { getRuntime } from './runtime';
 import { getRequestContext } from './session';
@@ -183,7 +184,7 @@ export async function requestRefundAction(
     revalidatePath('/app/billing/payments');
     return out;
   });
-  return res.ok
-    ? { ok: true, message: 'Refund requested. A platform administrator will review it.' }
-    : res;
+  // The form disappears once a refund is open, so the confirmation is shown by the page.
+  if (res.ok) redirect('/app/billing/payments?refund=requested');
+  return res;
 }

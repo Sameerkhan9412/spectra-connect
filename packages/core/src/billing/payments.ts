@@ -2,7 +2,7 @@ import { isDuplicateKeyError, trusted } from '@spectra/database';
 import { taxOnCredit } from '@spectra/billing-math';
 import {
   parseRazorpayWebhook,
-  PaymentsProviderError,
+  isPaymentsProviderError,
   validEventId,
   verifyCheckoutSignature,
   verifyRazorpayWebhookSignature,
@@ -195,7 +195,7 @@ async function createOrder(
         notes: { paymentOrderId: order._id.toString() },
       }));
     } catch (err) {
-      if (err instanceof PaymentsProviderError) {
+      if (isPaymentsProviderError(err)) {
         throw new AppError(
           'TEMPORARILY_UNAVAILABLE',
           'The payment service is not responding. Try again.',
@@ -210,7 +210,7 @@ async function createOrder(
         providerOrderId: trusted({ $exists: false }) as unknown as string,
       },
       { $set: { providerOrderId } },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean();
     order =
       set ??
@@ -537,7 +537,7 @@ export async function getPaymentOrder(deps: BillingDeps, orderId: string) {
       try {
         await refreshFromProvider(deps, order, 'api', ctx!.correlationId);
       } catch (err) {
-        if (!(err instanceof PaymentsProviderError)) throw err;
+        if (!isPaymentsProviderError(err)) throw err;
         // The sweeper and webhooks will catch up; the page keeps saying "confirming".
       }
       order = (await deps.billing.PaymentOrder.findOne({
@@ -587,7 +587,7 @@ export async function confirmCheckout(
       await creditFromPayment(deps, p, 'api', ctx!.correlationId);
     }
   } catch (err) {
-    if (!(err instanceof PaymentsProviderError)) throw err;
+    if (!isPaymentsProviderError(err)) throw err;
   }
   return getPaymentOrder(deps, data.orderId);
 }

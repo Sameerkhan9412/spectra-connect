@@ -108,3 +108,15 @@ export class PaymentsProviderError extends Error {
     this.name = 'PaymentsProviderError';
   }
 }
+
+/**
+ * Structural checks: bundlers (Next.js) can load this package more than once, so `instanceof`
+ * across bundles is unreliable (found in 5e E2E). Use these guards instead.
+ */
+export function isPaymentsProviderError(err: unknown): err is PaymentsProviderError {
+  return (
+    err instanceof Error &&
+    err.name === 'PaymentsProviderError' &&
+    typeof (err as { retryable?: unknown }).retryable === 'boolean'
+  );
+}

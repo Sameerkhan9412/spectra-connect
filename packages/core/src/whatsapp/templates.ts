@@ -271,7 +271,7 @@ export async function submitTemplate(deps: WhatsAppDeps, args: { templateId: str
       $unset: { rejectionReason: '' },
       $inc: { version: 1 },
     },
-    { new: true },
+    { returnDocument: 'after' },
   ).lean();
   if (!tpl) throw new AppError('CONFLICT', 'Only drafts and rejected templates can be submitted');
   let providerTemplateId: string;

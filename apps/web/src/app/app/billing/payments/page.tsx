@@ -33,7 +33,12 @@ const REFUND_STATUS: Record<string, string> = {
 };
 
 /** BILL-026 payment history, receipts; BILL-019 refund requests (owner / billing manager). */
-export default async function PaymentsPage() {
+export default async function PaymentsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ refund?: string }>;
+}) {
+  const sp = await searchParams;
   const r = await getRequestContext();
   if (r.kind !== 'ready') redirect('/app');
   const role = r.ctx.tenant!.role;
@@ -50,6 +55,9 @@ export default async function PaymentsPage() {
     <div className="max-w-4xl space-y-6">
       <h1 className="text-2xl font-bold">Payments</h1>
       <BillingTabs current="/app/billing/payments" can={can} />
+      {sp.refund === 'requested' && (
+        <Alert tone="success">Refund requested. A platform administrator will review it.</Alert>
+      )}
       {canRefund && BigInt(data.outstandingPaise) > 0n && (
         <Alert tone="warning">Refunds are not possible while an amount is owed.</Alert>
       )}

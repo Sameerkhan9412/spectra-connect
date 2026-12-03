@@ -251,3 +251,12 @@ export class MockPaymentsProvider implements PaymentsProvider {
     return { kind: 'mock', providerOrderId };
   }
 }
+
+/** True for the mock provider (structural: see `isPaymentsProviderError`). */
+export function isMockPaymentsProvider(p: PaymentsProvider): p is MockPaymentsProvider {
+  return (
+    p.name === 'mock' &&
+    typeof (p as { simulateCheckout?: unknown }).simulateCheckout === 'function' &&
+    typeof (p as { simulateDispute?: unknown }).simulateDispute === 'function'
+  );
+}

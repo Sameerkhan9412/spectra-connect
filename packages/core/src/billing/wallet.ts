@@ -235,7 +235,7 @@ export async function postInTxn(
         version: wallet.version + 1,
       },
     },
-    { session, new: true },
+    { session, returnDocument: 'after' },
   ).lean();
   if (!updated) throw new AppError('CONFLICT', 'Wallet changed concurrently; try again');
   return { ...result, firstSeq, wallet: updated };
