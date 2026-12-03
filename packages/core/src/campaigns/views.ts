@@ -14,6 +14,8 @@ export async function getCampaign(deps: CampaignDeps, id: string) {
   const { template, number, category } = await campaignRefs(deps, c);
   const org = await deps.core.Organization.findById(tenant.organizationId, { settings: 1 }).lean();
   const can = (a: Parameters<typeof decide>[1]) => decide(tenant.role, a).kind !== 'deny';
+  // 5f-S04: roles without edit (billing managers: cost view) do not get content or audience.
+  const full = can('campaigns.edit');
   return {
     id: c._id.toString(),
     name: c.name,
@@ -23,11 +25,11 @@ export async function getCampaign(deps: CampaignDeps, id: string) {
     numberLabel: number?.displayPhone ?? null,
     templateId: c.templateId?.toString() ?? null,
     templateName: template?.name ?? null,
-    templateBody: template?.definition.body ?? null,
+    templateBody: full ? (template?.definition.body ?? null) : null,
     templateCategory: category,
     variableCount: template ? variableCount(template.definition.body) : 0,
-    audience: c.audience,
-    variableMapping: c.variableMapping,
+    audience: full ? c.audience : { groupIds: [], tags: [], segmentIds: [], contactIds: [] },
+    variableMapping: full ? c.variableMapping : [],
     schedule: c.schedule?.at
       ? { at: c.schedule.at.toISOString(), timezone: c.schedule.timezone }
       : null,

@@ -17,6 +17,7 @@ import {
 } from '@spectra/core';
 import { AppError } from '@spectra/shared-types';
 import { redirect } from 'next/navigation';
+import { createFixedWindowLimiter } from '@/lib/ip-rate-limit';
 import { getRuntime } from './runtime';
 import { getRequestContext } from './session';
 
@@ -35,7 +36,8 @@ async function attempt<T>(fn: () => Promise<T>): Promise<Result<T>> {
   try {
     return { ok: true, value: await fn() };
   } catch (err) {
-    if (err instanceof AppError) {
+    // 5f-S11: internal errors never reach the browser (details are logged server-side).
+    if (err instanceof AppError && err.code !== 'INTERNAL') {
       const shortfall = err.details?.shortfallPaise;
       return {
         ok: false,
@@ -50,6 +52,19 @@ async function attempt<T>(fn: () => Promise<T>): Promise<Result<T>> {
 }
 
 const id = (v: unknown) => (typeof v === 'string' ? v : '');
+
+/**
+ * 5f-S03: audience evaluation is expensive (up to 100,000 contacts); at most 10 estimates or
+ * launches per user per minute in this process (shared limits arrive with Redis).
+ */
+const heavy = createFixedWindowLimiter(10, 60_000);
+function takeHeavy(userId: string) {
+  if (!heavy.take(userId)) {
+    throw new AppError('RATE_LIMITED', 'Too many checks in a short time. Try again in a minute.');
+  }
+}
+const userOf = (ctx: { actor: { kind: string; userId?: string } }) =>
+  ctx.actor.kind === 'user' && ctx.actor.userId ? ctx.actor.userId : 'unknown';
 
 export async function createCampaignAction(name: string): Promise<Result<never>> {
   const res = await attempt(async () => {
@@ -72,6 +87,7 @@ export async function saveCampaignAction(campaignId: string, input: unknown) {
 export async function estimateAction(campaignId: string): Promise<Result<Estimate>> {
   return attempt(async () => {
     const { r, rt } = await ready();
+    takeHeavy(userOf(r.ctx));
     return runWithContext(r.ctx, () => estimateCampaign(rt.campaigns, id(campaignId)));
   });
 }
@@ -86,6 +102,7 @@ export async function campaignViewAction(campaignId: string): Promise<Result<Cam
 export async function launchAction(campaignId: string, mode: 'now' | 'schedule', at?: string) {
   return attempt(async () => {
     const { r, rt } = await ready();
+    takeHeavy(userOf(r.ctx));
     return runWithContext(r.ctx, () =>
       launchCampaign(rt.campaigns, id(campaignId), {
         mode: mode === 'schedule' ? 'schedule' : 'now',
@@ -120,6 +137,10 @@ export async function controlAction(
 ): Promise<Result<{ status: string }>> {
   return attempt(async () => {
     const { r, rt } = await ready();
+    // 5f-S10: only the three known operations.
+    if (op !== 'pause' && op !== 'resume' && op !== 'cancel') {
+      throw new AppError('VALIDATION_FAILED', 'Unknown operation');
+    }
     const cid = id(campaignId);
     return runWithContext(r.ctx, async (): Promise<{ status: string }> => {
       if (op === 'pause') return pauseCampaign(rt.campaigns, cid);

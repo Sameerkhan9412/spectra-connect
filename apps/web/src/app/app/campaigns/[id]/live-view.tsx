@@ -21,7 +21,7 @@ const STATES: { key: keyof CampaignView['report']['states']; label: string }[] =
   { key: 'notConfirmed', label: 'Not confirmed' },
 ];
 
-/** UX 5.7 / W4: live counters (updated every 3 s), money panel, pause/resume/cancel. */
+/** UX 5.7 / W4: live counters (updated every 5 s), money panel, pause/resume/cancel. */
 export function LiveView({ initial }: { initial: CampaignView }) {
   const [v, setV] = useState(initial);
   const [updated, setUpdated] = useState<string | null>(null);
@@ -39,7 +39,7 @@ export function LiveView({ initial }: { initial: CampaignView }) {
           setUpdated(new Date().toLocaleTimeString('en-IN'));
         }
       });
-    }, 3000);
+    }, 5000); // CAM-007: at least every 5 s
     return () => clearInterval(t);
   }, [live, initial.id]);
 

@@ -25,6 +25,7 @@ import {
   campaignBlocker,
   campaignRefs,
   campaignSM,
+  enqueueFinish,
   enqueueRun,
   evaluateCampaign,
   LATENESS_WINDOW_MS,
@@ -114,99 +115,51 @@ export async function runLaunch(
     const c = await loadCampaignSys(deps, p.organizationId, p.campaignId);
     if (!c || c.launchAttemptId?.toString() !== p.attemptId || c.committedAttemptId) return; // stale
     const attempt = c.launchAttemptId;
-    const fail = async (code: string, message: string, shortfall?: bigint) => {
-      await deps.campaigns.CampaignRecipient.deleteMany({
-        organizationId: c.organizationId,
-        campaignId: c._id,
-        launchAttemptId: attempt,
-      });
-      const scheduledStart =
-        c.status === 'scheduled' || (c.status === 'paused' && !!c.schedule?.at);
-      const to = scheduledStart
-        ? code === 'INSUFFICIENT_FUNDS'
-          ? 'failed_insufficient_funds'
-          : 'paused'
-        : c.status;
-      await deps.campaigns.Campaign.updateOne(
-        { _id: c._id, organizationId: c.organizationId, launchAttemptId: attempt },
-        {
-          $set: {
-            status: to,
-            lastLaunchError: {
-              code,
-              message: message.slice(0, 300),
-              at: deps.now(),
-              ...(shortfall ? { shortfallPaise: shortfall.toString() } : {}),
-            },
-            ...(to === 'paused' ? { pauseReason: code.toLowerCase(), pausedAt: deps.now() } : {}),
-          },
-          $unset: { launchAttemptId: '', launchStartedAt: '' },
-          $inc: { version: 1 },
-        },
-      );
-      if (scheduledStart) {
-        await enqueue(
-          deps.outbox,
-          null,
-          {
-            type: 'billing.notify',
-            organizationId: c.organizationId,
-            dedupKey: `campaign-start-failed:${attempt.toString()}`,
-            payload: {
-              organizationId: c.organizationId.toString(),
-              kind: 'campaign_start_failed',
-              code,
-            },
-          },
-          deps.now(),
-        );
-      }
+    const rowsOf = {
+      organizationId: c.organizationId,
+      campaignId: c._id,
+      launchAttemptId: attempt,
     };
-    const blocker = await campaignBlocker(deps, { ...c, pricedCategory: undefined as never });
-    if (blocker) return fail('BLOCKED', blocker.message);
-    const ev = await evaluateCampaign(deps, c);
-    if (!ev.version) return fail('NO_PRICING', 'Message pricing is not configured yet');
-    // Materialize (idempotent per attempt: unique {campaignId, launchAttemptId, contactId}).
-    let total = 0n;
-    let eligible = 0;
-    for (let i = 0; i < ev.rows.length; i += MATERIALIZE_BATCH) {
-      const docs = ev.rows.slice(i, i + MATERIALIZE_BATCH).map((r) => {
-        const ok = !r.reason;
-        if (ok) {
-          total += r.price!.pricePaise;
-          eligible++;
-        }
-        return {
-          organizationId: c.organizationId,
-          campaignId: c._id,
-          launchAttemptId: attempt,
-          contactId: r.contact._id,
-          recipient: { phoneE164: r.contact.phoneE164 ?? '' },
-          variables: r.variables,
-          state: ok ? 'pending' : 'excluded',
-          ...(ok ? {} : { exclusionReason: r.reason }),
-          line: {
-            generation: 0,
-            amountPaise: ok ? r.price!.pricePaise : 0n,
-            unitPriceMicroPaise: ok ? r.price!.unitPriceMicroPaise : 0n,
-            pricingVersionId: ev.version!._id,
-            category: ev.category,
-            market: r.market,
-            status: ok ? 'held' : 'released',
-          },
-          version: 0,
-        };
-      });
-      try {
-        await deps.campaigns.CampaignRecipient.insertMany(docs, { ordered: false });
-      } catch (err) {
-        const writeErrors = (err as { writeErrors?: { code?: number }[] }).writeErrors;
-        if (!writeErrors?.every((w) => w.code === 11000) && !isDuplicateKeyError(err)) throw err;
-      }
-    }
-    if (eligible === 0)
-      return fail('EMPTY', 'No contact in this audience can receive the template');
+    const fail = (code: string, message: string, shortfall?: bigint) =>
+      failLaunch(deps, c, attempt, code, message, shortfall);
     try {
+      // 5f-S01: approval re-checked when the job runs (edits and setting changes in between).
+      const org = await deps.core.Organization.findById(c.organizationId, { settings: 1 }).lean();
+      if (org?.settings.campaignApprovalRequired && c.approval?.state !== 'approved') {
+        return await fail('NOT_APPROVED', 'This campaign needs approval before it can start');
+      }
+      const blocker = await campaignBlocker(deps, { ...c, pricedCategory: undefined as never });
+      if (blocker) return await fail('BLOCKED', blocker.message);
+      const ev = await evaluateCampaign(deps, c);
+      if (!ev.version) return await fail('NO_PRICING', 'Message pricing is not configured yet');
+      // 5f-B01: evaluate once per run. Rows left by an earlier, uncommitted run of this attempt
+      // are removed first, so the snapshot and the reserved total always describe the same rows.
+      await deps.campaigns.CampaignRecipient.deleteMany(rowsOf);
+      for (let i = 0; i < ev.rows.length; i += MATERIALIZE_BATCH) {
+        const docs = ev.rows.slice(i, i + MATERIALIZE_BATCH).map((r) => {
+          const ok = !r.reason;
+          return {
+            ...rowsOf,
+            contactId: r.contact._id,
+            recipient: { phoneE164: r.contact.phoneE164 ?? '' },
+            variables: r.variables,
+            state: ok ? 'pending' : 'excluded',
+            ...(ok ? {} : { exclusionReason: r.reason }),
+            line: {
+              generation: 0,
+              amountPaise: ok ? r.price!.pricePaise : 0n,
+              unitPriceMicroPaise: ok ? r.price!.unitPriceMicroPaise : 0n,
+              pricingVersionId: ev.version!._id,
+              category: ev.category,
+              market: r.market,
+              status: ok ? 'held' : 'released',
+            },
+            version: 0,
+          };
+        });
+        await deps.campaigns.CampaignRecipient.insertMany(docs, { ordered: false });
+      }
+      let total = 0n;
       await moneyTxn(deps.billing, async (session) => {
         const fresh = await deps.campaigns.Campaign.findOne(
           { _id: c._id, organizationId: c.organizationId },
@@ -215,6 +168,18 @@ export async function runLaunch(
         ).lean();
         if (!fresh || !fresh.launchAttemptId?.equals(attempt) || fresh.committedAttemptId)
           throw new PermanentJobError('stale launch');
+        // 5f-B01: the reserved total and line count come from the stored rows of this attempt.
+        const sums = await deps.campaigns.CampaignRecipient.aggregate<{
+          total: unknown;
+          n: number;
+        }>([
+          { $match: { ...rowsOf, state: 'pending' } },
+          { $group: { _id: null, total: { $sum: '$line.amountPaise' }, n: { $sum: 1 } } },
+        ]).session(session);
+        total = sums[0] ? big(sums[0].total) : 0n;
+        const eligible = sums[0]?.n ?? 0;
+        if (eligible === 0)
+          throw new AppError('CONFLICT', 'No contact in this audience can receive the template');
         // The pinned pricing version must still be the effective one (BILLING_DESIGN §4.1).
         const sub = await findLiveSubscription(deps.billing, c.organizationId);
         const current = await resolvePricingVersion(deps.billing, {
@@ -269,8 +234,8 @@ export async function runLaunch(
           ],
           { session },
         );
-        campaignSM.assertTransition(fresh.status === 'paused' ? 'paused' : fresh.status, 'running');
-        await deps.campaigns.Campaign.updateOne(
+        campaignSM.assertTransition(fresh.status, 'running');
+        const moved = await deps.campaigns.Campaign.updateOne(
           { _id: c._id, organizationId: c.organizationId, version: fresh.version },
           {
             $set: {
@@ -292,6 +257,8 @@ export async function runLaunch(
           },
           { session },
         );
+        if (moved.modifiedCount !== 1)
+          throw new AppError('CONFLICT', 'The campaign changed during launch');
         await recordAudit(
           deps.core,
           ctx,
@@ -306,24 +273,101 @@ export async function runLaunch(
         await enqueueRun(deps, c, session, 'start');
       });
     } catch (err) {
+      if (err instanceof PermanentJobError) return;
       if (err instanceof AppError) {
-        const shortfall =
-          err.code === 'INSUFFICIENT_FUNDS'
-            ? total -
-              big(
-                (
-                  await deps.billing.billing.Wallet.findOne({
-                    organizationId: c.organizationId,
-                  }).lean()
-                )?.available,
-              )
-            : undefined;
+        let shortfall: bigint | undefined;
+        if (err.code === 'INSUFFICIENT_FUNDS') {
+          const sums = await deps.campaigns.CampaignRecipient.aggregate<{ total: unknown }>([
+            { $match: { ...rowsOf, state: 'pending' } },
+            { $group: { _id: null, total: { $sum: '$line.amountPaise' } } },
+          ]);
+          const w = await deps.billing.billing.Wallet.findOne({
+            organizationId: c.organizationId,
+          }).lean();
+          shortfall = (sums[0] ? big(sums[0].total) : 0n) - big(w?.available);
+        }
         return fail(err.code, err.message, shortfall && shortfall > 0n ? shortfall : undefined);
       }
-      if (err instanceof PermanentJobError) return;
-      throw err;
+      throw err; // retried by the outbox; a dead launch is cleared by the stale-lock sweeper
     }
   });
+}
+
+/**
+ * Ends a launch attempt that did not commit: drops its rows and clears the lock (5f-B10: never
+ * touches an attempt that committed meanwhile).
+ */
+async function failLaunch(
+  deps: CampaignDeps,
+  c: CampaignDoc,
+  attempt: Types.ObjectId,
+  code: string,
+  message: string,
+  shortfall?: bigint,
+) {
+  const fresh = await deps.campaigns.Campaign.findOne(
+    { _id: c._id, organizationId: c.organizationId },
+    { committedAttemptId: 1, launchAttemptId: 1, status: 1, schedule: 1 },
+  ).lean();
+  if (
+    !fresh ||
+    fresh.committedAttemptId?.equals(attempt) ||
+    !fresh.launchAttemptId?.equals(attempt)
+  ) {
+    return;
+  }
+  const scheduledStart =
+    fresh.status === 'scheduled' || (fresh.status === 'paused' && !!fresh.schedule?.at);
+  const to = scheduledStart
+    ? code === 'INSUFFICIENT_FUNDS'
+      ? 'failed_insufficient_funds'
+      : 'paused'
+    : fresh.status;
+  const res = await deps.campaigns.Campaign.updateOne(
+    {
+      _id: c._id,
+      organizationId: c.organizationId,
+      launchAttemptId: attempt,
+      committedAttemptId: trusted({ $exists: false }),
+    },
+    {
+      $set: {
+        status: to,
+        lastLaunchError: {
+          code,
+          message: message.slice(0, 300),
+          at: deps.now(),
+          ...(shortfall ? { shortfallPaise: shortfall.toString() } : {}),
+        },
+        ...(to === 'paused' ? { pauseReason: code.toLowerCase(), pausedAt: deps.now() } : {}),
+      },
+      $unset: { launchAttemptId: '', launchStartedAt: '' },
+      $inc: { version: 1 },
+    },
+  );
+  if (res.modifiedCount !== 1) return;
+  await deps.campaigns.CampaignRecipient.deleteMany({
+    organizationId: c.organizationId,
+    campaignId: c._id,
+    launchAttemptId: attempt,
+  });
+  if (scheduledStart) {
+    await enqueue(
+      deps.outbox,
+      null,
+      {
+        type: 'billing.notify',
+        organizationId: c.organizationId,
+        dedupKey: `campaign-start-failed:${attempt.toString()}`,
+        payload: {
+          organizationId: c.organizationId.toString(),
+          kind: 'campaign_start_failed',
+          code,
+        },
+      },
+      deps.now(),
+    );
+  }
 }
 
 // ---------------------------------------------------------------- runner
@@ -400,6 +444,23 @@ async function recoverLeases(deps: CampaignDeps, c: CampaignDoc, ctx: RequestCon
           new Date(now.getTime() + RECONCILIATION_WINDOW_MS),
         );
       });
+    } else if (msg && msg.status === 'failed' && r.line.status === 'held') {
+      // 5f-B03: a definitive failure whose release did not commit (crash): release it now.
+      await moneyTxn(deps.billing, async (session) => {
+        const moved = await deps.campaigns.CampaignRecipient.updateOne(
+          { _id: r._id, organizationId: c.organizationId, dispatchLeaseId: lease },
+          {
+            $set: { state: 'done' },
+            $unset: { dispatchLeaseId: '', dispatchLeaseUntil: '' },
+            $inc: { version: 1 },
+          },
+          { session },
+        );
+        if (moved.modifiedCount !== 1) return;
+        await closeLinesInTxn(deps, session, ctx, c.organizationId, c.reservationId!, [
+          { recipient: r, kind: 'release' },
+        ]);
+      });
     } else if (msg && msg.status !== 'queued') {
       await deps.campaigns.CampaignRecipient.updateOne(
         { _id: r._id, organizationId: c.organizationId, dispatchLeaseId: lease },
@@ -420,7 +481,6 @@ async function recoverLeases(deps: CampaignDeps, c: CampaignDoc, ctx: RequestCon
       );
     }
   }
-  void ctx;
 }
 
 /** One batch of the runner (LLD §8). Re-enqueues itself while work remains (fair round-robin). */
@@ -494,7 +554,6 @@ export async function runBatch(
         { phoneHash: 1 },
       ).lean(),
     );
-    const releases: LineClose[] = [];
     const exclusions: { r: CampaignRecipientDoc; reason: ExclusionReason }[] = [];
     let lastStatusCheck = Date.now();
     const minIntervalMs = 1000 / Math.max(1, number.throughputLimitMps); // WA-011 per-number rate (per process until Redis)
@@ -508,29 +567,48 @@ export async function runBatch(
           { status: 1 },
         ).lean();
         if (s?.status !== 'running') break;
+        // 5f-S07: campaign-level blockers are re-checked while a batch runs, not only at its start.
+        const b = await campaignBlocker(deps, c);
+        if (b) {
+          await pauseWith(deps, c, b.reason, ctx);
+          break;
+        }
       }
       // Recipient-level guards with fresh reads (MSG-008, CRM-011).
       const contact = await deps.contacts.contacts.Contact.findOne({
         _id: r.contactId,
         organizationId: c.organizationId,
       }).lean();
-      const reason = contact
-        ? exclusionFor(contact, !!contact.phoneHash && suppressed.has(contact.phoneHash), category)
-        : 'erased';
+      // 5f-S07: the number sent to must still be the contact's number (guards ran on the contact).
+      const reason = !contact
+        ? 'erased'
+        : contact.phoneE164 !== r.recipient.phoneE164 && !contact.erasedAt
+          ? 'invalid_number'
+          : exclusionFor(
+              contact,
+              !!contact.phoneHash && suppressed.has(contact.phoneHash),
+              category,
+            );
       if (reason) {
         exclusions.push({ r, reason });
         continue;
       }
       attempted++;
-      await sendOne(deps, c, r, lease, { template, number, acc, category }, releases);
+      await sendOne(deps, c, r, lease, { template, number, acc, category }, ctx);
       await new Promise((res) => setTimeout(res, minIntervalMs));
     }
-    // Batched releases for exclusions and definitive failures (T4).
-    if (exclusions.length || releases.length) {
+    // Batched releases for exclusions (T4). 5f-B05: only rows this batch still owns are released.
+    if (exclusions.length) {
       await moneyTxn(deps.billing, async (session) => {
+        const owned: LineClose[] = [];
         for (const { r, reason } of exclusions) {
-          await deps.campaigns.CampaignRecipient.updateOne(
-            { _id: r._id, organizationId: c.organizationId, dispatchLeaseId: lease },
+          const res = await deps.campaigns.CampaignRecipient.updateOne(
+            {
+              _id: r._id,
+              organizationId: c.organizationId,
+              dispatchLeaseId: lease,
+              state: 'dispatching',
+            },
             {
               $set: { state: 'excluded', exclusionReason: reason },
               $unset: { dispatchLeaseId: '', dispatchLeaseUntil: '' },
@@ -538,11 +616,9 @@ export async function runBatch(
             },
             { session },
           );
+          if (res.modifiedCount === 1) owned.push({ recipient: r, kind: 'release' });
         }
-        await closeLinesInTxn(deps, session, ctx, c.organizationId, c.reservationId!, [
-          ...exclusions.map(({ r }) => ({ recipient: r, kind: 'release' as const })),
-          ...releases,
-        ]);
+        await closeLinesInTxn(deps, session, ctx, c.organizationId, c.reservationId!, owned);
       });
     }
     // Leftover claims (paused mid-batch) go back to pending.
@@ -560,6 +636,10 @@ export async function runBatch(
       },
     );
     const after = await loadCampaignSys(deps, p.organizationId, p.campaignId);
+    if (after?.status === 'cancelled') {
+      // 5f-B02: rows returned above must still be released by the cancel finisher.
+      await enqueueFinish(deps, after, `after-batch:${lease}`);
+    }
     if (!after || after.status !== 'running') return;
     c = after;
     if (attempted) await autoPauseOnFailures(deps, c, ctx);
@@ -611,7 +691,7 @@ async function sendOne(
     acc: { wabaId: string; _id: Types.ObjectId };
     category: string;
   },
-  releases: LineClose[],
+  ctx: RequestContext,
 ) {
   const org = c.organizationId;
   const now = deps.now();
@@ -669,26 +749,77 @@ async function sendOne(
   if (!msg) return;
   if (msg.status !== 'queued' || msg.dispatch.attemptAt) {
     // Already attempted (crash after the call): never resend (MSG-005).
+    if (msg.status === 'failed') {
+      // 5f-B03: release a definitive failure whose release did not commit.
+      await moneyTxn(deps.billing, async (session) => {
+        const moved = await deps.campaigns.CampaignRecipient.updateOne(
+          { _id: r._id, organizationId: org, dispatchLeaseId: lease },
+          {
+            $set: { state: 'done', messageId: msg._id },
+            $unset: { dispatchLeaseId: '', dispatchLeaseUntil: '' },
+            $inc: { version: 1 },
+          },
+          { session },
+        );
+        if (moved.modifiedCount === 1) {
+          await closeLinesInTxn(deps, session, ctx, org, c.reservationId!, [
+            { recipient: r, kind: 'release' },
+          ]);
+        }
+      });
+      return;
+    }
     await deps.campaigns.CampaignRecipient.updateOne(
       { _id: r._id, organizationId: org, dispatchLeaseId: lease },
       {
-        $set: { state: 'submitted', messageId: msg._id },
+        $set: {
+          state: 'submitted',
+          messageId: msg._id,
+          'line.deadlineAt': r.line.deadlineAt ?? new Date(now.getTime() + DELIVERY_WAIT_MS),
+        },
         $unset: { dispatchLeaseId: '', dispatchLeaseUntil: '' },
         $inc: { version: 1 },
       },
     );
     return;
   }
-  // Persist the attempt BEFORE the provider call, fenced on the lease.
+  // Persist the attempt BEFORE the provider call, fenced on a live lease. The delivery-wait
+  // deadline is set now as well, so a crash at any later point is caught by the deadline sweep
+  // (5f-B03). A reused message gets the current line's billing snapshot (BILLING_DESIGN §4.3/6).
   const fenced = await deps.campaigns.CampaignRecipient.updateOne(
-    { _id: r._id, organizationId: org, dispatchLeaseId: lease, state: 'dispatching' },
-    { $set: { messageId: msg._id }, $inc: { version: 1 } },
+    {
+      _id: r._id,
+      organizationId: org,
+      dispatchLeaseId: lease,
+      state: 'dispatching',
+      dispatchLeaseUntil: trusted({ $gt: now }),
+    },
+    {
+      $set: { messageId: msg._id, 'line.deadlineAt': new Date(now.getTime() + DELIVERY_WAIT_MS) },
+      $inc: { version: 1 },
+    },
   );
   if (fenced.modifiedCount !== 1) return;
-  await deps.campaigns.Message.updateOne(
-    { _id: msg._id, organizationId: org, status: 'queued' },
-    { $set: { 'dispatch.attemptAt': now, 'dispatch.leaseId': lease } },
+  // 5f-S06: the attempt marker is claimed atomically; whoever sets it is the only sender.
+  const claimed = await deps.campaigns.Message.updateOne(
+    {
+      _id: msg._id,
+      organizationId: org,
+      status: 'queued',
+      'dispatch.attemptAt': trusted({ $exists: false }),
+    },
+    {
+      $set: {
+        'dispatch.attemptAt': now,
+        'dispatch.leaseId': lease,
+        'billing.pricingVersionId': r.line.pricingVersionId,
+        'billing.category': r.line.category,
+        'billing.market': r.line.market,
+        'billing.pricePaise': big(r.line.amountPaise),
+      },
+    },
   );
+  if (claimed.modifiedCount !== 1) return;
   let result: SendResult;
   try {
     result = await deps.provider.sendTemplate(
@@ -747,27 +878,37 @@ async function sendOne(
       },
     );
   } else if (result.kind === 'not_accepted') {
-    await deps.campaigns.Message.updateOne(
-      { _id: msg._id, organizationId: org, status: 'queued' },
-      {
-        $set: {
-          status: 'failed',
-          error: { class: result.errorClass, code: result.code },
-          'billing.settlementState': 'released',
+    // 5f-B03: message, recipient and release commit together (no in-memory release queue).
+    await moneyTxn(deps.billing, async (session) => {
+      await deps.campaigns.Message.updateOne(
+        { _id: msg._id, organizationId: org, status: 'queued' },
+        {
+          $set: {
+            status: 'failed',
+            error: { class: result.errorClass, code: result.code },
+            'billing.settlementState': 'released',
+          },
+          $push: { statusHistory: { status: 'failed', at } },
+          $inc: { version: 1 },
         },
-        $push: { statusHistory: { status: 'failed', at } },
-        $inc: { version: 1 },
-      },
-    );
-    await deps.campaigns.CampaignRecipient.updateOne(
-      { _id: r._id, organizationId: org, dispatchLeaseId: lease },
-      {
-        $set: { state: 'done' },
-        $unset: { dispatchLeaseId: '', dispatchLeaseUntil: '' },
-        $inc: { version: 1 },
-      },
-    );
-    releases.push({ recipient: r, kind: 'release' });
+        { session },
+      );
+      const moved = await deps.campaigns.CampaignRecipient.updateOne(
+        { _id: r._id, organizationId: org, dispatchLeaseId: lease },
+        {
+          $set: { state: 'done' },
+          $unset: { dispatchLeaseId: '', dispatchLeaseUntil: '' },
+          $inc: { version: 1 },
+        },
+        { session },
+      );
+      // Fenced out by another runner: that runner's recovery releases it (status is failed).
+      if (moved.modifiedCount === 1) {
+        await closeLinesInTxn(deps, session, ctx, org, c.reservationId!, [
+          { recipient: r, kind: 'release' },
+        ]);
+      }
+    });
   } else {
     // MSG-005: ambiguous → unknown, line held for the reconciliation window; never resent.
     await moneyTxn(deps.billing, async (session) => {
@@ -891,6 +1032,8 @@ export async function finishCancelled(
   await runWithContext(ctx, async () => {
     const c = await loadCampaignSys(deps, p.organizationId, p.campaignId);
     if (!c || c.status !== 'cancelled' || !c.committedAttemptId || !c.reservationId) return;
+    // 5f-B02: rows a runner still holds are recovered (expired lease) or finished later.
+    await recoverLeases(deps, c, ctx);
     for (;;) {
       const batch = await deps.campaigns.CampaignRecipient.find({
         organizationId: c.organizationId,
@@ -902,22 +1045,38 @@ export async function finishCancelled(
         .lean();
       if (!batch.length) break;
       await moneyTxn(deps.billing, async (session) => {
+        const owned: LineClose[] = [];
         for (const r of batch) {
-          await deps.campaigns.CampaignRecipient.updateOne(
+          const res = await deps.campaigns.CampaignRecipient.updateOne(
             { _id: r._id, organizationId: c.organizationId, state: 'pending' },
             { $set: { state: 'excluded', exclusionReason: 'cancelled' }, $inc: { version: 1 } },
             { session },
           );
+          // 5f-B05: only rows still pending (not claimed by a runner meanwhile) are released.
+          if (res.modifiedCount === 1) owned.push({ recipient: r, kind: 'release' });
         }
-        await closeLinesInTxn(
-          deps,
-          session,
-          ctx,
-          c.organizationId,
-          c.reservationId!,
-          batch.map((r) => ({ recipient: r, kind: 'release' as const })),
-        );
+        await closeLinesInTxn(deps, session, ctx, c.organizationId, c.reservationId!, owned);
       });
+    }
+    const live = await deps.campaigns.CampaignRecipient.findOne(
+      {
+        organizationId: c.organizationId,
+        campaignId: c._id,
+        launchAttemptId: c.committedAttemptId,
+        state: 'dispatching',
+      },
+      { dispatchLeaseUntil: 1 },
+    )
+      .sort({ dispatchLeaseUntil: -1 })
+      .lean();
+    if (live) {
+      // A batch is still running; come back when its lease ends.
+      await enqueueFinish(
+        deps,
+        c,
+        `lease:${live.dispatchLeaseUntil?.getTime() ?? 0}`,
+        live.dispatchLeaseUntil,
+      );
     }
     await maybeFinanciallyClose(deps, c.organizationId, c._id);
   });
@@ -1032,11 +1191,24 @@ export async function applyMessageStatusInTxn(
       set['billing.billable'] = false;
       lineAction = 'release';
     }
+  } else if (
+    (change.status === 'delivered' || change.status === 'read') &&
+    change.billable === true &&
+    msg.billing.settlementState === 'released' &&
+    msg.billing.billable !== false
+  ) {
+    // 5f-B04 / BILL-016: billable delivery reported after the line was released (failure
+    // corrected by the provider): charged once as a late settlement (`settle:{messageId}`).
+    set['billing.settlementState'] = 'pending';
+    set['billing.billable'] = true;
+    if (change.pricingCategory)
+      set['billing.providerCategory'] = change.pricingCategory.toLowerCase();
+    lineAction = 'settle';
   } else if (next === 'failed' && msg.billing.settlementState === 'none') {
     set['billing.settlementState'] = 'released';
     lineAction = 'release';
   }
-  await deps.campaigns.Message.updateOne(
+  const updated = await deps.campaigns.Message.updateOne(
     { _id: msg._id, organizationId: org, version: msg.version },
     {
       $set: set,
@@ -1050,6 +1222,7 @@ export async function applyMessageStatusInTxn(
     },
     { session },
   );
+  if (updated.modifiedCount !== 1) throw new AppError('CONFLICT', 'Message changed concurrently');
   const recipient = await deps.campaigns.CampaignRecipient.findOne(
     { _id: msg.origin.recipientId, organizationId: org },
     null,
@@ -1142,7 +1315,21 @@ export async function settlePending(
               { reservationId: 1 },
               { session },
             ).lean();
-            if (!r || !c?.reservationId) continue;
+            if (!r || !c?.reservationId) {
+              // 5f-B07: never settle silently without a ledger entry.
+              await openCase(
+                deps.billing,
+                {
+                  kind: 'settle_without_line',
+                  dedupKey: `settle_without_line:${m._id.toString()}`,
+                  organizationId: org,
+                  refs: { messageId: m._id.toString() },
+                  openedBy: 'billing-settlement',
+                },
+                session,
+              );
+              continue;
+            }
             campaigns.add(c._id.toString());
             const k = c.reservationId.toString();
             byReservation.set(k, [
@@ -1187,7 +1374,15 @@ export async function settlePending(
                 ).lean();
                 if (r && c?.reservationId)
                   await closeLinesInTxn(deps, session, ctx, org, c.reservationId, [
-                    { recipient: r, kind: 'settle', messageId: m._id.toString() },
+                    {
+                      recipient: r,
+                      kind: 'settle',
+                      messageId: m._id.toString(),
+                      // 5f-B07: BR-025 applies on this path too.
+                      ...(m.billing.providerCategory
+                        ? { providerCategory: m.billing.providerCategory }
+                        : {}),
+                    },
                   ]);
               });
             } catch (e) {
@@ -1278,7 +1473,35 @@ export async function runRepricing(
       at: deps.now(),
     });
     if (!version) return;
-    // Wait for in-flight batches (none can start: the runner refuses while re-pricing).
+    // 5f-B06 / §4.3 step 1: in-flight batches finish first (none can start: the runner refuses
+    // while re-pricing). Expired leases are recovered; live ones make the job come back later.
+    await recoverLeases(deps, c, ctx);
+    const live = await deps.campaigns.CampaignRecipient.findOne(
+      {
+        organizationId: c.organizationId,
+        campaignId: c._id,
+        launchAttemptId: c.committedAttemptId!,
+        state: 'dispatching',
+      },
+      { dispatchLeaseUntil: 1 },
+    )
+      .sort({ dispatchLeaseUntil: -1 })
+      .lean();
+    if (live) {
+      await enqueue(
+        deps.outbox,
+        null,
+        {
+          type: 'campaign.reprice',
+          organizationId: c.organizationId,
+          dedupKey: `campaign-reprice:${c._id.toString()}:${g + 1}:wait:${live.dispatchLeaseUntil?.getTime() ?? 0}`,
+          payload: { organizationId: c.organizationId.toString(), campaignId: c._id.toString() },
+          ...(live.dispatchLeaseUntil ? { availableAt: live.dispatchLeaseUntil } : {}),
+        },
+        deps.now(),
+      );
+      return;
+    }
     for (;;) {
       const batch = await deps.campaigns.CampaignRecipient.find({
         organizationId: c.organizationId,
@@ -1302,6 +1525,7 @@ export async function runRepricing(
               {
                 _id: r._id,
                 organizationId: c.organizationId,
+                state: 'pending', // 5f-B06: never a row a runner holds
                 'line.generation': g,
                 'line.status': 'held',
               },
@@ -1430,7 +1654,16 @@ export async function runCampaignMaintenance(deps: CampaignDeps) {
   const now = deps.now();
   const correlationId = `campaign-maintenance:${now.getTime()}`;
   const platform: RequestContext = { actor: { kind: 'system', job: 'scheduler' }, correlationId };
-  const out = { started: 0, missed: 0, cancelled: 0, released: 0 };
+  const out = { started: 0, missed: 0, cancelled: 0, released: 0, errors: 0 };
+  // 5f-B09: one failing tenant or line never stops the run for everyone else.
+  const safe = async (label: string, fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+    } catch (err) {
+      out.errors++;
+      deps.log?.error({ label, err: (err as Error).name }, 'campaign maintenance step failed');
+    }
+  };
   const due = await runWithContext(platform, () =>
     deps.campaigns.Campaign.find({
       status: 'scheduled',
@@ -1442,23 +1675,31 @@ export async function runCampaignMaintenance(deps: CampaignDeps) {
       .lean(),
   );
   for (const c of due) {
+    const c_or_r = `start:${c._id.toString()}`;
     const ctx = sys('campaign-scheduler', c.organizationId, correlationId);
-    await runWithContext(ctx, async () => {
-      if (now.getTime() - c.schedule!.at.getTime() > LATENESS_WINDOW_MS) {
-        await deps.campaigns.Campaign.updateOne(
-          { _id: c._id, organizationId: c.organizationId, status: 'scheduled', version: c.version },
-          { $set: { status: 'failed_missed' }, $inc: { version: 1 } },
-        );
-        out.missed++;
-        return;
-      }
-      try {
-        await requestLaunch(deps, c, ctx);
-        out.started++;
-      } catch (err) {
-        if (!(err instanceof AppError)) throw err;
-      }
-    });
+    await safe(`${c_or_r}`, () =>
+      runWithContext(ctx, async () => {
+        if (now.getTime() - c.schedule!.at.getTime() > LATENESS_WINDOW_MS) {
+          await deps.campaigns.Campaign.updateOne(
+            {
+              _id: c._id,
+              organizationId: c.organizationId,
+              status: 'scheduled',
+              version: c.version,
+            },
+            { $set: { status: 'failed_missed' }, $inc: { version: 1 } },
+          );
+          out.missed++;
+          return;
+        }
+        try {
+          await requestLaunch(deps, c, ctx);
+          out.started++;
+        } catch (err) {
+          if (!(err instanceof AppError)) throw err;
+        }
+      }),
+    );
   }
   const paused = await runWithContext(platform, () =>
     deps.campaigns.Campaign.find({
@@ -1470,72 +1711,80 @@ export async function runCampaignMaintenance(deps: CampaignDeps) {
       .lean(),
   );
   for (const c of paused) {
+    const c_or_r = `pause-limit:${c._id.toString()}`;
     const ctx = sys('campaign-scheduler', c.organizationId, correlationId);
-    await runWithContext(ctx, async () => {
-      if (c.pausedAt!.getTime() <= now.getTime() - PAUSE_LIMIT_MS) {
-        await moneyTxn(deps.billing, async (session) => {
-          const res = await deps.campaigns.Campaign.updateOne(
-            { _id: c._id, organizationId: c.organizationId, status: 'paused', version: c.version },
-            {
-              $set: {
-                status: 'cancelled',
-                completedAt: now,
-                pauseReason: 'auto_cancelled_after_pause_limit',
-              },
-              $inc: { version: 1 },
-            },
-            { session },
-          );
-          if (res.modifiedCount !== 1) return;
-          await recordAudit(
-            deps.core,
-            ctx,
-            {
-              action: 'campaign.auto_cancelled',
-              target: { kind: 'campaign', id: c._id.toString() },
-            },
-            session,
-            now,
-          );
-          if (c.committedAttemptId) {
-            await enqueue(
-              deps.outbox,
-              session,
+    await safe(`${c_or_r}`, () =>
+      runWithContext(ctx, async () => {
+        if (c.pausedAt!.getTime() <= now.getTime() - PAUSE_LIMIT_MS) {
+          await moneyTxn(deps.billing, async (session) => {
+            const res = await deps.campaigns.Campaign.updateOne(
               {
-                type: 'campaign.finish',
+                _id: c._id,
                 organizationId: c.organizationId,
-                dedupKey: `campaign-finish:${c._id.toString()}`,
-                payload: {
-                  organizationId: c.organizationId.toString(),
-                  campaignId: c._id.toString(),
-                },
+                status: 'paused',
+                version: c.version,
               },
+              {
+                $set: {
+                  status: 'cancelled',
+                  completedAt: now,
+                  pauseReason: 'auto_cancelled_after_pause_limit',
+                },
+                $inc: { version: 1 },
+              },
+              { session },
+            );
+            if (res.modifiedCount !== 1) return;
+            await recordAudit(
+              deps.core,
+              ctx,
+              {
+                action: 'campaign.auto_cancelled',
+                target: { kind: 'campaign', id: c._id.toString() },
+              },
+              session,
               now,
             );
-          }
-        });
-        out.cancelled++;
-      } else if (!c.pauseNoticeSentAt) {
-        await deps.campaigns.Campaign.updateOne(
-          { _id: c._id, organizationId: c.organizationId, version: c.version },
-          { $set: { pauseNoticeSentAt: now }, $inc: { version: 1 } },
-        );
-        await enqueue(
-          deps.outbox,
-          null,
-          {
-            type: 'billing.notify',
-            organizationId: c.organizationId,
-            dedupKey: `campaign-pause-notice:${c._id.toString()}:${c.pausedAt!.getTime()}`,
-            payload: {
-              organizationId: c.organizationId.toString(),
-              kind: 'campaign_auto_cancel_notice',
+            if (c.committedAttemptId) {
+              await enqueue(
+                deps.outbox,
+                session,
+                {
+                  type: 'campaign.finish',
+                  organizationId: c.organizationId,
+                  dedupKey: `campaign-finish:${c._id.toString()}:auto`,
+                  payload: {
+                    organizationId: c.organizationId.toString(),
+                    campaignId: c._id.toString(),
+                  },
+                },
+                now,
+              );
+            }
+          });
+          out.cancelled++;
+        } else if (!c.pauseNoticeSentAt) {
+          await deps.campaigns.Campaign.updateOne(
+            { _id: c._id, organizationId: c.organizationId, version: c.version },
+            { $set: { pauseNoticeSentAt: now }, $inc: { version: 1 } },
+          );
+          await enqueue(
+            deps.outbox,
+            null,
+            {
+              type: 'billing.notify',
+              organizationId: c.organizationId,
+              dedupKey: `campaign-pause-notice:${c._id.toString()}:${c.pausedAt!.getTime()}`,
+              payload: {
+                organizationId: c.organizationId.toString(),
+                kind: 'campaign_auto_cancel_notice',
+              },
             },
-          },
-          now,
-        );
-      }
-    });
+            now,
+          );
+        }
+      }),
+    );
   }
   // BILL-016 deadlines on campaign lines.
   const expired = await runWithContext(platform, () =>
@@ -1548,55 +1797,58 @@ export async function runCampaignMaintenance(deps: CampaignDeps) {
       .lean(),
   );
   for (const r of expired) {
+    const c_or_r = `deadline:${r._id.toString()}`;
     const ctx = sys('billing-deadlines', r.organizationId, correlationId);
-    await runWithContext(ctx, async () => {
-      const c = await deps.campaigns.Campaign.findOne(
-        { _id: r.campaignId, organizationId: r.organizationId },
-        { reservationId: 1 },
-      ).lean();
-      if (!c?.reservationId) return;
-      await moneyTxn(deps.billing, async (session) => {
-        const fresh = await deps.campaigns.CampaignRecipient.findOne(
-          { _id: r._id, organizationId: r.organizationId },
-          null,
-          { session },
+    await safe(`${c_or_r}`, () =>
+      runWithContext(ctx, async () => {
+        const c = await deps.campaigns.Campaign.findOne(
+          { _id: r.campaignId, organizationId: r.organizationId },
+          { reservationId: 1 },
         ).lean();
-        if (
-          !fresh ||
-          !fresh.line.deadlineAt ||
-          fresh.line.deadlineAt > now ||
-          !['held', 'pending_reconciliation'].includes(fresh.line.status)
-        )
-          return;
-        const unknown = fresh.line.status === 'pending_reconciliation';
-        await closeLinesInTxn(deps, session, ctx, r.organizationId, c.reservationId!, [
-          { recipient: fresh, kind: 'release' },
-        ]);
-        if (unknown && fresh.messageId) {
-          await deps.campaigns.Message.updateOne(
-            { _id: fresh.messageId, organizationId: r.organizationId, status: 'unknown' },
-            {
-              $set: { status: 'failed_unreconciled' },
-              $push: { statusHistory: { status: 'failed_unreconciled', at: now } },
-            },
+        if (!c?.reservationId) return;
+        await moneyTxn(deps.billing, async (session) => {
+          const fresh = await deps.campaigns.CampaignRecipient.findOne(
+            { _id: r._id, organizationId: r.organizationId },
+            null,
             { session },
+          ).lean();
+          if (
+            !fresh ||
+            !fresh.line.deadlineAt ||
+            fresh.line.deadlineAt > now ||
+            !['held', 'pending_reconciliation'].includes(fresh.line.status)
+          )
+            return;
+          const unknown = fresh.line.status === 'pending_reconciliation';
+          await closeLinesInTxn(deps, session, ctx, r.organizationId, c.reservationId!, [
+            { recipient: fresh, kind: 'release' },
+          ]);
+          if (unknown && fresh.messageId) {
+            await deps.campaigns.Message.updateOne(
+              { _id: fresh.messageId, organizationId: r.organizationId, status: 'unknown' },
+              {
+                $set: { status: 'failed_unreconciled' },
+                $push: { statusHistory: { status: 'failed_unreconciled', at: now } },
+              },
+              { session },
+            );
+          }
+          await openCase(
+            deps.billing,
+            {
+              kind: unknown ? 'unknown_outcome_expired' : 'delivery_wait_expired',
+              dedupKey: `line_expired:${r._id.toString()}`,
+              organizationId: r.organizationId,
+              refs: { recipientId: r._id.toString(), campaignId: r.campaignId.toString() },
+              openedBy: 'billing-deadlines',
+            },
+            session,
           );
-        }
-        await openCase(
-          deps.billing,
-          {
-            kind: unknown ? 'unknown_outcome_expired' : 'delivery_wait_expired',
-            dedupKey: `line_expired:${r._id.toString()}`,
-            organizationId: r.organizationId,
-            refs: { recipientId: r._id.toString(), campaignId: r.campaignId.toString() },
-            openedBy: 'billing-deadlines',
-          },
-          session,
-        );
-      });
-      out.released++;
-      await maybeFinanciallyClose(deps, r.organizationId, r.campaignId);
-    });
+        });
+        out.released++;
+        await maybeFinanciallyClose(deps, r.organizationId, r.campaignId);
+      }),
+    );
   }
   // Safety nets: pending settlements older than a minute and campaigns waiting to close.
   const pendingOrgs = await runWithContext(platform, () =>
@@ -1605,7 +1857,8 @@ export async function runCampaignMaintenance(deps: CampaignDeps) {
       updatedAt: trusted({ $lte: new Date(now.getTime() - 60_000) }),
     }).setOptions({ crossTenant: 'pending-settlement sweeper' }),
   );
-  for (const org of pendingOrgs) await settlePending(deps, org, correlationId);
+  for (const org of pendingOrgs)
+    await safe(`settle:${String(org)}`, () => settlePending(deps, org, correlationId));
   const closing = await runWithContext(platform, () =>
     deps.campaigns.Campaign.find(
       { status: trusted({ $in: ['completed', 'cancelled', 'failed'] }) as unknown as 'completed' },
@@ -1616,11 +1869,64 @@ export async function runCampaignMaintenance(deps: CampaignDeps) {
       .lean(),
   );
   for (const c of closing) {
-    await runWithContext(sys('campaign-runner', c.organizationId, correlationId), () =>
-      maybeFinanciallyClose(deps, c.organizationId, c._id),
+    await safe(`close:${c._id.toString()}`, () =>
+      runWithContext(sys('campaign-runner', c.organizationId, correlationId), () =>
+        maybeFinanciallyClose(deps, c.organizationId, c._id),
+      ),
     );
   }
-  await recorrelateParked(deps, correlationId);
+  // 5f-B02: cancelled campaigns that still have unsent rows get their finisher again (e.g. rows a
+  // runner returned after the cancel, or leases that expired after a crash).
+  const unfinished = await runWithContext(platform, () =>
+    deps.campaigns.Campaign.find(
+      {
+        status: 'cancelled',
+        committedAttemptId: trusted({ $exists: true }),
+      },
+      { organizationId: 1, committedAttemptId: 1 },
+    )
+      .setOptions({ crossTenant: 'cancelled campaign finisher' })
+      .limit(200)
+      .lean(),
+  );
+  for (const c of unfinished) {
+    await safe(`finish:${c._id.toString()}`, () =>
+      runWithContext(sys('campaign-runner', c.organizationId, correlationId), async () => {
+        const open = await deps.campaigns.CampaignRecipient.exists({
+          organizationId: c.organizationId,
+          campaignId: c._id,
+          launchAttemptId: c.committedAttemptId!,
+          state: trusted({ $in: ['pending', 'dispatching'] }) as unknown as 'pending',
+        });
+        if (open) await enqueueFinish(deps, c, `sweep:${Math.floor(now.getTime() / 60_000)}`);
+      }),
+    );
+  }
+  // 5f-B10: launch locks whose job died (or never ran) are cleared after 10 minutes.
+  const stale = await runWithContext(platform, () =>
+    deps.campaigns.Campaign.find({
+      launchAttemptId: trusted({ $exists: true }) as unknown as Types.ObjectId,
+      committedAttemptId: trusted({ $exists: false }) as unknown as Types.ObjectId,
+      launchStartedAt: trusted({ $lte: new Date(now.getTime() - 10 * 60_000) }) as unknown as Date,
+    })
+      .setOptions({ crossTenant: 'stale launch locks' })
+      .limit(100)
+      .lean(),
+  );
+  for (const c of stale) {
+    await safe(`stale-launch:${c._id.toString()}`, () =>
+      runWithContext(sys('campaign-launch', c.organizationId, correlationId), () =>
+        failLaunch(
+          deps,
+          c,
+          c.launchAttemptId!,
+          'LAUNCH_TIMEOUT',
+          'The launch did not finish; launch again',
+        ),
+      ),
+    );
+  }
+  await safe('recorrelate', () => recorrelateParked(deps, correlationId));
   return out;
 }
 
@@ -1669,15 +1975,27 @@ export async function campaignReport(deps: CampaignDeps, c: CampaignDoc) {
         organizationId: c.organizationId,
       }).lean()
     : null;
-  const settled = reservation
-    ? big(reservation.settledLinePaise) - big(reservation.returnedPaise)
-    : 0n;
+  // 5f-B08: "charged" is what the ledger charged for this campaign (incl. BR-025 differences
+  // and late settlements), not a figure derived from reservation counters.
+  const charged = await deps.billing.billing.LedgerEntry.aggregate<{ t: unknown }>([
+    {
+      $match: {
+        organizationId: c.organizationId,
+        type: 'SETTLE',
+        'ref.kind': 'campaign',
+        'ref.id': c._id.toString(),
+      },
+    },
+    { $group: { _id: null, t: { $sum: '$amountPaise' } } },
+  ]);
+  const settled = charged[0] ? -big(charged[0].t) : 0n;
   const queuedRecipients = count((x) => x._id.state === 'pending' || x._id.state === 'dispatching');
   return {
     snapshot: recipients.reduce((s, x) => s + x.n, 0),
     states: {
       excluded: count((x) => x._id.state === 'excluded'),
-      queued: queuedRecipients + msg('queued'),
+      // 5f-B08: a queued message belongs to a pending/dispatching recipient (counted once).
+      queued: queuedRecipients,
       submitted: msg('submitted'),
       sent: msg('sent'),
       delivered: msg('delivered'),

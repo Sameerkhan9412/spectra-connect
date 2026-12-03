@@ -203,73 +203,83 @@ async function processChange(
   // 5d-05: effects run as webhook-effects, which is not on the cross-tenant allow-list.
   const ctx = systemTenantContext('webhook-effects', organizationId, correlationId);
   const result = await runWithContext(ctx, () =>
-    withTxn(deps.conn, async (session): Promise<Outcome> => {
-      // Per-change dedup in the same transaction as the effect (WA-007).
-      const claim = async (effect: string) => {
-        try {
-          await deps.wa.WebhookDedup.create(
-            // 5d-04: scoped by organization so one tenant's change never suppresses another's.
-            [{ key: `${organizationId.toString()}:${effect}:${change.dedupKey}`, at: deps.now() }],
-            { session },
-          );
-          return true;
-        } catch (err) {
-          if (isDuplicateKeyError(err)) return false;
-          throw err;
-        }
-      };
-      switch (change.kind) {
-        case 'message_status': {
-          // MSG-002/003, BILL-014 (5f): message status and billing, inside this transaction.
-          if (!mapping.numberId) return 'quarantined';
-          if (!(await claim('status'))) return 'duplicate';
-          const r = await deps.hooks!.messageStatus!(
-            session,
-            ctx,
-            {
+    withTxn(
+      deps.conn,
+      async (session): Promise<Outcome> => {
+        // Per-change dedup in the same transaction as the effect (WA-007).
+        const claim = async (effect: string) => {
+          try {
+            await deps.wa.WebhookDedup.create(
+              // 5d-04: scoped by organization so one tenant's change never suppresses another's.
+              [
+                {
+                  key: `${organizationId.toString()}:${effect}:${change.dedupKey}`,
+                  at: deps.now(),
+                },
+              ],
+              { session },
+            );
+            return true;
+          } catch (err) {
+            if (isDuplicateKeyError(err)) return false;
+            throw err;
+          }
+        };
+        switch (change.kind) {
+          case 'message_status': {
+            // MSG-002/003, BILL-014 (5f): message status and billing, inside this transaction.
+            if (!mapping.numberId) return 'quarantined';
+            if (!(await claim('status'))) return 'duplicate';
+            const r = await deps.hooks!.messageStatus!(
+              session,
+              ctx,
+              {
+                organizationId,
+                numberId: mapping.numberId,
+              },
+              change,
+            );
+            return r === 'parked' ? 'deferred' : r;
+          }
+          case 'template_status':
+          case 'template_category':
+            if (!(await claim('template'))) return 'duplicate';
+            return applyTemplateChange(deps, session, organizationId, mapping.accountId, change);
+          case 'number_update':
+            if (!(await claim('number'))) return 'duplicate';
+            return applyNumberUpdate(deps, session, organizationId, mapping.accountId, change);
+          case 'inbound_message': {
+            const signal = await keywordSignal(deps, organizationId, change.text);
+            if (!signal || !change.from) return 'deferred'; // message storage arrives with the inbox (5g)
+            if (!(await claim('consent'))) return 'duplicate';
+            const r = await applyInboundConsentSignal(deps.contacts, session, {
               organizationId,
-              numberId: mapping.numberId,
-            },
-            change,
-          );
-          return r === 'parked' ? 'deferred' : r;
+              phoneE164: `+${change.from.replace(/\D/g, '')}`,
+              signal,
+              at: change.timestamp,
+              evidence: `WhatsApp message "${(change.text ?? '').trim().slice(0, 20)}" (${change.providerMessageId})`,
+            });
+            return r === 'stale' || r === 'blocked' ? 'ignored' : 'applied';
+          }
+          case 'user_preference': {
+            if (change.category !== 'marketing_messages' && change.category !== 'marketing')
+              return 'ignored';
+            if (!change.from) return 'deferred'; // BSUID-only identities: CRM-016 (5g)
+            if (!(await claim('consent'))) return 'duplicate';
+            const r = await applyInboundConsentSignal(deps.contacts, session, {
+              organizationId,
+              phoneE164: `+${change.from.replace(/\D/g, '')}`,
+              signal: change.value === 'stop' ? 'pref_stop' : 'pref_resume',
+              at: change.timestamp,
+              evidence: `WhatsApp marketing preference: ${change.value}`,
+            });
+            return r === 'applied' ? 'applied' : r === 'no_contact' ? 'unmatched' : 'ignored';
+          }
         }
-        case 'template_status':
-        case 'template_category':
-          if (!(await claim('template'))) return 'duplicate';
-          return applyTemplateChange(deps, session, organizationId, mapping.accountId, change);
-        case 'number_update':
-          if (!(await claim('number'))) return 'duplicate';
-          return applyNumberUpdate(deps, session, organizationId, mapping.accountId, change);
-        case 'inbound_message': {
-          const signal = await keywordSignal(deps, organizationId, change.text);
-          if (!signal || !change.from) return 'deferred'; // message storage arrives with the inbox (5g)
-          if (!(await claim('consent'))) return 'duplicate';
-          const r = await applyInboundConsentSignal(deps.contacts, session, {
-            organizationId,
-            phoneE164: `+${change.from.replace(/\D/g, '')}`,
-            signal,
-            at: change.timestamp,
-            evidence: `WhatsApp message "${(change.text ?? '').trim().slice(0, 20)}" (${change.providerMessageId})`,
-          });
-          return r === 'stale' || r === 'blocked' ? 'ignored' : 'applied';
-        }
-        case 'user_preference': {
-          if (change.category !== 'marketing_messages' && change.category !== 'marketing')
-            return 'ignored';
-          if (!change.from) return 'deferred'; // BSUID-only identities: CRM-016 (5g)
-          if (!(await claim('consent'))) return 'duplicate';
-          const r = await applyInboundConsentSignal(deps.contacts, session, {
-            organizationId,
-            phoneE164: `+${change.from.replace(/\D/g, '')}`,
-            signal: change.value === 'stop' ? 'pref_stop' : 'pref_resume',
-            at: change.timestamp,
-            evidence: `WhatsApp marketing preference: ${change.value}`,
-          });
-          return r === 'applied' ? 'applied' : r === 'no_contact' ? 'unmatched' : 'ignored';
-        }
-      }
-    }),
+        // 5f-B09: status effects post to the wallet; retry write conflicts like money transactions.
+      },
+      { maxAttempts: 25, baseBackoffMs: 10, maxBackoffMs: 250 },
+    ),
   );
   return { result, organizationId };
 }

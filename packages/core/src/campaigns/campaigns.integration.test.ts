@@ -20,7 +20,7 @@ import { seedSyntheticPricing } from '../billing/pricing';
 import { reconcileWallet } from '../billing/reconcile';
 import { balancesOf, type BillingDeps } from '../billing/wallet';
 import { registerContactModels } from '../contacts/models';
-import { createContact, recordOptIn, type ContactsDeps } from '../contacts/service';
+import { createContact, eraseContact, recordOptIn, type ContactsDeps } from '../contacts/service';
 import { runWithContext, systemTenantContext, type RequestContext } from '../context';
 import { createJobHandlers } from '../jobs/handlers';
 import { registerOutboxModel, runDueEvents, type OutboxModel } from '../jobs/outbox';
@@ -41,6 +41,7 @@ import { createTemplate, submitTemplate } from '../whatsapp/templates';
 import { ingestMetaWebhook, processWebhookEvent } from '../whatsapp/webhooks';
 import type { CampaignDeps } from './deps';
 import { runCampaignMaintenance } from './engine';
+import { campaignLineViolations } from './lines';
 import { createCampaignDeps } from './factory';
 import {
   cancelCampaign,
@@ -630,5 +631,213 @@ describe('campaign lifecycle (CAM-001…010, BILL-013/014, MSG-002)', () => {
     await drain();
     expect((await as('o8', a.org, () => getCampaign(deps, c.id))).report.states.delivered).toBe(1);
     expect(Types.ObjectId.isValid(msg._id.toString())).toBe(true);
+  });
+});
+
+/** Regression tests for the 5f independent reviews (billing integrity 5f-B*, security 5f-S*). */
+describe('5f review regressions', () => {
+  const mk = (owner: string, o: { org: Types.ObjectId; numberId: string; templateId: string }) =>
+    as(owner, o.org, () =>
+      createCampaign(deps, {
+        name: 'review',
+        numberId: o.numberId,
+        templateId: o.templateId,
+        audience: { tags: ['vip'] },
+        variableMapping: mapping,
+      }),
+    );
+  const sysq = <T>(org: Types.ObjectId, fn: () => Promise<T>) =>
+    runWithContext(systemTenantContext('t', org, 't'), fn);
+
+  it('5f-B01: a retried launch reserves exactly the stored rows (stale rows of the attempt are dropped)', async () => {
+    const o = await readyOrg('r1', { rupees: 500 });
+    for (let i = 0; i < 3; i++)
+      await contact('r1', o.org, `+9198765${30000 + i}`, { name: `C${i}`, scopes: ['utility'] });
+    const c = await mk('r1', o);
+    await as('r1', o.org, () => launchCampaign(deps, c.id, { mode: 'now' }));
+    const camp = (await sysq(o.org, () =>
+      deps.campaigns.Campaign.findOne({ organizationId: o.org }).lean(),
+    ))!;
+    // A row left by an earlier, crashed run of the same attempt (old price, contact since gone).
+    await deps.campaigns.CampaignRecipient.collection.insertOne({
+      organizationId: o.org,
+      campaignId: camp._id,
+      launchAttemptId: camp.launchAttemptId!,
+      contactId: new Types.ObjectId(),
+      recipient: { phoneE164: '+919876539999' },
+      variables: ['x', 'y'],
+      state: 'pending',
+      line: {
+        generation: 0,
+        amountPaise: 999n,
+        unitPriceMicroPaise: 0n,
+        pricingVersionId: new Types.ObjectId(),
+        category: 'utility',
+        market: 'IN',
+        status: 'held',
+      },
+      version: 0,
+      createdAt: clock,
+    });
+    await runOne();
+    expect((await wallet(o.org)).reserved).toBe(60n);
+    expect(await sysq(o.org, () => campaignLineViolations(deps, o.org, camp._id))).toEqual([]);
+    await drain();
+    expect(await sysq(o.org, () => campaignLineViolations(deps, o.org, camp._id))).toEqual([]);
+    expect(await reconcileWallet(billing, o.org, 't')).toEqual([]);
+  });
+
+  it('5f-B02/B05: cancel while a batch holds rows releases them after the lease; nothing stays held', async () => {
+    const o = await readyOrg('r2', { rupees: 500 });
+    for (let i = 0; i < 5; i++)
+      await contact('r2', o.org, `+9198765${31000 + i}`, { name: `C${i}`, scopes: ['utility'] });
+    const c = await mk('r2', o);
+    await as('r2', o.org, () => launchCampaign(deps, c.id, { mode: 'now' }));
+    await runOne(); // launch
+    const camp = (await sysq(o.org, () =>
+      deps.campaigns.Campaign.findOne({ organizationId: o.org }).lean(),
+    ))!;
+    // A runner elsewhere holds three rows with a live lease.
+    const rows = await sysq(o.org, () =>
+      deps.campaigns.CampaignRecipient.find({ organizationId: o.org, state: 'pending' })
+        .limit(3)
+        .lean(),
+    );
+    await deps.campaigns.CampaignRecipient.collection.updateMany(
+      { _id: { $in: rows.map((r) => r._id) } },
+      {
+        $set: {
+          state: 'dispatching',
+          dispatchLeaseId: 'other-runner',
+          dispatchLeaseUntil: new Date(clock.getTime() + 120_000),
+        },
+      },
+    );
+    await as('r2', o.org, () => cancelCampaign(deps, c.id));
+    await drain();
+    expect((await as('r2', o.org, () => getCampaign(deps, c.id))).status).toBe('cancelled');
+    expect((await wallet(o.org)).reserved).toBe(60n); // the 3 held rows
+    clock = new Date(clock.getTime() + 121_000); // lease expired (the other runner died)
+    await runCampaignMaintenance(deps);
+    await drain();
+    expect((await as('r2', o.org, () => getCampaign(deps, c.id))).status).toBe(
+      'financially_closed',
+    );
+    expect(await wallet(o.org)).toMatchObject({ available: 50_000n, reserved: 0n });
+    expect(await sysq(o.org, () => campaignLineViolations(deps, o.org, camp._id))).toEqual([]);
+  });
+
+  it('5f-B04/B08: a billable delivery after a failure is charged once (late); the report shows ledger charges', async () => {
+    const o = await readyOrg('r3', { rupees: 500 });
+    await contact('r3', o.org, '+919876540131', { name: 'Late', scopes: ['utility'] }); // fails after sent
+    const c = await mk('r3', o);
+    await as('r3', o.org, () => launchCampaign(deps, c.id, { mode: 'now' }));
+    await drain();
+    expect((await wallet(o.org)).available).toBe(50_000n);
+    const msg = (await sysq(o.org, () =>
+      deps.campaigns.Message.findOne({ organizationId: o.org }).lean(),
+    ))!;
+    const ids = mockProvisionNumber(o.org.toString());
+    const body = Buffer.from(
+      JSON.stringify({
+        object: 'whatsapp_business_account',
+        entry: [
+          {
+            changes: [
+              {
+                field: 'messages',
+                value: {
+                  metadata: { phone_number_id: ids.phoneNumberId },
+                  statuses: [
+                    {
+                      id: msg.providerMessageId,
+                      status: 'delivered',
+                      timestamp: String(Math.floor(clock.getTime() / 1000) + 5),
+                      pricing: { billable: true, category: 'marketing' },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    for (let i = 0; i < 2; i++)
+      await ingestMetaWebhook(waDeps, body, signMetaBody(body, APP_SECRET));
+    await drain();
+    expect((await wallet(o.org)).available).toBe(50_000n - 100n); // marketing price, once
+    const v = await as('r3', o.org, () => getCampaign(deps, c.id));
+    expect(v.report.money?.chargedPaise).toBe('100');
+    expect(v.report.states.delivered).toBe(1);
+    expect(await reconcileWallet(billing, o.org, 't')).toEqual([]);
+  });
+
+  it('5f-S01/S05/S09: approval re-checked at launch; approver ≠ creator; custom fields must exist', async () => {
+    const o = await readyOrg('r4', { rupees: 500 });
+    await addMember(o.org, 'r4', 'adm4', 'organization_admin');
+    await core.Organization.updateOne(
+      { _id: o.org },
+      { $set: { 'settings.campaignApprovalRequired': true } },
+    );
+    await contact('r4', o.org, '+919876543210', { name: 'A', scopes: ['utility'] });
+    const c = await as('adm4', o.org, () =>
+      createCampaign(deps, {
+        name: 'mine',
+        numberId: o.numberId,
+        templateId: o.templateId,
+        audience: { tags: ['vip'] },
+        variableMapping: mapping,
+      }),
+    );
+    expect(
+      await code(
+        as('adm4', o.org, () =>
+          updateCampaign(deps, c.id, {
+            name: 'mine',
+            variableMapping: [{ source: 'custom', key: 'constructor' }],
+          }),
+        ),
+      ),
+    ).toBe('VALIDATION_FAILED');
+    await as('adm4', o.org, () => submitForApproval(deps, c.id));
+    expect(await code(as('adm4', o.org, () => decideCampaign(deps, c.id, { approve: true })))).toBe(
+      'FORBIDDEN',
+    );
+    await as('r4', o.org, () => decideCampaign(deps, c.id, { approve: true }));
+    await as('adm4', o.org, () => launchCampaign(deps, c.id, { mode: 'now' }));
+    // The approval disappears before the launch job runs (e.g. edited and re-submitted).
+    await deps.campaigns.Campaign.collection.updateOne(
+      { _id: new Types.ObjectId(c.id) },
+      { $set: { 'approval.state': 'rejected' } },
+    );
+    await drain();
+    const v = await as('r4', o.org, () => getCampaign(deps, c.id));
+    expect(v.status).not.toBe('running');
+    expect(v.lastLaunchError?.code).toBe('NOT_APPROVED');
+    expect((await wallet(o.org)).reserved).toBe(0n);
+  });
+
+  it('5f-S02: erasing a contact removes its phone number and variables from campaign records', async () => {
+    const o = await readyOrg('r5', { rupees: 500 });
+    const contactId = await contact('r5', o.org, '+919876543210', {
+      name: 'Gone',
+      scopes: ['utility'],
+    });
+    const c = await mk('r5', o);
+    await as('r5', o.org, () => launchCampaign(deps, c.id, { mode: 'now' }));
+    await drain();
+    await as('r5', o.org, () => eraseContact(contacts, { contactId }));
+    await drain();
+    const r = (await sysq(o.org, () =>
+      deps.campaigns.CampaignRecipient.findOne({ organizationId: o.org }).lean(),
+    ))!;
+    const m = (await sysq(o.org, () =>
+      deps.campaigns.Message.findOne({ organizationId: o.org }).lean(),
+    ))!;
+    expect(r.recipient.phoneE164).toBe('erased');
+    expect(r.variables).toEqual([]);
+    expect(m.recipient.phoneE164).toBe('erased');
+    expect(m.params).toEqual([]);
   });
 });

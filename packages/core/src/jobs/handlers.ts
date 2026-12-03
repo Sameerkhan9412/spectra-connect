@@ -280,6 +280,28 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
             { $set: { status: 'expired' }, $unset: { file: '' } },
           ),
       );
+      // 5f-S02: campaign snapshots and outbound messages keep no phone number or variables of an
+      // erased person (PRIV-006). Message status and billing records stay (no personal data).
+      const contactId =
+        typeof p.contactId === 'string' && Types.ObjectId.isValid(p.contactId)
+          ? new Types.ObjectId(p.contactId)
+          : null;
+      if (contactId && deps.campaigns) {
+        const cdeps = deps.campaigns;
+        await runWithContext(
+          systemTenantContext('queued-work', org, `outbox:${ev._id.toString()}`),
+          async () => {
+            await cdeps.campaigns.CampaignRecipient.updateMany(
+              { organizationId: org, contactId },
+              { $set: { 'recipient.phoneE164': 'erased', variables: [] }, $inc: { version: 1 } },
+            );
+            await cdeps.campaigns.Message.updateMany(
+              { organizationId: org, contactId },
+              { $set: { 'recipient.phoneE164': 'erased', params: [] }, $inc: { version: 1 } },
+            );
+          },
+        );
+      }
     },
 
     'contacts.export': async (p, ev) => {

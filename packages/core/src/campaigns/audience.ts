@@ -13,6 +13,15 @@ import type { AudienceSpec, ExclusionReason, VariableMapping } from './models';
  */
 
 export const MAX_AUDIENCE = 100_000;
+const AUDIENCE_PROJECTION = {
+  phoneE164: 1,
+  phoneHash: 1,
+  name: 1,
+  email: 1,
+  customFields: 1,
+  consent: 1,
+  erasedAt: 1,
+} as const;
 
 /** Template category → consent scope (CRM-008). */
 export function consentScope(category: string): 'marketing' | 'utility' | 'authentication' {
@@ -51,7 +60,9 @@ export function resolveVariables(
       else if (m.source === 'email') v = contact.email;
       else if (m.source === 'phone') v = contact.phoneE164;
       else if (m.source === 'custom' && m.key) {
-        const raw = contact.customFields?.[m.key];
+        // 5f-S09: own properties only (never prototype members such as `constructor`).
+        const fields = contact.customFields ?? {};
+        const raw = Object.hasOwn(fields, m.key) ? fields[m.key] : undefined;
         v = raw === null || raw === undefined ? undefined : String(raw);
       }
       if (!v?.trim()) v = m.fallback;
@@ -105,11 +116,12 @@ export async function resolveAudience(
   const byId = new Map<string, ContactDoc>();
   let selections = 0;
   for (const q of queries) {
-    const found = await C.find(q)
+    // 5f-S03: only the fields eligibility and variables need.
+    const found = await C.find(q, AUDIENCE_PROJECTION)
       .limit(MAX_AUDIENCE + 1)
       .lean();
     selections += found.length;
-    for (const c of found) byId.set(c._id.toString(), c);
+    for (const c of found) byId.set(c._id.toString(), c as unknown as ContactDoc);
     if (byId.size > MAX_AUDIENCE) break;
   }
   return { contacts: [...byId.values()].slice(0, MAX_AUDIENCE), selections };

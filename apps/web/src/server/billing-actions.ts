@@ -35,7 +35,8 @@ async function attempt<T>(fn: () => Promise<T>): Promise<Result<T>> {
   try {
     return { ok: true, value: await fn() };
   } catch (err) {
-    if (err instanceof AppError) return { ok: false, code: err.code, message: err.message };
+    if (err instanceof AppError && err.code !== 'INTERNAL')
+      return { ok: false, code: err.code, message: err.message };
     (await getRuntime()).log.error({ err }, 'billing action failed');
     return { ok: false, code: 'INTERNAL', message: 'Something went wrong. Please try again.' };
   }

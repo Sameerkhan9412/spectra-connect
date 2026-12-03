@@ -585,7 +585,11 @@ export async function eraseContact(deps: ContactsDeps, args: { contactId: string
           type: 'erasure.propagate',
           organizationId: tenant.organizationId,
           dedupKey: `erasure:${args.contactId}`,
-          payload: { organizationId: tenant.organizationId.toString(), phoneHash: doc.phoneHash },
+          payload: {
+            organizationId: tenant.organizationId.toString(),
+            phoneHash: doc.phoneHash,
+            contactId: args.contactId,
+          },
         },
         now,
       );

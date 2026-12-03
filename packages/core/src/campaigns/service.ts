@@ -191,6 +191,23 @@ export async function updateCampaign(deps: CampaignDeps, id: string, input: unkn
     throw new AppError('INVALID_TRANSITION', 'This campaign can no longer be edited');
   }
   await checkRefs(deps, tenant.organizationId, d);
+  // 5f-S09: custom-field variables must name a defined field.
+  const keys = d.variableMapping.filter((m) => m.source === 'custom').map((m) => m.key ?? '');
+  if (keys.length) {
+    const defined = new Set(
+      (
+        await deps.contacts.contacts.CustomField.find(
+          { organizationId: tenant.organizationId },
+          { key: 1 },
+        ).lean()
+      ).map((f) => f.key),
+    );
+    if (keys.some((k) => !defined.has(k))) {
+      throw new AppError('VALIDATION_FAILED', 'Choose a defined custom field', {
+        fields: ['variableMapping'],
+      });
+    }
+  }
   const res = await deps.campaigns.Campaign.updateOne(
     {
       _id: c._id,
@@ -300,7 +317,9 @@ export async function evaluateCampaign(deps: CampaignDeps, c: CampaignDoc) {
 
 export async function estimateCampaign(deps: CampaignDeps, id: string): Promise<Estimate> {
   const ctx = currentContext();
-  const { tenant } = assertCan(ctx, 'campaigns.view');
+  // 5f-S04: estimating is part of create/edit (PERMISSION_MATRIX); billing managers see costs
+  // of launched campaigns in the report instead.
+  const { tenant } = assertCan(ctx, 'campaigns.edit');
   const c = await loadCampaign(deps, tenant.organizationId, id);
   const ev = await evaluateCampaign(deps, c);
   const excluded: Partial<Record<ExclusionReason, number>> = {};
@@ -397,6 +416,10 @@ export async function decideCampaign(deps: CampaignDeps, id: string, input: unkn
   const c = await loadCampaign(deps, tenant.organizationId, id);
   if (c.status !== 'pending_approval')
     throw new AppError('INVALID_TRANSITION', 'Nothing to approve');
+  // 5f-S05 / PERMISSION_MATRIX note: approver ≠ creator, not enforced for owners.
+  if (d.approve && tenant.role !== 'organization_owner' && c.createdBy === actor.userId) {
+    throw new AppError('FORBIDDEN', 'Someone else must approve a campaign you created');
+  }
   const to = d.approve ? 'approved' : 'draft';
   await transition(deps, c, to, {
     approval: {
@@ -497,9 +520,9 @@ export async function requestLaunch(deps: CampaignDeps, c: CampaignDoc, ctx: Req
       {
         _id: c._id,
         organizationId: c.organizationId,
-        status: trusted({
-          $in: ['draft', 'approved', 'scheduled', 'paused'],
-        }) as unknown as 'draft',
+        // 5f-S01: the campaign must be exactly what was checked (no edit or revert in between).
+        version: c.version,
+        status: c.status,
         launchAttemptId: trusted({ $exists: false }),
         committedAttemptId: trusted({ $exists: false }),
       },
@@ -510,8 +533,9 @@ export async function requestLaunch(deps: CampaignDeps, c: CampaignDoc, ctx: Req
       },
       { session },
     );
-    if (res.modifiedCount !== 1)
-      throw new AppError('CONFLICT', 'This campaign is already being launched');
+    if (res.modifiedCount !== 1) {
+      throw new AppError('CONFLICT', 'The campaign changed or is already being launched; reload');
+    }
     await enqueue(
       deps.outbox,
       session,
@@ -549,6 +573,10 @@ export async function pauseCampaign(deps: CampaignDeps, id: string) {
   if (c.status !== 'running' && c.status !== 'scheduled') {
     throw new AppError('INVALID_TRANSITION', 'Only a sending or scheduled campaign can be paused');
   }
+  // 5f-B11: the launch job would otherwise override a pause made while it prepares.
+  if (c.launchAttemptId && !c.committedAttemptId) {
+    throw new AppError('CONFLICT', 'The campaign is being prepared; try again in a moment');
+  }
   await transition(deps, c, 'paused', { pauseReason: 'paused_by_user', pausedAt: deps.now() });
   await audit(deps, ctx!, 'campaign.paused', c._id);
   return { status: 'paused' as const };
@@ -568,6 +596,10 @@ export async function resumeCampaign(deps: CampaignDeps, id: string) {
   const c = c0!;
   if (c.status !== 'paused')
     throw new AppError('INVALID_TRANSITION', 'This campaign is not paused');
+  // 5f-B06: one re-pricing at a time.
+  if (c.repricing?.state === 'running') {
+    throw new AppError('CONFLICT', 'Re-pricing is in progress; try again in a moment');
+  }
   const now = deps.now();
   if (!c.committedAttemptId) {
     // Never started: back to scheduled, or launch now when the start time has passed.
@@ -661,6 +693,28 @@ export async function enqueueRun(
   );
 }
 
+/** Queues the cancel finisher (releases unsent lines); `tag` makes repeated runs possible. */
+export async function enqueueFinish(
+  deps: CampaignDeps,
+  c: Pick<CampaignDoc, '_id' | 'organizationId'>,
+  tag: string,
+  availableAt?: Date,
+  session: ClientSession | null = null,
+) {
+  await enqueue(
+    deps.outbox,
+    session,
+    {
+      type: 'campaign.finish',
+      organizationId: c.organizationId,
+      dedupKey: `campaign-finish:${c._id.toString()}:${tag}`,
+      payload: { organizationId: c.organizationId.toString(), campaignId: c._id.toString() },
+      ...(availableAt ? { availableAt } : {}),
+    },
+    deps.now(),
+  );
+}
+
 /** CAM-008: cancel. Unsent lines are released by the cancel job; sent messages cannot be recalled (BR-021). */
 export async function cancelCampaign(deps: CampaignDeps, id: string) {
   const ctx = currentContext();
@@ -684,7 +738,7 @@ export async function cancelCampaign(deps: CampaignDeps, id: string) {
         {
           type: 'campaign.finish',
           organizationId: c.organizationId,
-          dedupKey: `campaign-finish:${c._id.toString()}`,
+          dedupKey: `campaign-finish:${c._id.toString()}:cancel`,
           payload: { organizationId: c.organizationId.toString(), campaignId: c._id.toString() },
         },
         deps.now(),

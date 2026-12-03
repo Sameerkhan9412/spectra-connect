@@ -153,30 +153,72 @@ export async function markPendingReconciliationInTxn(
   recipient: CampaignRecipientDoc,
   deadlineAt: Date,
 ) {
-  const res = await deps.campaigns.CampaignRecipient.updateOne(
+  // 5f-B12: amounts from the line as it is now, inside this transaction.
+  const fresh = await deps.campaigns.CampaignRecipient.findOne(
     { _id: recipient._id, organizationId, 'line.status': 'held' },
+    null,
+    { session },
+  ).lean();
+  if (!fresh) return;
+  const res = await deps.campaigns.CampaignRecipient.updateOne(
+    { _id: fresh._id, organizationId, version: fresh.version, 'line.status': 'held' },
     {
       $set: { 'line.status': 'pending_reconciliation', 'line.deadlineAt': deadlineAt },
       $inc: { version: 1 },
     },
     { session },
   );
-  if (res.modifiedCount !== 1) return;
+  if (res.modifiedCount !== 1) throw new AppError('CONFLICT', 'Recipient changed concurrently');
   const r = await deps.billing.billing.Reservation.findOne(
     { _id: reservationId, organizationId },
     null,
     { session },
   ).lean();
-  if (!r) return;
-  await deps.billing.billing.Reservation.updateOne(
+  if (!r) throw new AppError('INTERNAL', 'Campaign reservation missing');
+  const moved = await deps.billing.billing.Reservation.updateOne(
     { _id: r._id, organizationId, version: r.version },
     {
       $set: {
-        pendingReconciliationPaise:
-          big(r.pendingReconciliationPaise) + big(recipient.line.amountPaise),
+        pendingReconciliationPaise: big(r.pendingReconciliationPaise) + big(fresh.line.amountPaise),
         version: r.version + 1,
       },
     },
     { session },
   );
+  if (moved.modifiedCount !== 1) throw new AppError('CONFLICT', 'Reservation changed concurrently');
+}
+
+/**
+ * Reconciliation helper for campaign reservations: Σ open line amounts must equal the
+ * reservation's heldPaise and the open line count its openLineCount (I5, 5f-B13).
+ */
+export async function campaignLineViolations(
+  deps: CampaignDeps,
+  organizationId: Types.ObjectId,
+  campaignId: Types.ObjectId,
+): Promise<string[]> {
+  const c = await deps.campaigns.Campaign.findOne({ _id: campaignId, organizationId }).lean();
+  if (!c?.reservationId || !c.committedAttemptId) return [];
+  const r = await deps.billing.billing.Reservation.findOne({
+    _id: c.reservationId,
+    organizationId,
+  }).lean();
+  if (!r) return ['reservation missing'];
+  const agg = await deps.campaigns.CampaignRecipient.aggregate<{ held: unknown; n: number }>([
+    {
+      $match: {
+        organizationId,
+        campaignId,
+        launchAttemptId: c.committedAttemptId,
+        'line.status': { $in: ['held', 'pending_reconciliation'] },
+      },
+    },
+    { $group: { _id: null, held: { $sum: '$line.amountPaise' }, n: { $sum: 1 } } },
+  ]);
+  const out: string[] = [];
+  if ((agg[0] ? big(agg[0].held) : 0n) !== big(r.heldPaise)) out.push('held amount');
+  if ((agg[0]?.n ?? 0) !== r.openLineCount) out.push('open lines');
+  if (big(r.totalPaise) !== big(r.heldPaise) + big(r.settledLinePaise) + big(r.releasedPaise))
+    out.push('I5 total');
+  return out;
 }
