@@ -177,6 +177,8 @@ export function mockTemplateReviewPayload(args: {
   providerTemplateId: string;
   name: string;
   language: string;
+  /** Entry time; Meta sends seconds, the mock passes any increasing number. */
+  time?: number;
 }): object {
   const outcome = mockTemplateOutcome(args.name);
   return {
@@ -184,7 +186,7 @@ export function mockTemplateReviewPayload(args: {
     entry: [
       {
         id: args.wabaId,
-        time: 0,
+        time: args.time ?? 0,
         changes: [
           {
             field: 'message_template_status_update',

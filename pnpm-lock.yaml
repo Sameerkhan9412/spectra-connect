@@ -353,6 +353,9 @@ importers:
       '@spectra/shared-types':
         specifier: workspace:*
         version: link:../shared-types
+      '@spectra/whatsapp':
+        specifier: workspace:*
+        version: link:../whatsapp
       libphonenumber-js:
         specifier: ^1.12.0
         version: 1.13.17

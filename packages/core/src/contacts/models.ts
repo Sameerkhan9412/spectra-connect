@@ -104,8 +104,10 @@ export interface ImportRow {
 export interface ImportJobDoc {
   _id: Types.ObjectId;
   organizationId: Types.ObjectId;
-  status: 'previewed' | 'completed' | 'failed' | 'cancelled';
+  status: 'previewed' | 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   fileName: string;
+  duplicatePolicy?: 'skip' | 'update';
+  failureReason?: string;
   consent: {
     scopes: ConsentScope[];
     source: ConsentSource;
@@ -131,6 +133,22 @@ export interface ImportJobDoc {
   updatedAt: Date;
 }
 
+/** CRM-012: asynchronous export; the file is downloadable by the requester for 15 minutes. */
+export interface ExportJobDoc {
+  _id: Types.ObjectId;
+  organizationId: Types.ObjectId;
+  status: 'queued' | 'ready' | 'failed' | 'expired';
+  requestedBy: string;
+  rows?: number;
+  /** CSV text, kept only until `expiresAt` (validity is checked in code; TTL is cleanup). */
+  file?: string;
+  failureReason?: string;
+  readyAt?: Date;
+  expiresAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export interface ErasureTombstoneDoc {
   _id: Types.ObjectId;
   organizationId: Types.ObjectId;
@@ -148,6 +166,7 @@ export interface ContactModels {
   Segment: Model<SegmentDoc>;
   CustomField: Model<CustomFieldDoc>;
   ImportJob: Model<ImportJobDoc>;
+  ExportJob: Model<ExportJobDoc>;
   ErasureTombstone: Model<ErasureTombstoneDoc>;
 }
 
@@ -322,10 +341,12 @@ function importJobSchema() {
       organizationId: { type: Schema.Types.ObjectId, required: true },
       status: {
         type: String,
-        enum: ['previewed', 'completed', 'failed', 'cancelled'],
+        enum: ['previewed', 'queued', 'running', 'completed', 'failed', 'cancelled'],
         required: true,
       },
       fileName: { type: String, required: true, maxlength: 200 },
+      duplicatePolicy: { type: String, enum: ['skip', 'update'] },
+      failureReason: { type: String, maxlength: 300 },
       consent: { type: Schema.Types.Mixed, default: null },
       counts: { type: Schema.Types.Mixed, required: true },
       errors: { type: [{ row: Number, reason: String, _id: false }], default: [] },
@@ -339,6 +360,27 @@ function importJobSchema() {
   // Cleanup only (PRIV-004): previews and error reports expire after 7 days.
   s.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
   guard(s, 'ImportJob', 'import_jobs');
+  return s;
+}
+
+function exportJobSchema() {
+  const s = new Schema<ExportJobDoc>(
+    {
+      organizationId: { type: Schema.Types.ObjectId, required: true },
+      status: { type: String, enum: ['queued', 'ready', 'failed', 'expired'], required: true },
+      requestedBy: { type: String, required: true },
+      rows: { type: Number },
+      file: { type: String },
+      failureReason: { type: String, maxlength: 300 },
+      readyAt: { type: Date },
+      expiresAt: { type: Date, required: true },
+    },
+    { ...base, timestamps: true, collection: 'export_jobs' },
+  );
+  s.index({ organizationId: 1, createdAt: -1 });
+  // Cleanup only: download validity is checked in code (PRIV-004). One day after expiry.
+  s.index({ expiresAt: 1 }, { expireAfterSeconds: 24 * 3600 });
+  guard(s, 'ExportJob', 'export_jobs');
   return s;
 }
 
@@ -369,6 +411,7 @@ export function registerContactModels(conn: Connection): ContactModels {
     Segment: get('Segment', segmentSchema),
     CustomField: get('CustomField', customFieldSchema),
     ImportJob: get('ImportJob', importJobSchema),
+    ExportJob: get('ExportJob', exportJobSchema),
     ErasureTombstone: get('ErasureTombstone', tombstoneSchema),
   };
 }

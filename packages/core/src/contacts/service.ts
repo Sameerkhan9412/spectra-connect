@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { recordAudit } from '../audit';
 import { assertCan } from '../authz/policy';
 import { currentContext, type RequestContext } from '../context';
+import type { OutboxModel } from '../jobs/outbox';
 import type { CoreModels } from '../models';
 import {
   CONSENT_SCOPES,
@@ -27,6 +28,8 @@ export interface ContactsDeps {
   contacts: ContactModels;
   now: () => Date;
   tokenKey: string;
+  /** Outbox for queued import/export (5d); required by `requestImportCommit` / `requestExport`. */
+  outbox?: OutboxModel;
   /** CRM-014 default per-org contact quota (plan-configurable later). */
   contactQuota?: number;
 }
@@ -966,19 +969,32 @@ export async function commitImport(
   const { actor, tenant } = assertCan(ctx, 'contacts.import');
   const jobId = oid(args.jobId, 'Import');
   const job = await deps.contacts.ImportJob.findOneAndUpdate(
-    { _id: jobId, organizationId: tenant.organizationId, status: 'previewed' },
-    { $set: { status: 'completed' } }, // claim once
+    {
+      _id: jobId,
+      organizationId: tenant.organizationId,
+      status: trusted({ $in: ['previewed', 'queued'] }) as unknown as 'queued',
+    },
+    { $set: { status: 'running' } }, // claim once
     { new: false },
   ).lean();
   if (!job || !job.rows) throw new AppError('NOT_FOUND', 'Import not found or already processed');
   const rows = job.rows;
   const now = deps.now();
   const quota = deps.contactQuota ?? DEFAULT_QUOTA;
-  const finish = async (status: 'completed' | 'failed', counts: Record<string, number>) => {
+  const finish = async (
+    status: 'completed' | 'failed',
+    counts: Record<string, number>,
+    failureReason?: string,
+  ) => {
     await deps.contacts.ImportJob.updateOne(
       { _id: jobId, organizationId: tenant.organizationId },
       {
-        $set: { status, counts, expiresAt: new Date(now.getTime() + IMPORT_TTL_MS) },
+        $set: {
+          status,
+          counts,
+          expiresAt: new Date(now.getTime() + IMPORT_TTL_MS),
+          ...(failureReason ? { failureReason: failureReason.slice(0, 300) } : {}),
+        },
         $unset: { rows: '' },
       },
     );
@@ -1099,7 +1115,11 @@ export async function commitImport(
       skipped += res.skipped;
     }
   } catch (err) {
-    await finish('failed', { ...job.counts, imported, updated, skipped });
+    await finish(
+      'failed',
+      { ...job.counts, imported, updated, skipped },
+      err instanceof AppError ? err.message : 'The import stopped because of an internal error',
+    );
     throw err;
   }
   const counts = { ...job.counts, imported, updated, skipped };

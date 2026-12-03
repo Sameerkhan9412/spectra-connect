@@ -42,6 +42,23 @@ export interface RequestContext {
 }
 
 /**
+ * Context for a system job acting inside one organization (webhook processing, queued work).
+ * The tenant guard scopes every query to `organizationId`. System actors never pass `assertCan`
+ * (it accepts users only), so the role below is a placeholder, never an authorization grant.
+ */
+export function systemTenantContext(
+  job: string,
+  organizationId: Types.ObjectId,
+  correlationId: string,
+): RequestContext {
+  return {
+    actor: { kind: 'system', job },
+    tenant: { organizationId, role: 'support_agent', membershipId: organizationId },
+    correlationId,
+  };
+}
+
+/**
  * One process-wide store, even when bundlers load this module more than once (Next.js can
  * bundle route handlers and server actions separately). Otherwise a context set by one copy
  * would be invisible to the tenant guard registered by another (found in 5c E2E).

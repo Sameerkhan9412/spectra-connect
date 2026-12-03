@@ -49,6 +49,25 @@ const serverSchema = z
     AUTH_TRUSTED_PROXIES: z.string().optional(),
     /** Dev/test email sink folder (NOTIF-001); never used in production. */
     EMAIL_SINK_DIR: z.string().default('.email-sink'),
+
+    /** App-level encryption for provider tokens and webhook payloads (WA-005, SEC-006): base64, 32 bytes. */
+    DATA_ENCRYPTION_KEY: z
+      .string()
+      .refine((v) => Buffer.from(v, 'base64').length === 32, 'must be 32 bytes, base64-encoded')
+      .optional(),
+    /** Identifier stored with every ciphertext so keys can rotate. */
+    DATA_ENCRYPTION_KEY_ID: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{1,32}$/)
+      .default('k1'),
+    /** Previous keys still accepted for decryption during rotation: `id:base64,id:base64`. */
+    DATA_ENCRYPTION_OLD_KEYS: z.string().optional(),
+    /** Meta app secret: verifies `X-Hub-Signature-256` (WA-006). With the mock provider, any dev value. */
+    META_APP_SECRET: z.string().min(16).optional(),
+    /** Token for the webhook GET handshake (WA-006). */
+    META_WEBHOOK_VERIFY_TOKEN: z.string().min(16).optional(),
+    /** Port for the worker's liveness endpoint (optional). */
+    WORKER_HEALTH_PORT: z.coerce.number().int().min(1).max(65535).optional(),
   })
   .superRefine((cfg, ctx) => {
     // Real WhatsApp sends need an explicit, documented approval flag (BR-024).
@@ -93,7 +112,13 @@ const serverSchema = z
     }
     // Secrets must be explicit outside development and test.
     if (cfg.APP_ENV === 'production' || cfg.APP_ENV === 'staging') {
-      for (const key of ['BETTER_AUTH_SECRET', 'TOKEN_HMAC_KEY'] as const) {
+      for (const key of [
+        'BETTER_AUTH_SECRET',
+        'TOKEN_HMAC_KEY',
+        'DATA_ENCRYPTION_KEY',
+        'META_APP_SECRET',
+        'META_WEBHOOK_VERIFY_TOKEN',
+      ] as const) {
         if (!cfg[key])
           ctx.addIssue({ code: 'custom', path: [key], message: 'required outside development' });
       }

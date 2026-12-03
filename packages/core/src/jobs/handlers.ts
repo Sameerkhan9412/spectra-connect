@@ -1,0 +1,138 @@
+import { trusted } from '@spectra/database';
+import { AppError } from '@spectra/shared-types';
+import { Types } from 'mongoose';
+import { runExportJob } from '../contacts/queued';
+import { commitImport } from '../contacts/service';
+import { runWithContext, systemTenantContext, type RequestContext } from '../context';
+import { resolveTenant, type TenancyDeps } from '../tenancy/service';
+import type { WhatsAppDeps } from '../whatsapp/service';
+import { deliverMockTemplateReview, processWebhookEvent } from '../whatsapp/webhooks';
+import { PermanentJobError, type JobHandler } from './outbox';
+
+export interface JobDeps {
+  wa: WhatsAppDeps;
+  tenancy: TenancyDeps;
+}
+
+const str = (p: Record<string, unknown>, k: string): string => {
+  const v = p[k];
+  if (typeof v !== 'string' || v.length === 0) throw new PermanentJobError(`bad payload: ${k}`);
+  return v;
+};
+const orgOf = (p: Record<string, unknown>) => {
+  const id = str(p, 'organizationId');
+  if (!Types.ObjectId.isValid(id)) throw new PermanentJobError('bad payload: organizationId');
+  return new Types.ObjectId(id);
+};
+
+/**
+ * Queued user work runs as the requester, with their *current* membership and role
+ * (re-resolved now, not copied from the request). Returns null when they lost access.
+ */
+async function requesterContext(
+  deps: JobDeps,
+  p: Record<string, unknown>,
+  correlationId: string,
+): Promise<RequestContext | null> {
+  const userId = str(p, 'userId');
+  const resolved = await resolveTenant(deps.tenancy, userId, orgOf(p).toString(), correlationId);
+  if (!resolved || resolved.organizationStatus !== 'active') return null;
+  return {
+    actor: {
+      kind: 'user',
+      userId,
+      sessionId: `job:${correlationId}`,
+      emailVerified: true,
+      mfaVerified: p.mfaVerified === true,
+    },
+    tenant: resolved.tenant,
+    correlationId,
+  };
+}
+
+export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHandler>> {
+  const contacts = deps.wa.contacts;
+  return Object.freeze({
+    'webhook.process': (p) => processWebhookEvent(deps.wa, str(p, 'eventId')),
+
+    'mock.template_review': async (p) => {
+      const r = await deliverMockTemplateReview(deps.wa, p);
+      if (r.status === 'rejected')
+        throw new PermanentJobError(`mock delivery rejected: ${r.reason}`);
+    },
+
+    'contacts.import_commit': async (p, ev) => {
+      const org = orgOf(p);
+      const jobId = str(p, 'jobId');
+      if (!Types.ObjectId.isValid(jobId)) throw new PermanentJobError('bad payload: jobId');
+      const correlationId = `outbox:${ev._id.toString()}`;
+      const sys = systemTenantContext('outbox-dispatcher', org, correlationId);
+      const fail = (reason: string) =>
+        runWithContext(sys, () =>
+          contacts.contacts.ImportJob.updateOne(
+            {
+              _id: new Types.ObjectId(jobId),
+              organizationId: org,
+              status: trusted({ $in: ['queued', 'running'] }) as unknown as 'queued',
+            },
+            { $set: { status: 'failed', failureReason: reason }, $unset: { rows: '' } },
+          ),
+        );
+      const job = await runWithContext(sys, () =>
+        contacts.contacts.ImportJob.findOne(
+          { _id: new Types.ObjectId(jobId), organizationId: org },
+          { status: 1, duplicatePolicy: 1 },
+        ).lean(),
+      );
+      if (!job || (job.status !== 'queued' && job.status !== 'running')) return; // already finished
+      if (job.status === 'running') {
+        // A previous attempt stopped mid-way. Batches are transactional and existing contacts
+        // are skipped, so uploading the file again finishes the import safely.
+        await fail(
+          'The import was interrupted. Upload the file again to finish it; contacts already added are skipped.',
+        );
+        return;
+      }
+      const ctx = await requesterContext(deps, p, correlationId);
+      if (!ctx) {
+        await fail('The person who started this import no longer has access.');
+        return;
+      }
+      try {
+        await runWithContext(ctx, () =>
+          commitImport(contacts, { jobId, duplicatePolicy: job.duplicatePolicy ?? 'skip' }),
+        );
+      } catch (err) {
+        // commitImport records failures it can explain (quota, permissions) on the job itself.
+        if (err instanceof AppError) {
+          await fail(err.message.slice(0, 300));
+          return;
+        }
+        throw err;
+      }
+    },
+
+    'contacts.export': async (p, ev) => {
+      const org = orgOf(p);
+      const exportId = str(p, 'exportId');
+      if (!Types.ObjectId.isValid(exportId)) throw new PermanentJobError('bad payload: exportId');
+      const correlationId = `outbox:${ev._id.toString()}`;
+      const ctx = await requesterContext(deps, p, correlationId);
+      if (!ctx) {
+        await runWithContext(systemTenantContext('outbox-dispatcher', org, correlationId), () =>
+          contacts.contacts.ExportJob.updateOne(
+            { _id: new Types.ObjectId(exportId), organizationId: org, status: 'queued' },
+            {
+              $set: {
+                status: 'failed',
+                failureReason: 'The person who requested this export no longer has access.',
+              },
+            },
+          ),
+        );
+        return;
+      }
+      await runWithContext(ctx, () => runExportJob(contacts, exportId));
+    },
+  });
+}

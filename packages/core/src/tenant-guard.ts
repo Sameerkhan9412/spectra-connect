@@ -22,6 +22,7 @@ export const CROSS_TENANT_SYSTEM_JOBS: ReadonlySet<string> = new Set([
   'reconciliation',
   'retention',
   'erasure-propagation',
+  'webhook-processor', // WA-008: resolves the tenant from stored number/account mappings
 ]);
 
 /** Global, read-only reference collections that tenant pipelines may $lookup into. */

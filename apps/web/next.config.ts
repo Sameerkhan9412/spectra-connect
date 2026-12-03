@@ -1,5 +1,9 @@
 import type { NextConfig } from 'next';
+import { loadLocalEnv } from '../../scripts/load-local-env.mjs';
 import { securityHeaders } from './src/lib/security-headers';
+
+// Shared development secrets for the web app and the worker (`pnpm dev:secrets`).
+loadLocalEnv();
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
@@ -15,6 +19,7 @@ const nextConfig: NextConfig = {
     '@spectra/auth',
     '@spectra/database',
     '@spectra/logger',
+    '@spectra/whatsapp',
   ],
   // Native or Node-only server dependencies stay external to the bundle.
   serverExternalPackages: [

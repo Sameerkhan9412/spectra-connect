@@ -57,6 +57,7 @@ const envelope = z.object({
     .array(
       z.object({
         id: z.string().optional(),
+        time: z.number().optional(),
         changes: z.array(z.object({ field: z.string(), value: z.unknown() })).max(1000),
       }),
     )
@@ -186,13 +187,21 @@ export function parseMetaWebhook(rawBody: Buffer): NormalizedEvent[] {
   for (const entry of env.data.entry) {
     const wabaId = entry.id;
     for (const change of entry.changes) {
-      out.push(...parseChange(change.field, change.value, wabaId));
+      out.push(...parseChange(change.field, change.value, wabaId, entry.time));
     }
   }
   return out;
 }
 
-function parseChange(field: string, value: unknown, wabaId: string | undefined): NormalizedEvent[] {
+function parseChange(
+  field: string,
+  value: unknown,
+  wabaId: string | undefined,
+  time: number | undefined,
+): NormalizedEvent[] {
+  // Template and number changes carry no ID of their own; the entry time separates a later
+  // identical change (e.g. a resubmitted template approved again) from a re-delivery.
+  const at = time === undefined ? '' : String(time);
   const unknownEvent = (): NormalizedEvent[] => [
     {
       kind: 'unknown',
@@ -249,7 +258,7 @@ function parseChange(field: string, value: unknown, wabaId: string | undefined):
       return [
         {
           kind: 'template_status',
-          dedupKey: `meta:tpl:${String(v.data.message_template_id)}:${v.data.event}:${hash(value)}`,
+          dedupKey: `meta:tpl:${String(v.data.message_template_id)}:${v.data.event}:${at}:${hash(value)}`,
           wabaId,
           providerTemplateId: String(v.data.message_template_id),
           ...(v.data.message_template_name ? { name: v.data.message_template_name } : {}),
@@ -269,7 +278,7 @@ function parseChange(field: string, value: unknown, wabaId: string | undefined):
       return [
         {
           kind: 'template_category',
-          dedupKey: `meta:tplcat:${String(v.data.message_template_id)}:${hash(value)}`,
+          dedupKey: `meta:tplcat:${String(v.data.message_template_id)}:${at}:${hash(value)}`,
           wabaId,
           providerTemplateId: String(v.data.message_template_id),
           ...(previousCategory ? { previousCategory } : {}),
@@ -284,7 +293,7 @@ function parseChange(field: string, value: unknown, wabaId: string | undefined):
       return [
         {
           kind: 'number_update',
-          dedupKey: `meta:num:${field}:${hash(value)}`,
+          dedupKey: `meta:num:${field}:${at}:${hash(value)}`,
           wabaId,
           ...(v.data.display_phone_number ? { displayPhone: v.data.display_phone_number } : {}),
           event: v.data.event,
