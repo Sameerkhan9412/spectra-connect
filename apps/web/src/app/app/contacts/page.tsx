@@ -5,6 +5,7 @@ import { ConsentBadges } from '@/components/consent';
 import { Alert, Card } from '@/components/ui';
 import { getRuntime } from '@/server/runtime';
 import { getRequestContext } from '@/server/session';
+import { ExportPanel } from './export-panel';
 import { NewContactForm } from './new-contact-form';
 
 export const dynamic = 'force-dynamic';
@@ -59,16 +60,6 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
               Import CSV
             </Link>
           )}
-          {canExport && (
-            // File download, not page navigation, so a plain anchor is intended.
-            // eslint-disable-next-line @next/next/no-html-link-for-pages
-            <a
-              className="rounded-lg border border-border bg-surface px-4 py-2 font-semibold hover:bg-surface-muted"
-              href="/app/contacts/export"
-            >
-              Export CSV
-            </a>
-          )}
           {canEdit && (
             <Link
               className="rounded-lg border border-border bg-surface px-4 py-2 font-semibold hover:bg-surface-muted"
@@ -88,6 +79,11 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
       {canEdit && (
         <Card>
           <NewContactForm />
+        </Card>
+      )}
+      {canExport && (
+        <Card>
+          <ExportPanel />
         </Card>
       )}
 

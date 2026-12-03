@@ -65,18 +65,30 @@ test('contacts: add, consent, opt-out, import with consent, export, erase', asyn
   await expect(page.getByRole('heading', { name: 'Review before importing' })).toBeVisible();
   await expect(page.getByText('Mobile', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: /Import 3 contacts/ }).click();
-  await expect(page.getByText('Imported 3, updated 0, skipped 0.')).toBeVisible();
+  // Runs in the worker; the page follows the job until it finishes.
+  await expect(page.getByText('Imported 3, updated 0, skipped 0.')).toBeVisible({
+    timeout: 20_000,
+  });
 
   await page.goto('/app/contacts?scope=utility&status=opted_in');
   await expect(page.getByRole('link', { name: 'Ravi' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Neha' })).toBeVisible();
 
-  // Export neutralises formula cells (CRM-004).
-  const res = await page.request.get('/app/contacts/export');
+  // Export is prepared in the background, then downloaded once ready (CRM-012); formula cells
+  // are neutralised (CRM-004).
+  await page.goto('/app/contacts');
+  await page.getByRole('button', { name: 'Export CSV' }).click();
+  const download = page.getByRole('link', { name: 'Download' }).first();
+  await expect(download).toBeVisible({ timeout: 20_000 });
+  const res = await page.request.get((await download.getAttribute('href'))!);
   expect(res.status()).toBe(200);
+  expect(res.headers()['cache-control']).toContain('no-store');
   const body = await res.text();
   expect(body).toContain("'=SUM(1)");
   expect(body).toContain('+919123456789');
+  expect((await page.request.get('/app/contacts/export/000000000000000000000000')).status()).toBe(
+    404,
+  );
 
   // Erase (CRM-013) with typed confirmation.
   await page.goto('/app/contacts?q=Ravi');

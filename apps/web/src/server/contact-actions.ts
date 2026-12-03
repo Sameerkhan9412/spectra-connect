@@ -2,16 +2,19 @@
 
 import {
   addContactsToGroup,
-  commitImport,
   createContact,
   createCustomField,
   createGroup,
   deleteCustomField,
   eraseContact,
+  getImportJob,
+  listMyExports,
   previewImport,
   previewSegment,
   recordOptIn,
   recordOptOut,
+  requestExport,
+  requestImportCommit,
   runWithContext,
   saveSegment,
   updateContact,
@@ -199,29 +202,78 @@ export async function previewImportAction(
   }
 }
 
+/** Queues the import for the worker (5d); the wizard then polls `importStatusAction`. */
 export async function commitImportAction(
   _p: ActionResult | null,
   fd: FormData,
 ): Promise<ActionResult> {
   return run(async () => {
     const { r, rt } = await ready();
-    const counts = await runWithContext(r.ctx, () =>
-      commitImport(rt.contacts, {
-        jobId: s(fd, 'jobId'),
+    const jobId = s(fd, 'jobId');
+    await runWithContext(r.ctx, () =>
+      requestImportCommit(rt.contacts, {
+        jobId,
         duplicatePolicy: s(fd, 'duplicatePolicy') === 'update' ? 'update' : 'skip',
       }),
     );
-    revalidatePath('/app/contacts');
-    return {
-      ok: true,
-      message: `Imported ${counts.imported}, updated ${counts.updated}, skipped ${counts.skipped}.`,
-      data: {
-        imported: String(counts.imported),
-        updated: String(counts.updated),
-        skipped: String(counts.skipped),
-      },
-    };
+    return { ok: true, message: 'Import started', data: { jobId } };
   });
+}
+
+export type ImportStatus = {
+  status: string;
+  counts?: Record<string, number>;
+  failureReason?: string;
+};
+
+export async function importStatusAction(jobId: string): Promise<ImportStatus> {
+  try {
+    const { r, rt } = await ready();
+    const job = await runWithContext(r.ctx, () => getImportJob(rt.contacts, String(jobId)));
+    if (job.status === 'completed') revalidatePath('/app/contacts');
+    return {
+      status: job.status,
+      counts: job.counts,
+      ...(job.failureReason ? { failureReason: job.failureReason } : {}),
+    };
+  } catch (err) {
+    return {
+      status: 'failed',
+      failureReason: err instanceof AppError ? err.message : 'Unavailable',
+    };
+  }
+}
+
+export type ExportRow = {
+  id: string;
+  status: string;
+  rows: number;
+  createdAt: string;
+  failureReason?: string;
+};
+
+export async function requestExportAction(): Promise<ActionResult> {
+  return run(async () => {
+    const { r, rt } = await ready();
+    await runWithContext(r.ctx, () => requestExport(rt.contacts));
+    return { ok: true, message: 'Preparing your export…' };
+  });
+}
+
+export async function listExportsAction(): Promise<ExportRow[]> {
+  try {
+    const { r, rt } = await ready();
+    const rows = await runWithContext(r.ctx, () => listMyExports(rt.contacts));
+    return rows.map((e) => ({
+      id: e.id,
+      status: e.status,
+      rows: e.rows,
+      createdAt: e.createdAt.toISOString(),
+      ...(e.failureReason ? { failureReason: e.failureReason } : {}),
+    }));
+  } catch {
+    return [];
+  }
 }
 
 export async function createGroupAction(

@@ -1,14 +1,12 @@
 import { defineConfig, devices } from '@playwright/test';
+import { E2E_ENV, E2E_MONGO_PORT, E2E_PORT, E2E_SINK_DIR, E2E_WORKER_HEALTH_PORT } from './e2e/env';
 
 /**
- * E2E tests against a production build (`next start`) with an in-memory MongoDB replica set
- * (project-local binary). Browsers are installed project-locally (D-037). No external
- * services; secrets below are throwaway test values, not real credentials.
+ * E2E tests against a production build (`next start`) plus the worker, with an in-memory MongoDB
+ * replica set (project-local binary). Browsers are installed project-locally (D-037). No external
+ * services; the secrets in e2e/env.ts are throwaway test values, not real credentials.
  */
-const PORT = 3100;
-const MONGO_PORT = 27078;
-
-export const E2E_SINK_DIR = '.email-sink-e2e';
+export { E2E_SINK_DIR };
 
 export default defineConfig({
   testDir: './e2e',
@@ -17,7 +15,7 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   reporter: [['list']],
   use: {
-    baseURL: `http://localhost:${PORT}`,
+    baseURL: `http://localhost:${E2E_PORT}`,
     trace: 'retain-on-failure',
   },
   projects: [
@@ -29,24 +27,25 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: `pnpm --filter @spectra/database dev:mongo --memory --port ${MONGO_PORT}`,
-      port: MONGO_PORT,
+      command: `pnpm --filter @spectra/database dev:mongo --memory --port ${E2E_MONGO_PORT}`,
+      port: E2E_MONGO_PORT,
       reuseExistingServer: false,
       timeout: 120_000,
     },
     {
-      command: `pnpm exec next start --port ${PORT}`,
-      url: `http://localhost:${PORT}/api/health/live`,
+      command: `pnpm exec next start --port ${E2E_PORT}`,
+      url: `http://localhost:${E2E_PORT}/api/health/live`,
       reuseExistingServer: false,
       timeout: 120_000,
-      env: {
-        APP_ENV: 'test',
-        APP_BASE_URL: `http://localhost:${PORT}`,
-        MONGODB_URI: `mongodb://127.0.0.1:${MONGO_PORT}/spectra_e2e?replicaSet=rs0`,
-        BETTER_AUTH_SECRET: 'e2e-only-better-auth-secret-not-real-0000',
-        TOKEN_HMAC_KEY: 'e2e-only-token-hmac-key-not-real-000000000',
-        EMAIL_SINK_DIR: E2E_SINK_DIR,
-      },
+      env: E2E_ENV,
+    },
+    {
+      // The worker processes webhooks and queued imports/exports (5d).
+      command: 'pnpm --filter @spectra/worker start',
+      url: `http://127.0.0.1:${E2E_WORKER_HEALTH_PORT}/health/live`,
+      reuseExistingServer: false,
+      timeout: 120_000,
+      env: { ...E2E_ENV, WORKER_HEALTH_PORT: String(E2E_WORKER_HEALTH_PORT) },
     },
   ],
 });

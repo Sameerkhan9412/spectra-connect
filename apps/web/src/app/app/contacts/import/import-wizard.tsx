@@ -3,10 +3,13 @@
 import Link from 'next/link';
 import { useActionState } from 'react';
 import { Alert, Button, Card, Field, Select } from '@/components/ui';
+import { usePoll } from '@/components/use-poll';
 import {
   commitImportAction,
+  importStatusAction,
   previewImportAction,
   type ImportPreviewResult,
+  type ImportStatus,
 } from '@/server/contact-actions';
 
 function Step({ n, label, active }: { n: number; label: string; active: boolean }) {
@@ -23,6 +26,27 @@ function Step({ n, label, active }: { n: number; label: string; active: boolean 
       {label}
     </li>
   );
+}
+
+/** Import runs in the background (5d); this follows it until it finishes. */
+function ImportProgress({ jobId }: { jobId: string }) {
+  const s = usePoll<ImportStatus>(
+    () => importStatusAction(jobId),
+    (v) => !v || v.status === 'queued' || v.status === 'running',
+    1500,
+    [jobId],
+  );
+  if (!s || s.status === 'queued' || s.status === 'running') {
+    return <Alert tone="info">Importing in the background… You can leave this page.</Alert>;
+  }
+  if (s.status === 'completed' && s.counts) {
+    return (
+      <Alert tone="success">
+        Imported {s.counts.imported}, updated {s.counts.updated}, skipped {s.counts.skipped}.
+      </Alert>
+    );
+  }
+  return <Alert tone="danger">{s.failureReason ?? 'The import did not finish.'}</Alert>;
 }
 
 export function ImportWizard() {
@@ -169,16 +193,16 @@ export function ImportWizard() {
                 <option value="update">Update name, email and add tags</option>
               </Select>
               <Button type="submit" disabled={committing}>
-                {committing ? 'Importing…' : `Import ${p.counts.valid} contacts`}
+                {committing ? 'Starting…' : `Import ${p.counts.valid} contacts`}
               </Button>
             </form>
           )}
         </Card>
       )}
 
-      {step === 3 && commit?.ok && (
+      {step === 3 && commit?.ok && commit.data?.jobId && (
         <Card>
-          <Alert tone="success">{commit.message}</Alert>
+          <ImportProgress jobId={commit.data.jobId} />
           <p className="mt-3 text-sm text-muted-foreground">
             The uploaded file is not kept. Row problem details are kept for 7 days.
           </p>

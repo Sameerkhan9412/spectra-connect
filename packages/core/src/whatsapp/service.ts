@@ -46,6 +46,8 @@ export function numberView(n: WhatsAppNumberDoc) {
   return {
     id: n._id.toString(),
     displayPhone: n.displayPhone,
+    /** Provider identifier (not a secret; shown for support and webhook troubleshooting). */
+    phoneNumberId: n.phoneNumberId,
     verifiedName: n.verifiedName ?? null,
     status: n.status,
     providerStatus: n.providerStatus ?? null,

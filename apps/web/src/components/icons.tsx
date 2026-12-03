@@ -57,6 +57,12 @@ export const ContactsIcon = (p: IconProps) => (
     <path d="M16 4.5a3.5 3.5 0 0 1 0 7M18.5 20a6.5 6.5 0 0 0-3-5.5" />
   </Icon>
 );
+export const PhoneIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <rect x="6.5" y="2.5" width="11" height="19" rx="2.5" />
+    <path d="M10.5 18.5h3" />
+  </Icon>
+);
 export const WalletIcon = (p: IconProps) => (
   <Icon {...p}>
     <rect x="3" y="6" width="18" height="13" rx="2" />

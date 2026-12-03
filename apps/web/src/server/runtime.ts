@@ -1,17 +1,21 @@
 import 'server-only';
-import { randomBytes } from 'node:crypto';
 import { createAuth, type Auth } from '@spectra/auth';
 import type { ServerConfig } from '@spectra/config';
 import {
   onCrossTenantAccess,
   registerContactModels,
   registerCoreModels,
+  registerOutboxModel,
+  registerWhatsAppModels,
+  secretBoxFromConfig,
   type ContactsDeps,
   type CoreModels,
   type TenancyDeps,
+  type WhatsAppDeps,
 } from '@spectra/core';
 import { createDbConnection } from '@spectra/database';
 import { createLogger, type Logger } from '@spectra/logger';
+import { createWhatsAppProvider } from '@spectra/whatsapp';
 import { ObjectId, type Db } from 'mongodb';
 import type { Connection } from 'mongoose';
 import { serverConfig } from '@/lib/server-config';
@@ -32,19 +36,24 @@ export interface Runtime {
   ipHeaders: string[];
   tenancy: TenancyDeps;
   contacts: ContactsDeps;
+  whatsapp: WhatsAppDeps;
+  /** GET handshake token for the webhook endpoint (WA-006). */
+  webhookVerifyToken: string;
 }
 
 const globalForRuntime = globalThis as unknown as {
   __spectraRuntime?: Promise<Runtime> | undefined;
 };
 
-/** Dev/test fallback secrets: random per process, never used outside development/test. */
-function devSecret(value: string | undefined, cfg: ServerConfig): string {
-  if (value) return value;
-  if (cfg.APP_ENV === 'production' || cfg.APP_ENV === 'staging') {
-    throw new Error('Missing required secret'); // also enforced by config validation
-  }
-  return randomBytes(32).toString('base64url');
+/**
+ * Secrets shared with the worker must be configured explicitly (a random per-process fallback
+ * would make the web app and the worker disagree on hashes and ciphertexts). For development:
+ * `pnpm dev:secrets` writes them to the git-ignored root .env.local.
+ */
+function secret(cfg: ServerConfig, key: keyof ServerConfig): string {
+  const value = cfg[key];
+  if (typeof value === 'string' && value) return value;
+  throw new Error(` is not set. For local development run: pnpm dev:secrets`);
 }
 
 async function createRuntime(): Promise<Runtime> {
@@ -65,14 +74,16 @@ async function createRuntime(): Promise<Runtime> {
   });
   const models = registerCoreModels(conn);
   const contactModels = registerContactModels(conn);
+  const waModels = registerWhatsAppModels(conn);
+  const outbox = registerOutboxModel(conn);
   if (config.APP_ENV !== 'production') await conn.syncIndexes();
   const db = conn.db as unknown as Db;
 
   // Every cross-tenant access is logged (5a F5: the guard refuses access without an observer).
   onCrossTenantAccess((info) => log.info({ crossTenant: info }, 'cross-tenant access'));
 
-  const authSecret = devSecret(config.BETTER_AUTH_SECRET, config);
-  const tokenKey = devSecret(config.TOKEN_HMAC_KEY, config);
+  const authSecret = secret(config, 'BETTER_AUTH_SECRET');
+  const tokenKey = secret(config, 'TOKEN_HMAC_KEY');
   // 5b R4: the file sink is only for development/test; any other mode fails closed until a
   // provider adapter exists (ADR-007). Config validation also forbids the sink in production.
   if (config.EMAIL !== 'sink') throw new Error('No email provider adapter is configured');
@@ -124,6 +135,24 @@ async function createRuntime(): Promise<Runtime> {
     contacts: contactModels,
     now: () => new Date(),
     tokenKey,
+    outbox,
+  };
+  const whatsapp: WhatsAppDeps = {
+    conn,
+    core: models,
+    wa: waModels,
+    outbox,
+    contacts,
+    provider: createWhatsAppProvider(config.WHATSAPP_PROVIDER),
+    providerName: config.WHATSAPP_PROVIDER,
+    box: secretBoxFromConfig({
+      key: secret(config, 'DATA_ENCRYPTION_KEY'),
+      keyId: config.DATA_ENCRYPTION_KEY_ID,
+      oldKeys: config.DATA_ENCRYPTION_OLD_KEYS,
+    }),
+    now: () => new Date(),
+    metaAppSecret: secret(config, 'META_APP_SECRET'),
+    log,
   };
 
   await db.collection('session_state').createIndex({ sessionId: 1 }, { unique: true });
@@ -141,6 +170,8 @@ async function createRuntime(): Promise<Runtime> {
     ipHeaders,
     tenancy,
     contacts,
+    whatsapp,
+    webhookVerifyToken: secret(config, 'META_WEBHOOK_VERIFY_TOKEN'),
   };
 }
 

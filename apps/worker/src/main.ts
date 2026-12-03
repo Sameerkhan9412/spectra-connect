@@ -1,17 +1,51 @@
-import { ConfigError, loadServerConfig } from '@spectra/config';
+import { createServer } from 'node:http';
+import { ConfigError, loadServerConfig, type ServerConfig } from '@spectra/config';
+import {
+  createJobHandlers,
+  onCrossTenantAccess,
+  registerContactModels,
+  registerCoreModels,
+  registerOutboxModel,
+  registerWhatsAppModels,
+  runDueEvents,
+  secretBoxFromConfig,
+} from '@spectra/core';
+import { createDbConnection } from '@spectra/database';
 import { createLogger } from '@spectra/logger';
+import { createWhatsAppProvider } from '@spectra/whatsapp';
+import mongoose from 'mongoose';
+import { loadLocalEnv } from '../../../scripts/load-local-env.mjs';
+import { startLoop } from './loop';
 import { createShutdown } from './shutdown';
 
 /**
- * Worker entry point (ADR-001, ADR-013). Phase 4 foundation: validates configuration,
- * sets up structured logging and graceful shutdown. Queues and processors are added in
- * Phase 5; MongoDB remains the source of truth for pending work, so the worker can start
- * without Redis and simply has nothing to consume yet.
+ * Worker entry point (ADR-001, ADR-013). Runs the transactional outbox: webhook processing,
+ * mock provider deliveries, queued contact imports and exports. MongoDB is the source of truth
+ * for pending work; in 5d the worker polls it directly (BullMQ fan-out follows when Redis is
+ * provisioned).
  */
-function main(): void {
-  let config;
+
+function required(
+  cfg: ServerConfig,
+  key: 'TOKEN_HMAC_KEY' | 'DATA_ENCRYPTION_KEY' | 'META_APP_SECRET',
+): string {
+  const v = cfg[key];
+  if (!v) {
+    throw new ConfigError([
+      `${key}: required by the worker (for development run: pnpm dev:secrets)`,
+    ]);
+  }
+  return v;
+}
+
+async function main(): Promise<void> {
+  loadLocalEnv();
+  let config: ServerConfig;
   try {
     config = loadServerConfig();
+    if (!config.MONGODB_URI) throw new ConfigError(['MONGODB_URI: required by the worker']);
+    for (const k of ['TOKEN_HMAC_KEY', 'DATA_ENCRYPTION_KEY', 'META_APP_SECRET'] as const)
+      required(config, k);
   } catch (err) {
     if (err instanceof ConfigError) {
       process.stderr.write(`${err.message}\n`);
@@ -27,25 +61,81 @@ function main(): void {
   });
   const shutdown = createShutdown(30_000);
 
-  log.info(
-    {
-      whatsappProvider: config.WHATSAPP_PROVIDER,
-      paymentsProvider: config.PAYMENTS_PROVIDER,
-      redisConfigured: Boolean(config.REDIS_URL),
-      mongoConfigured: Boolean(config.MONGODB_URI),
-    },
-    'worker started (no queues registered in Phase 4)',
-  );
+  const conn = await createDbConnection(config.MONGODB_URI, {
+    autoIndex: config.APP_ENV !== 'production',
+    appName: 'spectra-worker',
+  });
+  shutdown.register({ name: 'mongodb', close: () => conn.close() });
+  const core = registerCoreModels(conn);
+  const contactModels = registerContactModels(conn);
+  const wa = registerWhatsAppModels(conn);
+  const outbox = registerOutboxModel(conn);
+  if (config.APP_ENV !== 'production') await conn.syncIndexes();
+  onCrossTenantAccess((info) => log.info({ crossTenant: info }, 'cross-tenant access'));
 
-  // Keep the process alive until a shutdown signal arrives.
-  const keepAlive = setInterval(() => undefined, 60_000);
-  shutdown.register({
-    name: 'keep-alive',
-    close: () => {
-      clearInterval(keepAlive);
-      return Promise.resolve();
+  const now = () => new Date();
+  const tokenKey = required(config, 'TOKEN_HMAC_KEY');
+  const contacts = { conn, core, contacts: contactModels, now, tokenKey, outbox };
+  const handlers = createJobHandlers({
+    tenancy: { conn, models: core, now, tokenKey, onAccessReduced: () => Promise.resolve() },
+    wa: {
+      conn,
+      core,
+      wa,
+      outbox,
+      contacts,
+      provider: createWhatsAppProvider(config.WHATSAPP_PROVIDER),
+      providerName: config.WHATSAPP_PROVIDER,
+      box: secretBoxFromConfig({
+        key: required(config, 'DATA_ENCRYPTION_KEY'),
+        keyId: config.DATA_ENCRYPTION_KEY_ID,
+        oldKeys: config.DATA_ENCRYPTION_OLD_KEYS,
+      }),
+      now,
+      metaAppSecret: required(config, 'META_APP_SECRET'),
+      log,
     },
   });
+
+  const loop = startLoop(
+    () =>
+      runDueEvents(outbox, handlers, now, {
+        onError: ({ type, eventId, attempts, dead, err }) =>
+          log[dead ? 'error' : 'warn'](
+            {
+              type,
+              eventId,
+              attempts,
+              dead,
+              err: err instanceof Error ? { name: err.name, message: err.message } : String(err),
+            },
+            dead ? 'outbox event dead (needs operator replay)' : 'outbox event failed, will retry',
+          ),
+      }),
+    { idleMs: 500, onError: (err) => log.error({ err }, 'outbox loop error') },
+  );
+  shutdown.register({ name: 'outbox-loop', close: () => loop.stop() });
+
+  if (config.WORKER_HEALTH_PORT) {
+    const server = createServer((req, res) => {
+      const ok = req.url === '/health/live' && conn.readyState === mongoose.STATES.connected;
+      res.writeHead(ok ? 200 : 503, {
+        'content-type': 'application/json',
+        'cache-control': 'no-store',
+      });
+      res.end(JSON.stringify({ status: ok ? 'ok' : 'unavailable' }));
+    });
+    server.listen(config.WORKER_HEALTH_PORT, '127.0.0.1');
+    shutdown.register({
+      name: 'health',
+      close: () => new Promise<void>((r) => server.close(() => r())),
+    });
+  }
+
+  log.info(
+    { whatsappProvider: config.WHATSAPP_PROVIDER, transport: 'mongodb-polling' },
+    'worker started',
+  );
 
   const onSignal = (signal: NodeJS.Signals) => {
     log.info({ signal }, 'shutdown requested');
@@ -58,4 +148,9 @@ function main(): void {
   process.on('SIGINT', onSignal);
 }
 
-main();
+void main().catch((err: unknown) => {
+  process.stderr.write(
+    `worker failed to start: ${err instanceof Error ? err.message : String(err)}\n`,
+  );
+  process.exit(1);
+});

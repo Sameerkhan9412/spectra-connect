@@ -1,108 +1,16 @@
 'use client';
 
-import { useActionState, useEffect, useRef, useState } from 'react';
+import { useActionState, useEffect, useRef } from 'react';
+import { useGuardedAction } from '@/components/guarded-action';
 import { Alert, Button, Field, Select } from '@/components/ui';
 import {
   changeRoleAction,
   inviteMemberAction,
-  reauthenticateAction,
   revokeInvitationAction,
   setMemberStatusAction,
-  type ActionResult,
 } from '@/server/actions';
 
 type RoleOption = { role: string; label: string };
-
-/** AUTH-010 re-authentication dialog (password + authenticator code). */
-function ReauthDialog({
-  open,
-  onDone,
-  onCancel,
-}: {
-  open: boolean;
-  onDone: () => void;
-  onCancel: () => void;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const [state, action, pending] = useActionState(reauthenticateAction, null);
-  useEffect(() => {
-    if (open && !ref.current?.open) ref.current?.showModal();
-    if (!open && ref.current?.open) ref.current.close();
-  }, [open]);
-  useEffect(() => {
-    if (state?.ok) onDone();
-  }, [state, onDone]);
-  return (
-    <dialog
-      ref={ref}
-      onCancel={onCancel}
-      aria-labelledby="reauth-title"
-      className="w-full max-w-sm rounded-2xl border border-border bg-surface p-6 text-foreground backdrop:bg-black/40"
-    >
-      <h2 id="reauth-title" className="text-lg font-semibold">
-        Confirm it&apos;s you
-      </h2>
-      <p className="mt-1 text-sm text-muted-foreground">
-        This action needs your password and, if enabled, a code from your authenticator app.
-      </p>
-      <form action={action} className="mt-4 space-y-3">
-        {state && !state.ok && <Alert tone="danger">{state.message}</Alert>}
-        <Field
-          id="reauth-password"
-          name="password"
-          type="password"
-          label="Password"
-          autoComplete="current-password"
-          required
-        />
-        <Field
-          id="reauth-code"
-          name="code"
-          label="Authenticator code"
-          autoComplete="one-time-code"
-          inputMode="numeric"
-        />
-        <div className="flex justify-end gap-2">
-          <Button type="button" variant="secondary" onClick={onCancel}>
-            Cancel
-          </Button>
-          <Button type="submit" disabled={pending}>
-            {pending ? 'Checking…' : 'Confirm'}
-          </Button>
-        </div>
-      </form>
-    </dialog>
-  );
-}
-
-/** Runs a server action; on REAUTH_REQUIRED it asks for re-authentication and retries. */
-function useGuardedAction(fn: (prev: ActionResult | null, fd: FormData) => Promise<ActionResult>) {
-  const [result, setResult] = useState<ActionResult | null>(null);
-  const [pending, setPending] = useState(false);
-  const [reauth, setReauth] = useState<FormData | null>(null);
-  async function submit(fd: FormData) {
-    setPending(true);
-    const res = await fn(null, fd);
-    setPending(false);
-    if (!res.ok && res.code === 'REAUTH_REQUIRED') {
-      setReauth(fd);
-      return;
-    }
-    setResult(res);
-  }
-  const dialog = (
-    <ReauthDialog
-      open={reauth !== null}
-      onCancel={() => setReauth(null)}
-      onDone={() => {
-        const fd = reauth;
-        setReauth(null);
-        if (fd) void submit(fd);
-      }}
-    />
-  );
-  return { result, pending, submit, dialog };
-}
 
 export function InviteForm({ roles }: { roles: RoleOption[] }) {
   const { result, pending, submit, dialog } = useGuardedAction(inviteMemberAction);

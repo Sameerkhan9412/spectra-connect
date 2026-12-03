@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, type Page } from '@playwright/test';
 
-const SINK = fileURLToPath(new URL('../.email-sink-e2e', import.meta.url));
+const SINK = fileURLToPath(new URL('../.email-sink-e2e', import.meta.url)); // E2E_SINK_DIR
 
 /** Latest dev-sink email for an address (the app never sends real email in tests). */
 export async function lastEmailTo(to: string, subjectPart: string): Promise<{ url: string }> {

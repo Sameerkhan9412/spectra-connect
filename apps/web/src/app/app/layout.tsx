@@ -7,6 +7,7 @@ import {
   ContactsIcon,
   InboxIcon,
   MegaphoneIcon,
+  PhoneIcon,
   TemplateIcon,
   WalletIcon,
 } from '@/components/icons';
@@ -39,7 +40,6 @@ const NAV: {
     label: 'Templates',
     action: 'templates.view',
     icon: TemplateIcon,
-    soon: true,
   },
   {
     href: '/app/campaigns',
@@ -54,6 +54,12 @@ const NAV: {
     action: 'wallet.view_balance',
     icon: WalletIcon,
     soon: true,
+  },
+  {
+    href: '/app/settings/whatsapp',
+    label: 'WhatsApp',
+    action: 'whatsapp.view',
+    icon: PhoneIcon,
   },
   { href: '/app/settings/team', label: 'Team', action: 'members.view', icon: ContactsIcon },
 ];
