@@ -9,6 +9,9 @@ const POLL_MS = 1000;
 const REVALIDATE_MS = 30_000;
 const HEARTBEAT_MS = 25_000;
 const MAX_STREAM_MS = 15 * 60_000;
+/** 5g-S05: open streams per user in this process (shared limits arrive with Redis). */
+const MAX_STREAMS_PER_USER = 3;
+const openStreams = new Map<string, number>();
 
 /**
  * Inbox realtime stream (ADR-005, INBOX-002, LLD §11): Server-Sent Events. Opened only after the
@@ -27,6 +30,18 @@ export async function GET(req: Request): Promise<Response> {
   } catch {
     return new Response('Forbidden', { status: 403 });
   }
+  const userId = first.session.userId;
+  const open = openStreams.get(userId) ?? 0;
+  if (open >= MAX_STREAMS_PER_USER) return new Response('Too many open streams', { status: 429 });
+  openStreams.set(userId, open + 1);
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    const n = (openStreams.get(userId) ?? 1) - 1;
+    if (n <= 0) openStreams.delete(userId);
+    else openStreams.set(userId, n);
+  };
   const lastEventId = req.headers.get('last-event-id');
   let cursor: string | null =
     lastEventId && /^[0-9a-f]{24}$/.test(lastEventId) ? lastEventId : null;
@@ -53,7 +68,7 @@ export async function GET(req: Request): Promise<Response> {
         try {
           if (Date.now() - lastCheck > REVALIDATE_MS) {
             lastCheck = Date.now();
-            const again = await getRequestContext();
+            const again = await getRequestContext({ touch: false });
             if (again.kind !== 'ready') break;
             ctx = again.ctx;
           }
@@ -73,11 +88,15 @@ export async function GET(req: Request): Promise<Response> {
         }
         await new Promise((r) => setTimeout(r, POLL_MS));
       }
+      release();
       try {
         controller.close();
       } catch {
         // already closed
       }
+    },
+    cancel() {
+      release();
     },
   });
   return new Response(stream, {

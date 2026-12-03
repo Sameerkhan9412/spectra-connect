@@ -247,8 +247,11 @@ function parseChange(
       const contact = v.data.contacts?.[0];
       const events: NormalizedEvent[] = [];
       for (const m of v.data.messages ?? []) {
-        const from = m.from ?? contact?.wa_id;
-        const bsuid = m.from_user_id ?? contact?.user_id;
+        // 5g-S10: identifiers are validated before they reach storage (bad ones are dropped).
+        const rawFrom = m.from ?? contact?.wa_id;
+        const rawBsuid = m.from_user_id ?? contact?.user_id;
+        const from = rawFrom && /^\d{8,15}$/.test(rawFrom) ? rawFrom : undefined;
+        const bsuid = rawBsuid && /^[A-Za-z0-9._:-]{1,128}$/.test(rawBsuid) ? rawBsuid : undefined;
         events.push({
           kind: 'inbound_message',
           dedupKey: `meta:in:${m.id}`,

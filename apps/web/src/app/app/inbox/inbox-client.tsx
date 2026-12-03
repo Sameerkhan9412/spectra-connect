@@ -87,13 +87,31 @@ export function InboxClient({
   useEffect(() => {
     let es: EventSource | null = null;
     let poll: ReturnType<typeof setInterval> | null = null;
-    const onEvent = () => {
+    // 5g-S05: events are coalesced (one refetch at a time, at most every 500 ms); the open
+    // conversation is refetched only when an event concerns it.
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let convDirty = false;
+    const flush = () => {
+      timer = null;
       void refreshList();
-      void refreshConv();
+      if (convDirty) {
+        convDirty = false;
+        void refreshConv();
+      }
+    };
+    const onEvent = (e?: MessageEvent<string>) => {
+      try {
+        const data = e ? (JSON.parse(e.data) as { conversationId?: string | null }) : null;
+        if (!data || !data.conversationId || data.conversationId === selectedRef.current)
+          convDirty = true;
+      } catch {
+        convDirty = true;
+      }
+      timer ??= setTimeout(flush, 500);
     };
     // EventSource reconnects by itself; the status line follows its open/error events.
     es = new EventSource('/api/realtime');
-    es.addEventListener('inbox', onEvent);
+    es.addEventListener('inbox', (e) => onEvent(e));
     es.onopen = () => setLive('live');
     es.onerror = () => setLive('reconnecting');
     // Fallback polling (UX 5.4) while the stream is down.
@@ -103,6 +121,7 @@ export function InboxClient({
     return () => {
       es?.close();
       if (poll) clearInterval(poll);
+      if (timer) clearTimeout(timer);
     };
   }, [refreshList, refreshConv]);
 

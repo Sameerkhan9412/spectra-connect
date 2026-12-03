@@ -232,11 +232,29 @@ export async function lateSettleInTxn(
   if (r.line.status !== 'released') return false;
   const version = await deps.billing.PricingVersion.findById(r.line.pricingVersionId).lean();
   if (!version) throw new AppError('INTERNAL', 'Snapshot pricing version missing');
-  const p = priceFromVersion(
-    version,
-    providerCategory ?? r.line.category,
-    r.line.market,
-  ).pricePaise;
+  // 5g-B07: no rate for the billed category → charge the line's category and open a case.
+  let p: bigint;
+  try {
+    p = priceFromVersion(version, providerCategory ?? r.line.category, r.line.market).pricePaise;
+  } catch (err) {
+    if (!(err instanceof AppError) || err.details?.reason !== 'no_price') throw err;
+    p = priceFromVersion(version, r.line.category, r.line.market).pricePaise;
+    await openCase(
+      deps,
+      {
+        kind: 'settle_category_unpriced',
+        dedupKey: `settle_category_unpriced:${messageId}`,
+        organizationId,
+        refs: {
+          reservationId: r._id.toString(),
+          category: providerCategory ?? '',
+          market: r.line.market,
+        },
+        openedBy: 'billing-settlement',
+      },
+      session,
+    );
+  }
   if (p === 0n) return false;
   const wallet = await loadWallet(deps, organizationId, session);
   await postInTxn(deps, session, wallet, [{ type: 'SETTLE', price: p, line: 0n }], {
@@ -345,6 +363,10 @@ export async function expireReservationLines(deps: BillingDeps, limit = 200) {
             },
             { dueBy: now },
           );
+          if (ok && r.ref.kind === 'message' && deps.onLineExpired) {
+            // 5g-B06: the message follows its line (SM-002: unknown → failed_unreconciled).
+            await deps.onLineExpired(session, r.organizationId, r.ref.id, pending);
+          }
           if (ok) {
             await openCase(
               deps,

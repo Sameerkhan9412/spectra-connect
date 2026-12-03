@@ -553,7 +553,8 @@ export async function eraseContact(deps: ContactsDeps, args: { contactId: string
     await deps.contacts.Contact.updateOne(
       { _id: id, organizationId: tenant.organizationId },
       {
-        $unset: { phoneE164: '', name: '', email: '', language: '', lastInboundAt: '' },
+        // 5g-S01: the WhatsApp user ID goes too (a later message must not reattach to this record).
+        $unset: { phoneE164: '', name: '', email: '', language: '', lastInboundAt: '', bsuid: '' },
         $set: { customFields: {}, tags: [], groupIds: [], erasedAt: now, consent: ALL_OPTED_OUT },
         $inc: { version: 1 },
       },
@@ -577,7 +578,8 @@ export async function eraseContact(deps: ContactsDeps, args: { contactId: string
     }
     // Other stores (stored webhooks, prepared export files) are cleaned by a propagation job
     // queued in this transaction (DATA_MODEL §7, PRIV-006; 5d review 5d-03).
-    if (deps.outbox && doc.phoneHash) {
+    if (deps.outbox) {
+      // 5g-S01: always propagated (BSUID-only contacts too).
       await enqueue(
         deps.outbox,
         session,
@@ -587,7 +589,8 @@ export async function eraseContact(deps: ContactsDeps, args: { contactId: string
           dedupKey: `erasure:${args.contactId}`,
           payload: {
             organizationId: tenant.organizationId.toString(),
-            phoneHash: doc.phoneHash,
+            ...(doc.phoneHash ? { phoneHash: doc.phoneHash } : {}),
+            ...(doc.bsuid ? { bsuidHash: phoneHash(deps.tokenKey, `bsuid:${doc.bsuid}`) } : {}),
             contactId: args.contactId,
           },
         },

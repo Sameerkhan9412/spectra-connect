@@ -108,8 +108,14 @@ export class MockWhatsAppProvider implements WhatsAppProvider {
     };
   }
 
-  sendText(_acc: ProviderAccountRef, to: string, body: string): Promise<SendResult> {
-    return Promise.resolve(this.send(to, `text:${body}`));
+  sendText(
+    _acc: ProviderAccountRef,
+    to: string,
+    body: string,
+    callbackData?: string,
+  ): Promise<SendResult> {
+    // 5g-B04: the callback data (our message ID) makes the provider ID unique per message.
+    return Promise.resolve(this.send(to, `text:${body}:${callbackData ?? ''}`));
   }
 
   sendTemplate(

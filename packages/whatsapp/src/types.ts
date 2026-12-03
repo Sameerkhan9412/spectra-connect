@@ -147,7 +147,13 @@ export type NormalizedEvent =
 /** The adapter contract (WA-001). Webhook verification and parsing live in `meta-webhook.ts`. */
 export interface WhatsAppProvider {
   readonly name: ProviderName;
-  sendText(acc: ProviderAccountRef, to: string, body: string): Promise<SendResult>;
+  /** `callbackData` is echoed in status webhooks (biz_opaque_callback_data [VERIFY]). */
+  sendText(
+    acc: ProviderAccountRef,
+    to: string,
+    body: string,
+    callbackData?: string,
+  ): Promise<SendResult>;
   sendTemplate(
     acc: ProviderAccountRef,
     to: string,

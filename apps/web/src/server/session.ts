@@ -32,7 +32,11 @@ export interface SessionInfo {
 }
 
 /** Reads and validates the Better Auth session; enforces idle and absolute limits. */
-export async function getSessionInfo(): Promise<SessionInfo | null> {
+/**
+ * `touch: false` checks the session without counting it as activity (5g-S06: an open realtime
+ * stream must not keep an idle session alive).
+ */
+export async function getSessionInfo(opts: { touch?: boolean } = {}): Promise<SessionInfo | null> {
   const rt = await getRuntime();
   const h = await headers();
   const result = await rt.auth.api.getSession({ headers: h });
@@ -55,7 +59,7 @@ export async function getSessionInfo(): Promise<SessionInfo | null> {
     return null;
   }
   // Track activity at most once a minute to limit writes.
-  if (!state || now - lastSeen > 60_000) {
+  if (opts.touch !== false && (!state || now - lastSeen > 60_000)) {
     await states.updateOne(
       { sessionId: session.id },
       { $set: { userId: user.id, lastSeenAt: new Date(now) } },
@@ -97,8 +101,8 @@ export type ContextResult =
  * Builds the server-side request context (LLD §2, TEN-002): user from the session, active
  * organization from server-side session state (never from the client), validated membership.
  */
-export async function getRequestContext(): Promise<ContextResult> {
-  const session = await getSessionInfo();
+export async function getRequestContext(opts: { touch?: boolean } = {}): Promise<ContextResult> {
+  const session = await getSessionInfo(opts);
   if (!session) return { kind: 'anonymous' };
   const rt = await getRuntime();
   const h = await headers();

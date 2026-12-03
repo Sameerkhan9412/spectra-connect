@@ -44,6 +44,13 @@ export interface BillingDeps {
   box: SecretBox;
   now: () => Date;
   config: BillingConfig;
+  /** Called inside the expiry transaction when a single-send line is released by deadline. */
+  onLineExpired?: (
+    session: ClientSession,
+    organizationId: Types.ObjectId,
+    messageId: string,
+    wasUnknown: boolean,
+  ) => Promise<void>;
   log?: {
     warn(obj: object, msg: string): void;
     info(obj: object, msg: string): void;

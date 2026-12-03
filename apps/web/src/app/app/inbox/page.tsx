@@ -43,7 +43,10 @@ export default async function InboxPage() {
       initial={list}
       me={r.session.userId}
       agents={agents.map((a) => ({ id: a.userId, name: names[a.userId] ?? 'Member' }))}
-      canSimulate={rt.config.WHATSAPP_PROVIDER === 'mock' && rt.config.APP_ENV !== 'production'}
+      canSimulate={
+        rt.config.WHATSAPP_PROVIDER === 'mock' &&
+        (rt.config.APP_ENV === 'development' || rt.config.APP_ENV === 'test')
+      }
     />
   );
 }

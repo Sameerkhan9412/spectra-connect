@@ -94,7 +94,7 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
     // ------------------------------------------------------------------ inbox (5g)
     'inbox.send': async (p, ev) => {
       if (!deps.inbox) throw new PermanentJobError('inbox is not configured in this process');
-      await runSingleSend(deps.inbox, orgOf(p), str(p, 'messageId'), corr(ev));
+      await runSingleSend(deps.inbox, orgOf(p), str(p, 'messageId'), corr(ev), ev.attempts);
     },
 
     // ------------------------------------------------------------------ campaigns (5f)
@@ -269,10 +269,12 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
      */
     'erasure.propagate': async (p, ev) => {
       const org = orgOf(p);
-      const hash = str(p, 'phoneHash');
+      const hashes = [p.phoneHash, p.bsuidHash].filter(
+        (h): h is string => typeof h === 'string' && h.length > 0,
+      );
       const now = deps.wa.now();
       await deps.wa.wa.WebhookEvent.updateMany(
-        { contactRefs: hash },
+        { contactRefs: trusted({ $in: hashes }) },
         {
           $set: {
             payloadEnc: deps.wa.box.encrypt('{"object":"whatsapp_business_account","entry":[]}'),
@@ -304,10 +306,30 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
               { organizationId: org, contactId },
               { $set: { 'recipient.phoneE164': 'erased', variables: [] }, $inc: { version: 1 } },
             );
+            // 5g-S01: inbox texts, captions, media refs and the WhatsApp user ID go as well.
             await cdeps.campaigns.Message.updateMany(
               { organizationId: org, contactId },
-              { $set: { 'recipient.phoneE164': 'erased', params: [] }, $inc: { version: 1 } },
+              {
+                $set: { 'recipient.phoneE164': 'erased', params: [] },
+                $unset: { body: '', mediaId: '', 'recipient.bsuid': '' },
+                $inc: { version: 1 },
+              },
             );
+            if (deps.inbox) {
+              const convs = await deps.inbox.inbox.Conversation.find(
+                { organizationId: org, contactId },
+                { _id: 1 },
+              ).lean();
+              const ids = convs.map((c) => c._id);
+              await deps.inbox.inbox.Conversation.updateMany(
+                { organizationId: org, contactId },
+                { $unset: { lastPreview: '' }, $inc: { version: 1 } },
+              );
+              await deps.inbox.inbox.InboxNote.deleteMany({
+                organizationId: org,
+                conversationId: trusted({ $in: ids }) as unknown as Types.ObjectId,
+              });
+            }
           },
         );
       }

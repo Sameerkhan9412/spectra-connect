@@ -10,18 +10,23 @@ import {
   signMetaBody,
 } from '@spectra/whatsapp';
 import { randomBytes } from 'node:crypto';
-import type { Types, Connection } from 'mongoose';
+import { Types, type Connection } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Role } from '../authz/roles';
 import { mockPaymentEmitter, mongoMockPaymentStore, simulateMockCheckout } from '../billing/mock';
 import { registerBillingModels, type BillingModels } from '../billing/models';
 import { createRechargeOrder, createSubscriptionOrder } from '../billing/payments';
-import { seedSyntheticPricing } from '../billing/pricing';
+import {
+  createPricingVersion,
+  seedSyntheticPricing,
+  verifyPricingVersion,
+} from '../billing/pricing';
+import { expireReservationLines } from '../billing/reservations';
 import { reconcileWallet } from '../billing/reconcile';
 import { balancesOf, type BillingDeps } from '../billing/wallet';
 import { createCampaignDeps } from '../campaigns/factory';
 import { registerContactModels } from '../contacts/models';
-import { recordOptIn, type ContactsDeps } from '../contacts/service';
+import { createContact, eraseContact, recordOptIn, type ContactsDeps } from '../contacts/service';
 import { runWithContext, systemTenantContext, type RequestContext } from '../context';
 import { createJobHandlers } from '../jobs/handlers';
 import { registerOutboxModel, runDueEvents, type OutboxModel } from '../jobs/outbox';
@@ -46,6 +51,7 @@ import {
   eventsSince,
   getConversation,
   listConversations,
+  runSingleSend,
   sendReply,
   sendTemplate,
   setConversationStatus,
@@ -127,7 +133,7 @@ beforeAll(async () => {
   };
   const c = createCampaignDeps(waDeps, billing);
   c.mockStatusDelayMs = 0;
-  deps = createInboxDeps(waDeps, c);
+  deps = createInboxDeps(waDeps, c, { allowSimulation: true });
   await conn.syncIndexes();
   onCrossTenantAccess(() => undefined);
 });
@@ -496,5 +502,249 @@ describe('inbox (INBOX-001…009, MSG-001/006/009, BILL-029)', () => {
     expect(
       (await as('o6', a.org, () => eventsSince(deps, '000000000000000000000000'))).length,
     ).toBeGreaterThan(0);
+  });
+});
+
+/** Regression tests for the 5g independent reviews (billing integrity 5g-B*, security 5g-S*). */
+describe('5g review regressions', () => {
+  const sysq = <T>(org: Types.ObjectId, fn: () => Promise<T>) =>
+    runWithContext(systemTenantContext('t', org, 't'), fn);
+  const admin: RequestContext = {
+    actor: {
+      kind: 'platform_admin',
+      userId: 'super-1',
+      sessionId: 'adm',
+      mfaVerified: true,
+      reauthAt: new Date('2026-12-03T10:00:00Z'),
+    },
+    correlationId: 'adm',
+  };
+
+  it('5g-B01/B02: plan prices apply to replies; a retried template send stays one message', async () => {
+    const { org, ids, templateId } = await readyOrg('r1');
+    const { id: pv } = await runWithContext(admin, () =>
+      createPricingVersion(billing, {
+        scope: { kind: 'plan', refId: 'standard' },
+        effectiveFrom: '2026-12-01T00:00:00Z',
+        rates: [
+          {
+            category: 'service',
+            market: 'IN',
+            sourceCurrency: 'INR',
+            sourceAmount: '0.50',
+            fxRate: '1',
+          },
+          {
+            category: 'utility',
+            market: 'IN',
+            sourceCurrency: 'INR',
+            sourceAmount: '0.30',
+            fxRate: '1',
+          },
+        ],
+        markup: { type: 'bps', bps: 0 },
+        synthetic: true,
+      }),
+    );
+    await runWithContext(admin, () => verifyPricingVersion(billing, { id: pv }));
+    await inbound(ids, '919876543230', 'hi');
+    const id = (await as('r1', org, () => listConversations(deps, {}))).conversations[0]!.id;
+    await as('r1', org, () =>
+      sendReply(deps, { conversationId: id, text: 'Hello', clientRequestKey: key() }),
+    );
+    await drain();
+    expect((await wallet(org)).available).toBe(50_000n - 50n);
+    // Template to a contact with no inbound yet, then the customer writes, then a retry.
+    const { contactId } = await as('r1', org, () =>
+      createContact(contacts, { phone: '+919876543231', name: 'Retry' }),
+    );
+    await as('r1', org, () =>
+      recordOptIn(contacts, {
+        contactId,
+        data: { scopes: ['utility'], source: 'manual', evidenceNote: 'Form' },
+      }),
+    );
+    const k = key();
+    await as('r1', org, () =>
+      sendTemplate(deps, { contactId, templateId, params: ['A'], clientRequestKey: k }),
+    );
+    await inbound(ids, '919876543231', 'thanks');
+    const again = await as('r1', org, () =>
+      sendTemplate(deps, { contactId, templateId, params: ['A'], clientRequestKey: k }),
+    );
+    expect(again.duplicate).toBe(true);
+    expect(
+      await sysq(org, () =>
+        deps.c.campaigns.Message.countDocuments({
+          organizationId: org,
+          contactId: new Types.ObjectId(contactId),
+          direction: 'out',
+        }),
+      ),
+    ).toBe(1);
+  });
+
+  it('5g-B05/B06: throttled sends release before dead-lettering; expired unknown sends end as not confirmed', async () => {
+    const { org, ids } = await readyOrg('r2');
+    await inbound(ids, '919876540429', 'hi'); // throttling scenario
+    const id = (await as('r2', org, () => listConversations(deps, {}))).conversations[0]!.id;
+    const { messageId } = await as('r2', org, () =>
+      sendReply(deps, { conversationId: id, text: 'Hello', clientRequestKey: key() }),
+    );
+    await runSingleSend(deps, org, messageId, 't', 7);
+    const m = (await sysq(org, () =>
+      deps.c.campaigns.Message.findOne({
+        _id: new Types.ObjectId(messageId),
+        organizationId: org,
+      }).lean(),
+    ))!;
+    expect(m.status).toBe('failed');
+    expect((await wallet(org)).reserved).toBe(0n);
+    // An unknown outcome whose window expires.
+    await inbound(ids, '919876543240', 'hi');
+    const id2 = (await as('r2', org, () => listConversations(deps, {}))).conversations.find((c) =>
+      c.contactLabel.endsWith('3240'),
+    )!.id;
+    const sent = await as('r2', org, () =>
+      sendReply(deps, { conversationId: id2, text: 'Hello', clientRequestKey: key() }),
+    );
+    const m2 = (await sysq(org, () =>
+      deps.c.campaigns.Message.findOne({
+        _id: new Types.ObjectId(sent.messageId),
+        organizationId: org,
+      }).lean(),
+    ))!;
+    await deps.c.campaigns.Message.collection.updateOne(
+      { _id: m2._id },
+      { $set: { status: 'unknown' } },
+    );
+    await billingModels.Reservation.collection.updateOne(
+      { _id: m2.billing!.reservationId! },
+      {
+        $set: {
+          'line.status': 'pending_reconciliation',
+          'line.deadlineAt': new Date(clock.getTime() - 1000),
+          pendingReconciliationPaise: 10n,
+        },
+      },
+    );
+    await expireReservationLines(billing);
+    const m3 = (await sysq(org, () =>
+      deps.c.campaigns.Message.findOne({
+        _id: new Types.ObjectId(sent.messageId),
+        organizationId: org,
+      }).lean(),
+    ))!;
+    expect(m3.status).toBe('failed_unreconciled');
+    expect(m3.billing!.settlementState).toBe('released');
+  });
+
+  it('5g-S01: erasure removes inbox texts, notes, previews and the WhatsApp user ID', async () => {
+    const { org, ids } = await readyOrg('r3');
+    await inbound(ids, '919876543250', 'My address is 12 MG Road', {
+      from_user_id: 'BSUID.erase1',
+    });
+    const conv = (await as('r3', org, () => listConversations(deps, {}))).conversations[0]!;
+    await as('r3', org, () =>
+      sendReply(deps, { conversationId: conv.id, text: 'Noted, thanks', clientRequestKey: key() }),
+    );
+    await as('r3', org, () =>
+      addNote(deps, { conversationId: conv.id, body: 'Lives near the station' }),
+    );
+    await drain();
+    const v = await as('r3', org, () => getConversation(deps, conv.id));
+    await as('r3', org, () => eraseContact(contacts, { contactId: v.contact!.id }));
+    await drain();
+    const msgs = await sysq(org, () =>
+      deps.c.campaigns.Message.find({ organizationId: org }).lean(),
+    );
+    expect(msgs.every((m) => m.body === undefined && m.recipient.bsuid === undefined)).toBe(true);
+    expect(
+      await sysq(org, () => deps.inbox.InboxNote.countDocuments({ organizationId: org })),
+    ).toBe(0);
+    const cv = await sysq(org, () =>
+      deps.inbox.Conversation.findOne({ organizationId: org }).lean(),
+    );
+    expect(cv!.lastPreview).toBeUndefined();
+    const ct = await sysq(org, () =>
+      contacts.contacts.Contact.findOne({ organizationId: org }).lean(),
+    );
+    expect(ct!.bsuid).toBeUndefined();
+  });
+
+  it('5g-S02/S03/S08: a phone already owned by another contact never poisons the webhook; STOP still applies; strict self-assign', async () => {
+    const { org, ids, templateId } = await readyOrg('r4');
+    await addMember(org, 'r4', 'supA', 'support_agent');
+    await addMember(org, 'r4', 'supB', 'support_agent');
+    const { contactId: y } = await as('r4', org, () =>
+      createContact(contacts, { phone: '+919876543260', name: 'Imported' }),
+    );
+    // BSUID-only first message creates X.
+    const p = metaInboundTextPayload({
+      wabaId: ids.wabaId,
+      phoneNumberId: ids.phoneNumberId,
+      from: '919876543260',
+      id: 'wamid.C1',
+      text: 'hello',
+      at: clock,
+    }) as {
+      entry: {
+        changes: {
+          value: { messages: Record<string, unknown>[]; contacts: Record<string, unknown>[] };
+        }[];
+      }[];
+    };
+    const val = p.entry[0]!.changes[0]!.value;
+    delete val.messages[0]!.from;
+    val.messages[0]!.from_user_id = 'BSUID.twin';
+    val.contacts[0] = { user_id: 'BSUID.twin', profile: { name: 'Twin' } };
+    let b = Buffer.from(JSON.stringify(p));
+    await ingestMetaWebhook(waDeps, b, signMetaBody(b, APP_SECRET));
+    await drain();
+    // Templates are refused for the BSUID-only contact (5g-S03).
+    const x = (await as('r4', org, () => listConversations(deps, {}))).conversations[0]!;
+    const xv = await as('r4', org, () => getConversation(deps, x.id));
+    expect(
+      await code(
+        as('r4', org, () =>
+          sendTemplate(deps, {
+            contactId: xv.contact!.id,
+            templateId,
+            params: ['A'],
+            clientRequestKey: key(),
+          }),
+        ),
+      ),
+    ).toBe('CONSENT_MISSING');
+    // Now both identifiers arrive with STOP: no merge into the phone owner, no failure, opt-out applied.
+    val.messages[0]!.id = 'wamid.C2';
+    val.messages[0]!.from = '919876543260';
+    (val.messages[0]!.text as { body: string }).body = 'STOP';
+    val.contacts[0] = { wa_id: '919876543260', user_id: 'BSUID.twin', profile: { name: 'Twin' } };
+    b = Buffer.from(JSON.stringify(p));
+    await ingestMetaWebhook(waDeps, b, signMetaBody(b, APP_SECRET));
+    await drain();
+    const ev = await wa.WebhookEvent.findOne({ source: 'meta' }).sort({ receivedAt: -1 }).lean();
+    expect(ev!.status).toBe('processed');
+    const yDoc = await sysq(org, () =>
+      contacts.contacts.Contact.findOne({ _id: new Types.ObjectId(y), organizationId: org }).lean(),
+    );
+    expect(yDoc!.consent.marketing).toBe('opted_out');
+    // Strict self-assignment (5g-S08).
+    await as('supA', org, () =>
+      assignConversation(deps, { conversationId: x.id, assigneeId: 'supA' }),
+    );
+    expect(
+      await code(
+        as('supB', org, () =>
+          assignConversation(deps, { conversationId: x.id, assigneeId: 'supB' }),
+        ),
+      ),
+    ).toBe('FORBIDDEN');
+    expect(
+      await code(
+        as('supB', org, () => assignConversation(deps, { conversationId: x.id, assigneeId: null })),
+      ),
+    ).toBe('FORBIDDEN');
   });
 });

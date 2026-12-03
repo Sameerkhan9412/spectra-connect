@@ -435,6 +435,7 @@ function messageSchema() {
   s.index({ 'dispatch.callbackData': 1 });
   s.index({ organizationId: 1, 'origin.refId': 1, status: 1 });
   s.index({ organizationId: 1, contactId: 1, numberId: 1, createdAt: -1 }); // threads (5g)
+  s.index({ organizationId: 1, conversationId: 1, direction: 1, providerAt: 1 }); // unread (5g-S04)
   s.index(
     { organizationId: 1, 'billing.settlementState': 1 },
     { partialFilterExpression: { 'billing.settlementState': 'pending' } },

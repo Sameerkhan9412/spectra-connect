@@ -182,7 +182,9 @@ async function createRuntime(): Promise<Runtime> {
   };
 
   const campaigns = createCampaignDeps(whatsapp, billing);
-  const inbox = createInboxDeps(whatsapp, campaigns);
+  const inbox = createInboxDeps(whatsapp, campaigns, {
+    allowSimulation: config.APP_ENV === 'development' || config.APP_ENV === 'test',
+  });
   if (config.APP_ENV !== 'production') await conn.syncIndexes();
   await db.collection('session_state').createIndex({ sessionId: 1 }, { unique: true });
   // Development fixtures: the provisional R1 plan and clearly synthetic message prices (only

@@ -38,6 +38,7 @@ import {
   type RequestContext,
 } from '../context';
 import { enqueue, PermanentJobError } from '../jobs/outbox';
+import { openCase } from '../billing/cases';
 import { ingestMetaWebhook } from '../whatsapp/webhooks';
 import type { WhatsAppDeps } from '../whatsapp/service';
 import type { ConversationDoc, InboxModels } from './models';
@@ -53,9 +54,13 @@ export interface InboxDeps {
   inbox: InboxModels;
   /** Used only by the mock "simulate a customer message" helper. */
   wa?: WhatsAppDeps;
+  /** 5g-S11: simulation is allowed only in development and test environments. */
+  allowSimulation?: boolean;
 }
 
 export const SERVICE_WINDOW_MS = 24 * 3600 * 1000; // MSG-001, PROVIDER_FACTS M1 (configuration)
+/** Below the outbox's dead-letter limit (8): the last retryable attempt fails and releases. */
+const MAX_SEND_ATTEMPTS = 7;
 const PAGE = 30;
 
 function parse<T>(schema: z.ZodType<T>, input: unknown): T {
@@ -157,8 +162,29 @@ export async function applyInboundMessageInTxn(
     const merge: Record<string, unknown> = {};
     if (change.bsuid && !contact.bsuid) merge.bsuid = change.bsuid;
     if (phone && !contact.phoneE164 && !contact.erasedAt) {
-      merge.phoneE164 = phone;
-      merge.phoneHash = hash;
+      // 5g-S02: another contact already has this phone (e.g. imported earlier): never write a
+      // conflicting phone; record the conflict for a manual merge instead.
+      const twin = await C.findOne(
+        { organizationId: org, phoneE164: phone },
+        { _id: 1 },
+        { session },
+      ).lean();
+      if (twin) {
+        await recordAudit(
+          deps.c.core,
+          ctx,
+          {
+            action: 'contact.identity_conflict',
+            target: { kind: 'contact', id: contact._id.toString() },
+            diff: { otherContactId: twin._id.toString() },
+          },
+          session,
+          now,
+        );
+      } else {
+        merge.phoneE164 = phone;
+        merge.phoneHash = hash;
+      }
     }
     if (Object.keys(merge).length) {
       await C.updateOne(
@@ -561,7 +587,10 @@ async function queueSend(
   },
 ) {
   const now = deps.c.now();
-  const idempotencyKey = `${a.originKind}:${a.key}`;
+  // 5g-B02/S09: the key depends only on the user and their request, never on conversation state.
+  const idempotencyKey = `send:${a.userId}:${a.key}`;
+  // 5g-B01: plan-scoped prices apply, exactly as in the estimate shown to the user.
+  const sub = await findLiveSubscription(deps.c.billing, a.org);
   const prior = await deps.c.campaigns.Message.findOne({
     organizationId: a.org,
     idempotencyKey,
@@ -576,6 +605,7 @@ async function queueSend(
         category: a.category,
         market: a.contact.phoneE164 ? marketOf(a.contact.phoneE164) : 'OTHER',
         idempotencyKey: `msg:${id.toString()}`,
+        ...(sub ? { planCode: sub.planCode } : {}),
       });
       const res = await deps.c.billing.billing.Reservation.findOne(
         { _id: reserved.reservationId, organizationId: a.org },
@@ -736,6 +766,8 @@ export async function templateOptions(deps: InboxDeps, contactId: string) {
           else if (ex === 'suppressed') reason = 'This contact is suppressed';
           else if (ex === 'no_consent') reason = `No ${consentScope(category)} consent recorded`;
           else if (ex === 'erased') reason = 'This contact was erased';
+          else if (ex === 'no_phone') reason = 'Templates need a phone number for this contact';
+          else if (ex) reason = 'This contact cannot receive templates';
         }
         const price = await priceFor(deps, org, contact, category);
         if (!reason && !price) reason = 'No price is configured for this message type';
@@ -758,16 +790,10 @@ export async function templateOptions(deps: InboxDeps, contactId: string) {
 /** BR-028 §4.1 for one contact that may be BSUID-only (no phone validity check). */
 function consentReason(contact: ContactDoc, suppressed: boolean, category: string) {
   if (contact.erasedAt) return 'erased';
-  if (!contact.phoneE164 && !contact.bsuid) return 'invalid_number';
-  if (contact.phoneE164) {
-    const r = exclusionFor(contact, suppressed, category);
-    if (r) return r;
-  }
-  if (suppressed) return 'suppressed';
-  const state = contact.consent?.[consentScope(category)];
-  if (state === 'opted_out') return 'opted_out';
-  if (state !== 'opted_in') return 'no_consent';
-  return null;
+  // 5g-S03: opt-out signals are tied to phone numbers today, so business-initiated templates
+  // need a phone (BSUID-only contacts can still get replies inside a window they opened).
+  if (!contact.phoneE164) return 'no_phone';
+  return exclusionFor(contact, suppressed, category);
 }
 
 async function loadContactForSend(deps: InboxDeps, ctx: RequestContext, contactId: string) {
@@ -838,6 +864,8 @@ export async function sendTemplate(deps: InboxDeps, input: unknown) {
   );
   if (ex === 'opted_out' || ex === 'suppressed')
     throw new AppError('CONTACT_OPTED_OUT', 'This contact opted out of these messages');
+  if (ex === 'no_phone')
+    throw new AppError('CONSENT_MISSING', 'Templates need a phone number for this contact');
   if (ex)
     throw new AppError(
       'CONSENT_MISSING',
@@ -922,6 +950,7 @@ export async function runSingleSend(
   org: Types.ObjectId,
   messageId: string,
   correlationId: string,
+  attempt = 1,
 ) {
   if (!Types.ObjectId.isValid(messageId)) throw new PermanentJobError('bad message id');
   const ctx = systemTenantContext('inbox-send', org, correlationId);
@@ -945,6 +974,28 @@ export async function runSingleSend(
     if (blocker) {
       await failAndRelease(deps, ctx, org, msg._id, resId, `blocked:${blocker.reason}`);
       return;
+    }
+    // 5g-S07: consent and the service window are checked again right before sending.
+    if (msg.type === 'template' && msg.templateRef) {
+      const suppressed = await suppressedHashes(deps.c, org, [contact!]);
+      const why = consentReason(
+        contact!,
+        !!contact!.phoneHash && suppressed.has(contact!.phoneHash),
+        msg.templateRef.category,
+      );
+      if (why) {
+        await failAndRelease(deps, ctx, org, msg._id, resId, `blocked:${why}`);
+        return;
+      }
+    } else if (msg.conversationId) {
+      const cv = await deps.inbox.Conversation.findOne({
+        _id: msg.conversationId,
+        organizationId: org,
+      }).lean();
+      if (!windowState(cv, deps.c.now()).open) {
+        await failAndRelease(deps, ctx, org, msg._id, resId, 'blocked:window_closed');
+        return;
+      }
     }
     const now = deps.c.now();
     const claimed = await deps.c.campaigns.Message.updateOne(
@@ -982,17 +1033,35 @@ export async function runSingleSend(
               msg.params,
               msg.dispatch.callbackData,
             )
-          : await deps.c.provider.sendText(accRef, to, msg.body ?? '');
+          : await deps.c.provider.sendText(accRef, to, msg.body ?? '', msg.dispatch.callbackData);
     } catch {
       result = { kind: 'ambiguous', reason: 'adapter error' };
     }
     const at = deps.c.now();
     if (result.kind === 'accepted') {
+      // 5g-B03/B04: the provider message ID is persisted on its own first (even if the message
+      // moved on meanwhile), so status webhooks always correlate; a duplicate ID is a case, not
+      // a retry loop that would turn an accepted send into "unknown".
+      try {
+        await deps.c.campaigns.Message.updateOne(
+          { _id: msg._id, organizationId: org, providerMessageId: trusted({ $exists: false }) },
+          { $set: { providerMessageId: result.providerMessageId } },
+        );
+      } catch (err) {
+        if (!isDuplicateKeyError(err)) throw err;
+        await openCase(deps.c.billing, {
+          kind: 'duplicate_provider_message_id',
+          dedupKey: `duplicate_provider_message_id:${msg._id.toString()}`,
+          organizationId: org,
+          refs: { messageId: msg._id.toString() },
+          openedBy: 'inbox-send',
+        });
+      }
       await moneyTxn(deps.c.billing, async (session) => {
         await deps.c.campaigns.Message.updateOne(
           { _id: msg._id, organizationId: org, status: 'queued' },
           {
-            $set: { status: 'submitted', providerMessageId: result.providerMessageId },
+            $set: { status: 'submitted' },
             $push: { statusHistory: { status: 'submitted', at } },
             $inc: { version: 1 },
           },
@@ -1021,6 +1090,11 @@ export async function runSingleSend(
         providerMessageId: result.providerMessageId,
       });
     } else if (result.kind === 'not_accepted' && result.retryable) {
+      if (attempt >= MAX_SEND_ATTEMPTS) {
+        // 5g-B05: give up before the job dead-letters, so the reservation is returned now.
+        await failAndRelease(deps, ctx, org, msg._id, resId, `throttled:${result.code}`);
+        return;
+      }
       await deps.c.campaigns.Message.updateOne(
         { _id: msg._id, organizationId: org, status: 'queued' },
         { $unset: { 'dispatch.attemptAt': '' } },
@@ -1121,9 +1195,10 @@ export async function assignConversation(deps: InboxDeps, input: unknown) {
   const cv0 = pre ? await loadConversation(deps, pre.organizationId, d.conversationId) : null;
   const { tenant } = assertCan(ctx, 'inbox.assign_others', {
     constraints: {
+      // 5g-S08: agents take unassigned conversations or release their own, never a colleague's.
       self_assign_only: () =>
-        d.assigneeId === actorId ||
-        (d.assigneeId === null && (!cv0?.assigneeId || cv0.assigneeId === actorId)),
+        (d.assigneeId === actorId && (!cv0?.assigneeId || cv0.assigneeId === actorId)) ||
+        (d.assigneeId === null && cv0?.assigneeId === actorId),
     },
   });
   const cv = cv0!;
@@ -1280,7 +1355,12 @@ export async function eventsSince(deps: InboxDeps, afterId: string | null) {
 export async function simulateCustomerMessage(deps: InboxDeps, input: unknown) {
   const ctx = currentContext();
   const { tenant } = assertCan(ctx, 'inbox.reply');
-  if (!deps.wa || deps.c.providerName !== 'mock' || deps.c.billing.config.production) {
+  if (
+    !deps.wa ||
+    !deps.allowSimulation ||
+    deps.c.providerName !== 'mock' ||
+    deps.c.billing.config.production
+  ) {
     throw new AppError('FORBIDDEN', 'Only available with the simulated WhatsApp provider');
   }
   const d = parse(

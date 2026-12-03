@@ -1332,13 +1332,29 @@ async function applySingleSendBilling(
   action: 'settle' | 'release' | null,
   providerCategory?: string,
 ) {
-  if (!action || !bill.reservationId) return;
-  const reservation = await deps.billing.billing.Reservation.findOne(
-    { _id: bill.reservationId, organizationId: org },
-    { line: 1 },
-    { session },
-  ).lean();
-  if (!reservation?.line) return;
+  if (!action) return;
+  const reservation = bill.reservationId
+    ? await deps.billing.billing.Reservation.findOne(
+        { _id: bill.reservationId, organizationId: org },
+        { line: 1 },
+        { session },
+      ).lean()
+    : null;
+  if (!reservation?.line || !bill.reservationId) {
+    // 5g-B08: never settle silently without a line; an operator decides.
+    await openCase(
+      deps.billing,
+      {
+        kind: 'settle_without_line',
+        dedupKey: `settle_without_line:${messageId.toString()}`,
+        organizationId: org,
+        refs: { messageId: messageId.toString() },
+        openedBy: 'billing-settlement',
+      },
+      session,
+    );
+    return;
+  }
   if (action === 'release') {
     await applyLineOutcomeInTxn(deps.billing, session, ctx, org, bill.reservationId, {
       kind: 'release',
@@ -1382,6 +1398,7 @@ export async function settlePending(
       const batch = await deps.campaigns.Message.find({
         organizationId: org,
         'billing.settlementState': 'pending',
+        'origin.kind': 'campaign', // 5g-B08: single sends settle in their status transaction
       })
         .limit(SETTLEMENT_BATCH)
         .lean();

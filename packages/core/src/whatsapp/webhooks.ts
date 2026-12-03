@@ -104,11 +104,13 @@ export async function processWebhookEvent(deps: WhatsAppDeps, eventId: string): 
   const contactRefs = [
     ...new Set(
       changes
-        .map((c) =>
+        .flatMap((c) => [
           'from' in c && c.from
             ? phoneHash(deps.contacts.tokenKey, `+${c.from.replace(/\D/g, '')}`)
             : null,
-        )
+          // 5g-S01: BSUID-only senders can be erased too.
+          'bsuid' in c && c.bsuid ? phoneHash(deps.contacts.tokenKey, `bsuid:${c.bsuid}`) : null,
+        ])
         .filter((h): h is string => h !== null),
     ),
   ];
@@ -116,8 +118,20 @@ export async function processWebhookEvent(deps: WhatsAppDeps, eventId: string): 
   const outcome: Record<string, number> = {};
   const orgs = new Set<string>();
   let quarantined = 0;
+  // 5g-S02: one failing change never blocks the others. Applied changes are deduplicated by their
+  // per-change claims, so the retry (the error is rethrown below) re-runs only what failed.
+  let firstError: unknown = null;
   for (const change of changes) {
-    const { result, organizationId } = await processChange(deps, change, correlationId);
+    let processed: Awaited<ReturnType<typeof processChange>>;
+    try {
+      processed = await processChange(deps, change, correlationId);
+    } catch (err) {
+      firstError ??= err;
+      outcome.failed = (outcome.failed ?? 0) + 1;
+      deps.log?.warn({ kind: change.kind, eventId }, 'webhook change failed; will retry');
+      continue;
+    }
+    const { result, organizationId } = processed;
     outcome[result] = (outcome[result] ?? 0) + 1;
     if (organizationId) orgs.add(organizationId.toString());
     if (result === 'quarantined') {
@@ -127,6 +141,10 @@ export async function processWebhookEvent(deps: WhatsAppDeps, eventId: string): 
         'webhook change for an unmapped number or account (quarantined)',
       );
     }
+  }
+  if (firstError) {
+    await deps.wa.WebhookEvent.updateOne({ _id: ev._id }, { $set: { outcome, contactRefs } });
+    throw firstError instanceof Error ? firstError : new Error('webhook change failed');
   }
   const allQuarantined = changes.length > 0 && quarantined === changes.length;
   await deps.wa.WebhookEvent.updateOne(
@@ -199,9 +217,50 @@ async function processChange(
   if (change.kind === 'message_status' && !deps.hooks?.messageStatus) return { result: 'deferred' };
   const mapping = await resolveOrg(deps, change, correlationId);
   if (!mapping) return { result: 'quarantined' };
+  let storageError: unknown = null;
   const { organizationId } = mapping;
   // 5d-05: effects run as webhook-effects, which is not on the cross-tenant allow-list.
   const ctx = systemTenantContext('webhook-effects', organizationId, correlationId);
+  // 5g-S02: message storage commits in its own transaction, so a storage failure can never
+  // take the customer's STOP (applied in the effect transaction below) down with it.
+  let stored: Outcome | null = null;
+  if (change.kind === 'inbound_message' && deps.hooks?.inboundMessage && mapping.numberId) {
+    const hook = deps.hooks.inboundMessage;
+    const numberId = mapping.numberId;
+    try {
+      stored = await runWithContext(ctx, () =>
+        withTxn(
+          deps.conn,
+          async (session): Promise<Outcome> => {
+            try {
+              await deps.wa.WebhookDedup.create(
+                [
+                  {
+                    key: `${organizationId.toString()}:message:${change.dedupKey}`,
+                    at: deps.now(),
+                  },
+                ],
+                { session },
+              );
+            } catch (err) {
+              if (isDuplicateKeyError(err)) return 'duplicate';
+              throw err;
+            }
+            return hook(session, ctx, { organizationId, numberId }, change);
+          },
+          { maxAttempts: 25, baseBackoffMs: 10, maxBackoffMs: 250 },
+        ),
+      );
+    } catch (err) {
+      deps.log?.warn(
+        { kind: change.kind },
+        'inbound message storage failed; consent still applied',
+      );
+      stored = null;
+      // Applied below as a consent signal; the error is surfaced after the effect commits.
+      storageError = err;
+    }
+  }
   const result = await runWithContext(ctx, () =>
     withTxn(
       deps.conn,
@@ -249,24 +308,23 @@ async function processChange(
             if (!(await claim('number'))) return 'duplicate';
             return applyNumberUpdate(deps, session, organizationId, mapping.accountId, change);
           case 'inbound_message': {
-            // 5g: store the message and its conversation (MSG-006, CRM-016), then consent keywords.
-            let stored: Outcome | null = null;
-            if (deps.hooks?.inboundMessage && mapping.numberId) {
-              stored = (await claim('message'))
-                ? await deps.hooks.inboundMessage(
-                    session,
-                    ctx,
-                    { organizationId, numberId: mapping.numberId },
-                    change,
-                  )
-                : 'duplicate';
-            }
+            // Message storage ran in its own transaction above (MSG-006, CRM-016).
             const signal = await keywordSignal(deps, organizationId, change.text);
-            if (!signal || !change.from) return stored ?? 'deferred';
+            // 5g-S03: a sender known only by BSUID is resolved to the contact's phone, if any.
+            let from = change.from;
+            if (signal && !from && change.bsuid) {
+              const c = await deps.contacts.contacts.Contact.findOne(
+                { organizationId, bsuid: change.bsuid },
+                { phoneE164: 1 },
+                { session },
+              ).lean();
+              from = c?.phoneE164?.replace(/\D/g, '');
+            }
+            if (!signal || !from) return stored ?? 'deferred';
             if (!(await claim('consent'))) return stored ?? 'duplicate';
             const r = await applyInboundConsentSignal(deps.contacts, session, {
               organizationId,
-              phoneE164: `+${change.from.replace(/\D/g, '')}`,
+              phoneE164: `+${from.replace(/\D/g, '')}`,
               signal,
               at: change.timestamp,
               evidence: `WhatsApp message "${(change.text ?? '').trim().slice(0, 20)}" (${change.providerMessageId})`,
@@ -293,6 +351,10 @@ async function processChange(
       { maxAttempts: 25, baseBackoffMs: 10, maxBackoffMs: 250 },
     ),
   );
+  // The consent effect committed; a storage failure is retried (deduplicated by its claim).
+  if (storageError) {
+    throw storageError instanceof Error ? storageError : new Error('message storage failed');
+  }
   return { result, organizationId };
 }
 
