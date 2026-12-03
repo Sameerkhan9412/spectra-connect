@@ -14,6 +14,7 @@ const ctx = (
     kind: 'user',
     userId: 'u1',
     sessionId: 's1',
+    emailVerified: true,
     mfaVerified: extra.mfa ?? true,
     ...(extra.reauthAt ? { reauthAt: extra.reauthAt } : {}),
   },

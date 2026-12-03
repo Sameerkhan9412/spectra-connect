@@ -4,8 +4,8 @@
 |---|---|
 | Project | Spectra Connect (repo name `spectra-connect`, Spectra Technologies) |
 | Execution mode | Phase-wise (approval required at every gate) |
-| Current phase | 4 — Foundation: **complete, stopped at the Phase 4 checkpoint** (`project-management/PHASE4_REPORT.md`) |
-| Next phase | 5 — Core features (only after Phase 4 approval) |
+| Current phase | 5 — Core features: increment **5a complete**, stopped at its checkpoint (`project-management/PHASE5A_REPORT.md`) |
+| Next step | 5b — auth, onboarding and team UI (after 5a approval) |
 | Last updated | 03-12-2026 |
 
 ## Stack baseline (D-020; final choices at Gate 2)
@@ -29,6 +29,9 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | `docs/reviews/PHASE1_REQUIREMENTS_REVIEW.md` | Independent review (25 findings) + re-review (NF-01…NF-11, CR-001) |
 | `README.md` | Developer setup and commands |
 | `project-management/PHASE4_REPORT.md` | Phase 4 verification report |
+| `project-management/PHASE5A_REPORT.md` | Phase 5a checkpoint report |
+| `docs/reviews/PHASE5A_SECURITY_REVIEW.md` | 5a security review (19 findings) |
+| `docs/decisions/PHASE4_DECISIONS.md` | Phase 4 decisions D-040…D-043 (increment plan 5a–5i) |
 | `docs/decisions/PHASE3_DECISIONS.md` | Phase 3 / Gate 3 decisions D-035…D-039 |
 | `docs/ux/` | Phase 3: UX_SPEC, DESIGN_SYSTEM, WIREFRAMES, ACCESSIBILITY_PLAN, PHASE3_READINESS_REPORT |
 | `docs/reviews/PHASE3_UX_REVIEW.md` | Independent UX review (16 findings, applied) |
@@ -48,7 +51,8 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | 02-12-2026 | Phase 3 | Authorized; completed |
 | 02-12-2026 | Phase 3 checkpoint | **Approved** with proposed defaults; CR-004, CR-005 confirmed (D-035…D-039, `docs/decisions/PHASE3_DECISIONS.md`) |
 | 02-12-2026 | Gate 3 (implementation readiness) | Passed with proposed defaults: project-local installs, dev secrets supplied by owner later, project agents (D-037…D-039) |
-| 03-12-2026 | Phase 4 | Completed; checkpoint pending user review |
+| 03-12-2026 | Phase 4 | Completed and **approved** (D-040…D-043, `docs/decisions/PHASE4_DECISIONS.md`) |
+| 03-12-2026 | Phase 5a | Completed; checkpoint pending user review |
 
 ## Blocked / open
 - B2 / PG-1: partner-managed billing eligibility (production blocker)
@@ -70,4 +74,4 @@ Windows Server 2022 Eval, 16 GB RAM · Node 24.22.1, npm 12.2.1, corepack 0.36.0
 - Phase 4: `pnpm verify` PASS (39 tests), E2E 10/10 PASS, audit clean; Atlas/Redis checks NOT EXECUTED (no credentials); CI NOT EXECUTED (no remote). Details: `project-management/PHASE4_REPORT.md`
 
 ## Next action
-User reviews the Phase 4 checkpoint → on approval, Phase 5 starts with the ADR-004 Better Auth spike, then identity/tenancy/authz. Optional anytime: provide MONGODB_URI and REDIS_URL in `.env.local` to run the Atlas and Redis checks.
+User reviews the 5a checkpoint → on approval, 5b starts with the carried-over security items (F8–F11), then auth/onboarding/team UI. Optional anytime: provide MONGODB_URI and REDIS_URL in `.env.local`.

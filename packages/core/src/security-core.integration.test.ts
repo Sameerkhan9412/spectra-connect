@@ -24,6 +24,8 @@ let models: CoreModels;
 let deps: TenancyDeps;
 let clock = new Date('2026-12-03T10:00:00Z');
 const revoked: string[] = [];
+const crossTenantLog: string[] = [];
+const defaultObserver = (i: { actor: string }) => void crossTenantLog.push(i.actor);
 
 beforeAll(async () => {
   const rs = await startTestReplSet();
@@ -35,8 +37,10 @@ beforeAll(async () => {
     conn,
     models,
     now: () => clock,
+    tokenKey: 'test-token-key-'.padEnd(40, 'k'),
     onAccessReduced: (u) => Promise.resolve(void revoked.push(u)),
   };
+  onCrossTenantAccess(defaultObserver);
 });
 
 afterAll(async () => {
@@ -59,6 +63,7 @@ const userCtx = (
     kind: 'user',
     userId,
     sessionId: `s-${userId}`,
+    emailVerified: true,
     mfaVerified: true,
     ...(reauth ? { reauthAt: clock } : {}),
   },
@@ -147,7 +152,7 @@ describe('tenant guard (TEN-007, LLD §3)', () => {
             },
           },
         ]),
-      ).rejects.toThrow(/needs a tenant \$match/);
+      ).rejects.toThrow(/must start with a tenant \$match/);
       await expect(models.Membership.estimatedDocumentCount()).rejects.toThrow(/unscoped/);
       // Own-tenant access works.
       expect(await models.Membership.countDocuments({ organizationId: a.organizationId })).toBe(1);
@@ -214,7 +219,7 @@ describe('tenant guard (TEN-007, LLD §3)', () => {
       expect(rows).toHaveLength(1);
       expect(seen).toEqual(['system:retention']);
     } finally {
-      onCrossTenantAccess(undefined);
+      onCrossTenantAccess(defaultObserver);
     }
   });
 

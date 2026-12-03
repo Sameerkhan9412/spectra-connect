@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { isDuplicateKeyError, trusted, withTxn } from '@spectra/database';
 import { AppError } from '@spectra/shared-types';
 import { Types, type ClientSession, type Connection } from 'mongoose';
@@ -19,8 +19,13 @@ export interface TenancyDeps {
   conn: Connection;
   models: CoreModels;
   now: () => Date;
-  /** Called after a member loses access or privileges, to revoke sessions (AUTH-007). */
-  onAccessReduced?: (userId: string, organizationId: Types.ObjectId) => Promise<void>;
+  /** Dedicated secret for keyed token hashes (LLD §13); ≥ 32 characters, from the secret store. */
+  tokenKey: string;
+  /**
+   * Called after a member loses access or privileges, to revoke their sessions (AUTH-007).
+   * Required; `resolveTenant` also re-reads membership on every request as a second line.
+   */
+  onAccessReduced: (userId: string, organizationId: Types.ObjectId) => Promise<void>;
 }
 
 const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // TEN-003 default 7 days
@@ -41,11 +46,6 @@ const inviteInput = z.strictObject({
   role: z.enum(ROLES),
 });
 
-function requireUser(ctx: RequestContext | undefined) {
-  if (!ctx || ctx.actor.kind !== 'user') throw new AppError('UNAUTHENTICATED', 'Sign in required');
-  return ctx.actor;
-}
-
 function parse<T>(schema: z.ZodType<T>, input: unknown): T {
   const r = schema.safeParse(input);
   if (!r.success) {
@@ -56,7 +56,9 @@ function parse<T>(schema: z.ZodType<T>, input: unknown): T {
   return r.data;
 }
 
-const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
+const hashToken = (key: string, token: string) =>
+  createHmac('sha256', key).update(token).digest('hex');
+
 const slugify = (name: string) =>
   `${
     name
@@ -66,10 +68,21 @@ const slugify = (name: string) =>
       .slice(0, 40) || 'org'
   }-${randomBytes(3).toString('hex')}`;
 
+/**
+ * Serialises membership-role changes per organization: every such transaction bumps the
+ * organization's version, so concurrent "demote each other" transactions conflict and
+ * the retried one sees the updated owner count (fixes write skew, 5a F7).
+ */
+async function lockOrganization(deps: TenancyDeps, orgId: Types.ObjectId, session: ClientSession) {
+  await deps.models.Organization.updateOne({ _id: orgId }, { $inc: { version: 1 } }, { session });
+}
+
 /** TEN-001 (+T1 partial): organization + owner membership + audit, one transaction. */
 export async function createOrganization(deps: TenancyDeps, input: unknown) {
   const ctx = currentContext();
-  const actor = requireUser(ctx);
+  if (!ctx || ctx.actor.kind !== 'user') throw new AppError('UNAUTHENTICATED', 'Sign in required');
+  const actor = ctx.actor;
+  if (!actor.emailVerified) throw new AppError('FORBIDDEN', 'Verify your email address first'); // AUTH-001
   const data = parse(createOrgInput, input);
   const now = deps.now();
   return withTxn(deps.conn, async (session) => {
@@ -82,8 +95,9 @@ export async function createOrganization(deps: TenancyDeps, input: unknown) {
       organizationId: org!._id,
       role: 'organization_owner',
       membershipId,
+      requireMfaForAll: false,
     };
-    return runWithContext({ ...ctx!, tenant }, async () => {
+    return runWithContext({ ...ctx, tenant }, async () => {
       await deps.models.Membership.create(
         [
           {
@@ -140,7 +154,12 @@ export async function resolveTenant(
       const org = await deps.models.Organization.findById(orgId).lean();
       if (!org || org.status === 'deleted') return null;
       return {
-        tenant: { organizationId: orgId, role: membership.role, membershipId: membership._id },
+        tenant: {
+          organizationId: orgId,
+          role: membership.role,
+          membershipId: membership._id,
+          requireMfaForAll: org.settings.requireMfaForAll,
+        },
         organizationStatus: org.status,
       };
     },
@@ -189,7 +208,7 @@ export async function inviteMember(deps: TenancyDeps, input: unknown) {
   const token = randomBytes(32).toString('base64url');
   const now = deps.now();
   const invitationId = await withTxn(deps.conn, async (session) => {
-    await deps.models.Invitation.updateMany(
+    const superseded = await deps.models.Invitation.updateMany(
       { organizationId: tenant.organizationId, email: data.email, status: 'pending' },
       { $set: { status: 'revoked' } },
       { session },
@@ -200,7 +219,7 @@ export async function inviteMember(deps: TenancyDeps, input: unknown) {
           organizationId: tenant.organizationId,
           email: data.email,
           role: data.role,
-          tokenHash: hashToken(token),
+          tokenHash: hashToken(deps.tokenKey, token),
           expiresAt: new Date(now.getTime() + INVITATION_TTL_MS),
           invitedBy: actor.userId,
         },
@@ -213,7 +232,7 @@ export async function inviteMember(deps: TenancyDeps, input: unknown) {
       {
         action: 'member.invited',
         target: { kind: 'invitation', id: inv!._id.toString() },
-        diff: { role: data.role },
+        diff: { role: data.role, supersededInvitations: superseded.modifiedCount },
       },
       session,
       now,
@@ -223,7 +242,11 @@ export async function inviteMember(deps: TenancyDeps, input: unknown) {
   return { invitationId, token };
 }
 
-/** TEN-003: accept an invitation; token single-use, expiring, bound to the verified email. */
+/**
+ * TEN-003: accept an invitation; token single-use, expiring, bound to the verified email.
+ * Re-validates at acceptance that the organization is active and that the inviter is still
+ * an active member allowed to grant the role (5a F14).
+ */
 export async function acceptInvitation(
   deps: TenancyDeps,
   args: {
@@ -239,7 +262,7 @@ export async function acceptInvitation(
   const inv = await runWithContext(
     { actor: { kind: 'system', job: 'tenant-resolution' }, correlationId: args.correlationId },
     () =>
-      deps.models.Invitation.findOne({ tokenHash: hashToken(args.token) })
+      deps.models.Invitation.findOne({ tokenHash: hashToken(deps.tokenKey, args.token) })
         .setOptions({ crossTenant: 'invitation lookup by token' })
         .lean(),
   );
@@ -252,25 +275,43 @@ export async function acceptInvitation(
   if (inv.email !== args.email.toLowerCase()) {
     throw new AppError('FORBIDDEN', 'This invitation was sent to a different email address');
   }
+  const org = await deps.models.Organization.findById(inv.organizationId).lean();
+  if (!org || org.status !== 'active') throw new AppError('NOT_FOUND', 'Invitation not found');
 
   const ctx: RequestContext = {
     actor: {
       kind: 'user',
       userId: args.userId,
       sessionId: 'invitation-acceptance',
+      emailVerified: true,
       mfaVerified: false,
     },
     tenant: {
       organizationId: inv.organizationId,
       role: inv.role,
       membershipId: new Types.ObjectId(),
+      requireMfaForAll: org.settings.requireMfaForAll,
     },
     correlationId: args.correlationId,
   };
   return runWithContext(ctx, () =>
     withTxn(deps.conn, async (session) => {
+      await lockOrganization(deps, inv.organizationId, session);
+      const inviter = await deps.models.Membership.findOne(
+        { organizationId: inv.organizationId, userId: inv.invitedBy, status: 'active' },
+        null,
+        { session },
+      ).lean();
+      if (!inviter || !manageableRoles(inviter.role).has(inv.role)) {
+        throw new AppError('NOT_FOUND', 'Invitation not found');
+      }
       const claimed = await deps.models.Invitation.updateOne(
-        { _id: inv._id, organizationId: inv.organizationId, status: 'pending' },
+        {
+          _id: inv._id,
+          organizationId: inv.organizationId,
+          status: 'pending',
+          expiresAt: trusted({ $gt: now }),
+        },
         { $set: { status: 'accepted', acceptedBy: args.userId } },
         { session },
       );
@@ -310,8 +351,9 @@ export async function acceptInvitation(
             { session },
           );
         } catch (err) {
-          if (isDuplicateKeyError(err))
+          if (isDuplicateKeyError(err)) {
             throw new AppError('CONFLICT', 'You are already a member of this organization');
+          }
           throw err;
         }
       }
@@ -356,10 +398,11 @@ async function assertNotLastOwner(
     { organizationId: tenant.organizationId, role: 'organization_owner', status: 'active' },
     { session },
   );
-  if (owners <= 1)
+  if (owners <= 1) {
     throw new AppError('CONFLICT', 'An organization must keep at least one owner', {
       reason: 'last_owner',
     });
+  }
 }
 
 /** TEN-004: change a member's role with grant restrictions, no self-change, last-owner protection. */
@@ -375,8 +418,9 @@ export async function changeMemberRole(
     reauth: REAUTH_TO_GRANT.has(role),
   });
   const target = await loadTarget(deps, tenant, args.membershipId);
-  if (target.userId === actor.userId)
+  if (target.userId === actor.userId) {
     throw new AppError('FORBIDDEN', 'You cannot change your own role');
+  }
   const manageable = manageableRoles(tenant.role);
   if (!manageable.has(target.role) || !manageable.has(role)) {
     throw new AppError('FORBIDDEN', 'You cannot manage this member');
@@ -384,14 +428,16 @@ export async function changeMemberRole(
   if (target.role === role) return { changed: false };
   const now = deps.now();
   await withTxn(deps.conn, async (session) => {
+    await lockOrganization(deps, tenant.organizationId, session);
     if (role !== 'organization_owner') await assertNotLastOwner(deps, tenant, target, session);
     const res = await deps.models.Membership.updateOne(
       { _id: target._id, organizationId: tenant.organizationId, version: target.version },
       { $set: { role, grantedBy: actor.userId }, $inc: { version: 1 } },
       { session },
     );
-    if (res.modifiedCount !== 1)
+    if (res.modifiedCount !== 1) {
       throw new AppError('CONFLICT', 'Member changed concurrently; reload and retry');
+    }
     await recordAudit(
       deps.models,
       ctx!,
@@ -404,7 +450,7 @@ export async function changeMemberRole(
       now,
     );
   });
-  await deps.onAccessReduced?.(target.userId, tenant.organizationId);
+  await deps.onAccessReduced(target.userId, tenant.organizationId);
   return { changed: true };
 }
 
@@ -418,13 +464,16 @@ export async function setMemberStatus(
     constraints: { manageable_role: () => manageableRoles(ctx!.tenant!.role).size > 0 },
   });
   const target = await loadTarget(deps, tenant, args.membershipId);
-  if (target.userId === actor.userId)
+  if (target.userId === actor.userId) {
     throw new AppError('FORBIDDEN', 'You cannot change your own membership here');
-  if (!manageableRoles(tenant.role).has(target.role))
+  }
+  if (!manageableRoles(tenant.role).has(target.role)) {
     throw new AppError('FORBIDDEN', 'You cannot manage this member');
+  }
   membershipSM.assertTransition(target.status, args.status);
   const now = deps.now();
   await withTxn(deps.conn, async (session) => {
+    await lockOrganization(deps, tenant.organizationId, session);
     if (args.status !== 'active') await assertNotLastOwner(deps, tenant, target, session);
     const res = await deps.models.Membership.updateOne(
       {
@@ -436,8 +485,9 @@ export async function setMemberStatus(
       { $set: { status: args.status }, $inc: { version: 1 } },
       { session },
     );
-    if (res.modifiedCount !== 1)
+    if (res.modifiedCount !== 1) {
       throw new AppError('CONFLICT', 'Member changed concurrently; reload and retry');
+    }
     await recordAudit(
       deps.models,
       ctx!,
@@ -450,6 +500,6 @@ export async function setMemberStatus(
       now,
     );
   });
-  if (args.status !== 'active') await deps.onAccessReduced?.(target.userId, tenant.organizationId);
+  if (args.status !== 'active') await deps.onAccessReduced(target.userId, tenant.organizationId);
   return { status: args.status };
 }

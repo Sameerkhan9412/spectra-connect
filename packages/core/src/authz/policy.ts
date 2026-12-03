@@ -33,7 +33,7 @@ export function assertCan(
   const { actor, tenant } = ctx;
   if (!tenant) throw new AppError('FORBIDDEN', 'No active organization');
 
-  if (MFA_REQUIRED_ROLES.has(tenant.role) && !actor.mfaVerified) {
+  if ((MFA_REQUIRED_ROLES.has(tenant.role) || tenant.requireMfaForAll) && !actor.mfaVerified) {
     throw new AppError('MFA_REQUIRED', 'Two-factor authentication is required for your role');
   }
 

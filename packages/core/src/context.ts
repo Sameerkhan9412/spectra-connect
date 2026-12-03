@@ -7,14 +7,29 @@ import type { Role } from './authz/roles';
  * job definition); never from client-supplied tenant IDs (TEN-002).
  */
 export type Actor =
-  | { kind: 'user'; userId: string; sessionId: string; mfaVerified: boolean; reauthAt?: Date }
-  | { kind: 'platform_admin'; userId: string; sessionId: string; reauthAt?: Date }
+  | {
+      kind: 'user';
+      userId: string;
+      sessionId: string;
+      emailVerified: boolean;
+      mfaVerified: boolean;
+      reauthAt?: Date;
+    }
+  | {
+      kind: 'platform_admin';
+      userId: string;
+      sessionId: string;
+      mfaVerified: boolean;
+      reauthAt?: Date;
+    }
   | { kind: 'system'; job: string };
 
 export interface TenantContext {
   organizationId: Types.ObjectId;
   role: Role;
   membershipId: Types.ObjectId;
+  /** Org policy "require MFA for all members" (AUTH-004). */
+  requireMfaForAll?: boolean;
 }
 
 export interface RequestContext {

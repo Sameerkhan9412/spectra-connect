@@ -129,7 +129,7 @@ function membershipSchema() {
   );
   s.index({ organizationId: 1, userId: 1 }, { unique: true });
   s.index({ userId: 1, status: 1 });
-  s.plugin(tenantGuardPlugin, { modelName: 'Membership', collection: 'memberships' });
+  s.plugin(tenantGuardPlugin, { modelName: 'Membership', collectionName: 'memberships' });
   return s;
 }
 
@@ -149,7 +149,7 @@ function invitationSchema() {
   );
   s.index({ tokenHash: 1 }, { unique: true });
   s.index({ organizationId: 1, email: 1, status: 1 });
-  s.plugin(tenantGuardPlugin, { modelName: 'Invitation', collection: 'invitations' });
+  s.plugin(tenantGuardPlugin, { modelName: 'Invitation', collectionName: 'invitations' });
   return s;
 }
 
@@ -171,7 +171,7 @@ function auditLogSchema() {
     { versionKey: false, strict: 'throw', collection: 'audit_logs' },
   );
   s.index({ organizationId: 1, at: -1 });
-  s.plugin(tenantGuardPlugin, { modelName: 'AuditLog', collection: 'audit_logs' });
+  s.plugin(tenantGuardPlugin, { modelName: 'AuditLog', collectionName: 'audit_logs' });
   // Insert-only (AUDIT-003): block every update and delete through the model.
   const blocked = [
     'updateOne',
@@ -181,13 +181,24 @@ function auditLogSchema() {
     'deleteOne',
     'deleteMany',
     'findOneAndDelete',
+    'findOneAndReplace',
   ] as const;
-  for (const op of blocked) {
+  blockNonInserts(s, 'audit_logs', blocked);
+  return s;
+}
+
+/** Insert-only enforcement at the model level (AUDIT-003); a DB-level insert-only role follows in Phase 9. */
+function blockNonInserts(s: Schema, name: string, ops: readonly string[]): void {
+  for (const op of ops) {
     s.pre(op as 'updateOne', function () {
-      throw new Error('audit_logs is insert-only');
+      throw new Error(`${name} is insert-only`);
     });
   }
-  return s;
+  s.pre('bulkWrite', function (this: unknown, ...args: unknown[]) {
+    const writes = (args.find((a) => Array.isArray(a)) ?? []) as Record<string, unknown>[];
+    if (writes.some((w) => Object.keys(w)[0] !== 'insertOne'))
+      throw new Error(`${name} is insert-only`);
+  });
 }
 
 function platformAuditLogSchema() {
@@ -196,6 +207,16 @@ function platformAuditLogSchema() {
     { versionKey: false, strict: 'throw', collection: 'platform_audit_logs' },
   );
   s.index({ at: -1 });
+  blockNonInserts(s, 'platform_audit_logs', [
+    'updateOne',
+    'updateMany',
+    'findOneAndUpdate',
+    'replaceOne',
+    'deleteOne',
+    'deleteMany',
+    'findOneAndDelete',
+    'findOneAndReplace',
+  ]);
   return s;
 }
 

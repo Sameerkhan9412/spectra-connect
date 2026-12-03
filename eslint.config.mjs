@@ -29,4 +29,20 @@ export default tseslint.config(
       'no-console': 'error',
     },
   },
+  {
+    // Tenant isolation (LLD §3.4, 5a F4): domain code may not bypass the Mongoose tenant guard
+    // through native driver handles or change streams.
+    files: ['packages/core/src/**/*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'MemberExpression[property.name=/^(collection|db|watch)$/]',
+          message:
+            'Native driver access bypasses the tenant guard. Use models, or the guarded wrapper in @spectra/database.',
+        },
+      ],
+    },
+  },
 );

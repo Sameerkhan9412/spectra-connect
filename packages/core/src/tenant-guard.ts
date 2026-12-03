@@ -3,11 +3,14 @@ import { Types, type Aggregate, type Query, type Schema } from 'mongoose';
 import { currentContext } from './context';
 
 /**
- * Tenant isolation guard (TEN-007, LLD §3, review findings AR-10/RC-04).
- * Registered on every tenant-owned schema. Every query, aggregate, insert, save and
- * bulk write must carry `organizationId` as an equality match with the tenant in the
- * AsyncLocalStorage context. A cross-tenant escape hatch exists only for platform admins
- * and allow-listed system jobs, and every use is reported to the audit hook.
+ * Tenant isolation guard (TEN-007, LLD §3; review findings AR-10, RC-04, 5a F1–F5).
+ * Registered on every tenant-owned schema. Every query, update, aggregate, insert, save
+ * and bulk write must carry `organizationId` as an equality match with the tenant in the
+ * AsyncLocalStorage context; updates may never touch `organizationId`. The cross-tenant
+ * escape hatch is limited to MFA-verified platform admins and allow-listed system jobs,
+ * and is refused unless an audit observer is registered.
+ * Native driver access (`Model.collection`, `conn.db`, `watch`) is banned by lint outside
+ * the database package.
  */
 
 /** System jobs allowed to bypass tenant scoping (code-reviewed list). */
@@ -32,7 +35,7 @@ const GLOBAL_LOOKUP_ALLOW = new Set([
 type CrossTenantObserver = (info: { model: string; reason: string; actor: string }) => void;
 let observer: CrossTenantObserver | undefined;
 
-/** Lets the app log/audit every cross-tenant access. */
+/** Registers the mandatory audit hook for cross-tenant access (refused while unset). */
 export function onCrossTenantAccess(fn: CrossTenantObserver | undefined): void {
   observer = fn;
 }
@@ -49,13 +52,13 @@ const tenantCollections = new Set<string>();
 function crossTenantAllowed(model: string, reason: unknown): boolean {
   if (typeof reason !== 'string' || reason.length === 0) return false;
   const ctx = currentContext();
-  if (!ctx) return false;
+  if (!ctx || !observer) return false;
   const { actor } = ctx;
   const allowed =
-    actor.kind === 'platform_admin' ||
+    (actor.kind === 'platform_admin' && actor.mfaVerified) ||
     (actor.kind === 'system' && CROSS_TENANT_SYSTEM_JOBS.has(actor.job));
   if (allowed) {
-    observer?.({
+    observer({
       model,
       reason,
       actor: actor.kind === 'system' ? `system:${actor.job}` : `platform_admin:${actor.userId}`,
@@ -98,16 +101,42 @@ function assertDocScoped(model: string, doc: { organizationId?: unknown } | unde
   }
 }
 
+const touchesOrgId = (path: string) =>
+  path === 'organizationId' || path.startsWith('organizationId.');
+
+/** Updates may never modify organizationId (any operator, incl. $rename targets); no pipeline updates. */
+function assertUpdateSafe(model: string, update: unknown): void {
+  if (update === null || update === undefined) return;
+  if (Array.isArray(update)) throw new TenantScopeError(model, 'pipeline updates are not allowed');
+  for (const [key, value] of Object.entries(update as Record<string, unknown>)) {
+    if (!key.startsWith('$')) {
+      if (touchesOrgId(key)) throw new TenantScopeError(model, 'organizationId cannot be updated');
+      continue;
+    }
+    if (value && typeof value === 'object') {
+      for (const [path, target] of Object.entries(value as Record<string, unknown>)) {
+        if (
+          touchesOrgId(path) ||
+          (key === '$rename' && typeof target === 'string' && touchesOrgId(target))
+        ) {
+          throw new TenantScopeError(model, 'organizationId cannot be updated');
+        }
+      }
+    }
+  }
+}
+
 function assertPipelineScoped(
   model: string,
   pipeline: Record<string, unknown>[],
-  nested = false,
+  requireMatch = true,
 ): void {
   const first = pipeline[0];
-  if (!nested && (!first || !('$match' in first))) {
-    throw new TenantScopeError(model, 'aggregate must start with a tenant $match');
+  if (requireMatch) {
+    if (!first || !('$match' in first))
+      throw new TenantScopeError(model, 'pipeline must start with a tenant $match');
+    assertFilterScoped(model, first.$match as Record<string, unknown>);
   }
-  if (!nested) assertFilterScoped(model, first!.$match as Record<string, unknown>);
   for (const stage of pipeline) {
     if ('$merge' in stage || '$out' in stage)
       throw new TenantScopeError(model, '$merge/$out not allowed');
@@ -116,21 +145,20 @@ function assertPipelineScoped(
     }
     if ('$facet' in stage) {
       for (const sub of Object.values(stage.$facet as Record<string, Record<string, unknown>[]>)) {
-        assertPipelineScoped(model, sub, true);
+        assertPipelineScoped(model, sub, false);
       }
     }
     if ('$lookup' in stage) {
       const lookup = stage.$lookup as { from?: string; pipeline?: Record<string, unknown>[] };
       const from = lookup.from ?? '';
-      if (GLOBAL_LOOKUP_ALLOW.has(from)) continue;
-      if (!tenantCollections.has(from)) {
+      if (GLOBAL_LOOKUP_ALLOW.has(from)) {
+        if (lookup.pipeline) assertPipelineScoped(model, lookup.pipeline, false);
+        continue;
+      }
+      if (!tenantCollections.has(from))
         throw new TenantScopeError(model, `$lookup into "${from}" is not allowed`);
-      }
-      const sub = lookup.pipeline;
-      if (!sub?.[0] || !('$match' in sub[0])) {
-        throw new TenantScopeError(model, `$lookup into "${from}" needs a tenant $match pipeline`);
-      }
-      assertFilterScoped(model, sub[0].$match as Record<string, unknown>);
+      // Sub-pipelines are walked fully: tenant $match first, then every nested stage (F3).
+      assertPipelineScoped(model, lookup.pipeline ?? [], true);
     }
   }
 }
@@ -151,31 +179,28 @@ const QUERY_OPS = [
   'updateOne',
 ] as const;
 
+const REPLACE_OPS = new Set(['replaceOne', 'findOneAndReplace']);
+
 export function tenantGuardPlugin(
   schema: Schema,
-  opts: { modelName: string; collection: string },
+  opts: { modelName: string; collectionName: string },
 ): void {
   const model = opts.modelName;
-  tenantCollections.add(opts.collection);
+  tenantCollections.add(opts.collectionName);
 
   function guardQuery(this: Query<unknown, unknown>): void {
-    const options = this.getOptions() as { crossTenant?: unknown; populate?: unknown };
+    const options = this.getOptions() as { crossTenant?: unknown };
     if (crossTenantAllowed(model, options.crossTenant)) return;
-    if ((this as unknown as { op?: string }).op === 'estimatedDocumentCount') {
+    const op = (this as unknown as { op?: string }).op ?? '';
+    if (op === 'estimatedDocumentCount')
       throw new TenantScopeError(model, 'estimatedDocumentCount is unscoped');
-    }
     const mongooseOptions = (this as unknown as { _mongooseOptions?: { populate?: unknown } })
       ._mongooseOptions;
     if (mongooseOptions?.populate) throw new TenantScopeError(model, 'populate is disabled');
     assertFilterScoped(model, this.getFilter());
-    // Updates may not move a document to another tenant.
-    const update = this.getUpdate() as Record<string, unknown> | null;
-    if (update) {
-      const set = (update.$set ?? {}) as Record<string, unknown>;
-      if ('organizationId' in update || 'organizationId' in set) {
-        throw new TenantScopeError(model, 'organizationId cannot be updated');
-      }
-    }
+    const update = this.getUpdate();
+    if (REPLACE_OPS.has(op)) assertDocScoped(model, update as { organizationId?: unknown });
+    else assertUpdateSafe(model, update);
   }
   for (const op of QUERY_OPS) schema.pre(op as 'find', guardQuery);
 
@@ -202,10 +227,15 @@ export function tenantGuardPlugin(
     >[];
     for (const op of ops) {
       const [kind, body] = Object.entries(op)[0] ?? [];
-      if (!kind || !body) continue;
-      if (kind === 'insertOne')
+      if (!kind || !body) throw new TenantScopeError(model, 'malformed bulkWrite operation');
+      if (kind === 'insertOne') {
         assertDocScoped(model, body.document as { organizationId?: unknown });
-      else assertFilterScoped(model, body.filter as Record<string, unknown>);
+        continue;
+      }
+      assertFilterScoped(model, body.filter as Record<string, unknown>);
+      if (kind === 'replaceOne')
+        assertDocScoped(model, body.replacement as { organizationId?: unknown });
+      if (kind === 'updateOne' || kind === 'updateMany') assertUpdateSafe(model, body.update);
     }
   });
 }
