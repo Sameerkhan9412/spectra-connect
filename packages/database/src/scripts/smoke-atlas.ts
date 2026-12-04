@@ -12,13 +12,14 @@
 import { Schema } from 'mongoose';
 import { loadCheckEnv } from '../../../../scripts/load-local-env.mjs';
 import { createDbConnection } from '../connection';
-import { checkMongoTarget, redactUris, type CheckTarget } from '../target-guard';
+import { checkMongoTarget, redactUris, withDatabase, type CheckTarget } from '../target-guard';
 import { withTxn } from '../transactions';
 
-const results: { name: string; ok: boolean | null; detail: string }[] = [];
-function record(name: string, ok: boolean | null, detail: string): void {
+type Outcome = boolean | null | 'warn';
+const results: { name: string; ok: Outcome; detail: string }[] = [];
+function record(name: string, ok: Outcome, detail: string): void {
   results.push({ name, ok, detail });
-  const tag = ok === null ? 'INFO' : ok ? 'PASS' : 'FAIL';
+  const tag = ok === 'warn' ? 'WARN' : ok === null ? 'INFO' : ok ? 'PASS' : 'FAIL';
   process.stdout.write(`${tag}  ${name}: ${detail}\n`);
 }
 
@@ -31,13 +32,18 @@ async function main(): Promise<void> {
   const target: CheckTarget = process.argv.includes('--target=test') ? 'test' : 'dev';
   const varName = target === 'dev' ? 'MONGODB_URI' : 'MONGODB_TEST_URI';
   const file = loadCheckEnv(target);
-  const uri = process.env[varName];
+  let uri = process.env[varName];
   if (!uri) {
     process.stdout.write(
       `NOT EXECUTED: ${varName} is not set (${file ? 'not in' : 'no'} ${target === 'dev' ? '.env.local' : '.env.integration.local'})\n`,
     );
     process.exitCode = 2;
     return;
+  }
+  if (target === 'test' && !/\/spectra_test[a-z0-9_]{0,20}(\?|$)/.test(uri)) {
+    // D-075: the owner's connection string is reused, but tests always get their own database.
+    uri = withDatabase(uri, 'spectra_test');
+    process.stdout.write('INFO  test database: using spectra_test on the same cluster (D-075)\n');
   }
   const t = checkMongoTarget(uri, target);
   process.stdout.write(`target=${target} host=${t.host} database=${t.dbName}\n`);
@@ -78,14 +84,23 @@ async function main(): Promise<void> {
       (r) =>
         /AnyDatabase$|^atlasAdmin$|^root$|^dbAdmin$|^userAdmin/.test(r.role) || r.db !== t.dbName,
     );
-    record('least privilege (roles)', broad.length === 0, roleText);
+    // D-075: the owner accepted a shared user that may have broad rights; reported, not failed.
+    record(
+      'least privilege (roles)',
+      broad.length === 0 ? true : 'warn',
+      `${roleText}${broad.length ? ' (broader than one database; accepted risk D-075)' : ''}`,
+    );
 
     // 3. A write to another database must be refused (Unauthorized, code 13)
     const other = conn.useDb(`${t.dbName}_privcheck`, { useCache: false }).db;
     try {
       await other?.collection('probe').insertOne({ synthetic: true });
-      await other?.dropDatabase().catch(() => undefined);
-      record('least privilege (other database)', false, 'write to another database was ALLOWED');
+      await other?.dropCollection('probe').catch(() => undefined);
+      record(
+        'least privilege (other database)',
+        'warn',
+        'write to another database was allowed (probe removed; accepted risk D-075)',
+      );
     } catch (err) {
       record(
         'least privilege (other database)',

@@ -12,11 +12,13 @@ export interface MongoTarget {
   local: boolean;
 }
 
-/** Dev uses exactly `spectra_dev`; tests use a database whose name starts with `spectra_test`. */
-const DB_RULES: Record<CheckTarget, RegExp> = {
-  dev: /^spectra_dev$/,
-  test: /^spectra_test[a-z0-9_]{0,20}$/,
-};
+/**
+ * Tests use a database whose name starts with `spectra_test`. Dev may use the owner's own
+ * database name (D-075), but never a test name and never a system database.
+ */
+const TEST_DB = /^spectra_test[a-z0-9_]{0,20}$/;
+const VALID_DB = /^[A-Za-z0-9_-]{1,38}$/;
+const SYSTEM_DBS = new Set(['admin', 'local', 'config']);
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 /** Options that switch off certificate or host-name checks are refused (6c security rules). */
@@ -64,14 +66,34 @@ export function checkMongoTarget(uri: string, target: CheckTarget): MongoTarget 
       `the URI has no database name; add /${target === 'dev' ? 'spectra_dev' : 'spectra_test'} after the host`,
     );
   }
-  if (!DB_RULES[target].test(dbName)) {
+  if (target === 'test' && !TEST_DB.test(dbName)) {
     throw new UnsafeTargetError(
-      target === 'dev'
-        ? `the dev database must be named spectra_dev (found "${dbName}")`
-        : `the test database name must start with spectra_test (found "${dbName}")`,
+      `the test database name must start with spectra_test (found "${dbName}")`,
     );
   }
+  if (target === 'dev') {
+    if (!VALID_DB.test(dbName) || SYSTEM_DBS.has(dbName.toLowerCase())) {
+      throw new UnsafeTargetError(`"${dbName}" cannot be used as the dev database`);
+    }
+    if (dbName.toLowerCase().startsWith('spectra_test')) {
+      throw new UnsafeTargetError(
+        `the dev database must not be a test database (found "${dbName}")`,
+      );
+    }
+  }
   return { host: hostList.join(','), dbName, local };
+}
+
+/**
+ * Returns the URI with its database name replaced (D-075: tests reuse the owner's connection
+ * string but always run in their own database). Keeps credentials, hosts and options unchanged.
+ */
+export function withDatabase(uri: string, dbName: string): string {
+  if (!TEST_DB.test(dbName))
+    throw new UnsafeTargetError('only a spectra_test database can be substituted');
+  const m = /^(mongodb(?:\+srv)?:\/\/[^/?#]+)(\/[^?#]*)?(\?[^#]*)?$/.exec(uri.trim());
+  if (!m) throw new UnsafeTargetError('not a mongodb:// or mongodb+srv:// URI');
+  return `${m[1]}/${dbName}${m[3] ?? ''}`;
 }
 
 /** Replaces anything URI-like in a message, so a password can never be printed. */

@@ -4,7 +4,7 @@
 |---|---|
 | Project | Spectra Connect (repo name `spectra-connect`, Spectra Technologies) |
 | Execution mode | Phase-wise (approval required at every gate) |
-| Current phase | 6 — Integrations (D-053…D-063). 6a approved (D-064); 6b approved (D-070). **6c in progress (D-071, D-074 MongoDB only): waiting for the owner to set up Atlas and run the connection checks** |
+| Current phase | 6 — Integrations (D-053…D-063). 6a approved (D-064); 6b approved (D-070). **6c in progress (D-071, D-074 MongoDB only, D-075): Atlas checks pass; implementation and real-database testing under way** |
 | Next step | Owner follows `docs/runbooks/DEV_INFRASTRUCTURE_SETUP.md` and runs the two connection checks; then 6c integration work continues |
 | Last updated | 04-12-2026 |
 
@@ -86,6 +86,7 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | 04-12-2026 | Phase 6b approval, 6c authorization | **6b approved** (D-070; open items kept in RISKS R11, R38, R40, R42–R44). **6c authorized** (D-071): Atlas + BullMQ-compatible Redis, free tiers, synthetic data, owner enters credentials. Proposed services D-072 (Atlas M0 on Google Cloud/Azure; Upstash on Google Cloud, since Redis Cloud free has no TLS) |
 | 04-12-2026 | 6c Redis provider | **Upstash approved** (D-073) subject to TLS and BullMQ checks; Google Cloud only; eviction off; separate dev/test key prefixes; no FLUSHALL/FLUSHDB; quotas monitored; workers stopped after tests; MongoDB authoritative. Waiting for owner-entered credentials and check output |
 | 04-12-2026 | Redis dropped | **No Redis anywhere** (D-074): MongoDB-only queues, rate limits and realtime; 6c re-scoped. Owner being guided through Atlas setup |
+| 04-12-2026 | Atlas connection | Owner's own connection string accepted (D-075, R48). Atlas M0 on GCP Mumbai, MongoDB 8.0. Both connection checks PASS (TLS, replica set, transactions, unique index, validation); least privilege WARN (accepted). 6c implementation started |
 
 ## Blocked / open
 - B2 / PG-1: partner-managed billing eligibility (production blocker)

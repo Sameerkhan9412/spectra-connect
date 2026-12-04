@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkMongoTarget, redactUris } from './target-guard';
+import { checkMongoTarget, redactUris, withDatabase } from './target-guard';
 
 const SRV = 'mongodb+srv://user:PASSWORD@cluster0.abcd.mongodb.net';
 
@@ -16,8 +16,11 @@ describe('checkMongoTarget (6c)', () => {
   it('refuses a missing or wrong database name for the target', () => {
     expect(() => checkMongoTarget(`${SRV}/?retryWrites=true`, 'dev')).toThrow(/no database name/);
     expect(() => checkMongoTarget(`${SRV}/spectra_dev`, 'test')).toThrow(/spectra_test/);
-    expect(() => checkMongoTarget(`${SRV}/spectra_test`, 'dev')).toThrow(/spectra_dev/);
+    expect(() => checkMongoTarget(`${SRV}/spectra_test`, 'dev')).toThrow(/must not be a test/);
     expect(() => checkMongoTarget(`${SRV}/admin`, 'test')).toThrow(/spectra_test/);
+    expect(() => checkMongoTarget(`${SRV}/admin`, 'dev')).toThrow(/cannot be used/);
+    // D-075: the owner's own dev database name is accepted
+    expect(checkMongoTarget(`${SRV}/spectra-saas`, 'dev').dbName).toBe('spectra-saas');
   });
 
   it('refuses options that switch off certificate checks, and plain connections to the cloud', () => {
@@ -47,5 +50,13 @@ describe('checkMongoTarget (6c)', () => {
     expect(redactUris(`failed to reach ${SRV}/spectra_dev now`)).toBe(
       'failed to reach <uri redacted> now',
     );
+  });
+
+  it('D-075: substitutes only a spectra_test database, keeping credentials and options', () => {
+    expect(withDatabase(`${SRV}/spectra-saas?retryWrites=true`, 'spectra_test')).toBe(
+      `${SRV}/spectra_test?retryWrites=true`,
+    );
+    expect(withDatabase(SRV, 'spectra_test')).toBe(`${SRV}/spectra_test`);
+    expect(() => withDatabase(SRV, 'spectra-saas')).toThrow(/spectra_test/);
   });
 });
