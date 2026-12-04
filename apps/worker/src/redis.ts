@@ -23,3 +23,32 @@ export function redisConnectionFromUrl(url: string): ConnectionOptions {
     enableReadyCheck: true,
   };
 }
+
+const LOCAL_REDIS_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+/**
+ * Safety rules for a Redis target (6c): a non-local server must use rediss:// (TLS with
+ * certificate validation, which ioredis keeps on by default and we never switch off).
+ * Returns the host only, safe to print. Never includes the URL in errors.
+ */
+export function checkRedisTarget(url: string): { host: string; local: boolean } {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error('REDIS URL is not a valid URL');
+  }
+  if (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:') {
+    throw new Error('REDIS URL must use redis:// or rediss://');
+  }
+  const local = LOCAL_REDIS_HOSTS.has(parsed.hostname.toLowerCase());
+  if (!local && parsed.protocol !== 'rediss:') {
+    throw new Error(
+      'a cloud Redis must use rediss:// (TLS); plain redis:// is allowed only on localhost',
+    );
+  }
+  if (!local && !parsed.password) {
+    throw new Error('a cloud Redis URL must include a password');
+  }
+  return { host: parsed.hostname, local };
+}

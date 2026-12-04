@@ -25,3 +25,21 @@ export function loadLocalEnv(env = process.env) {
   }
   return file;
 }
+
+/** Env files for the infrastructure checks (6c). `dev` = `.env.local`, `test` = `.env.integration.local`. */
+export const CHECK_ENV_FILES = { dev: '.env.local', test: '.env.integration.local' };
+
+/**
+ * Loads the git-ignored file for an infrastructure check target. Values already in the
+ * environment win. Never prints values. @returns {string | null} the file loaded, or null
+ */
+export function loadCheckEnv(target, env = process.env) {
+  const name = CHECK_ENV_FILES[target];
+  if (!name) throw new Error(`unknown target "${String(target)}" (use dev or test)`);
+  const path = join(dirname(file), name);
+  if (!existsSync(path)) return null;
+  for (const [k, v] of Object.entries(parseEnv(readFileSync(path, 'utf8')))) {
+    if (env[k] === undefined) env[k] = v;
+  }
+  return path;
+}

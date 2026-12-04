@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { redisConnectionFromUrl } from './redis';
+import { checkRedisTarget, redisConnectionFromUrl } from './redis';
 
 describe('redisConnectionFromUrl', () => {
   it('enables TLS for rediss:// and sets BullMQ-required options', () => {
@@ -25,5 +25,30 @@ describe('redisConnectionFromUrl', () => {
 
   it('rejects other schemes', () => {
     expect(() => redisConnectionFromUrl('http://localhost:6379')).toThrow(/redis:\/\//);
+  });
+});
+
+describe('checkRedisTarget (6c)', () => {
+  it('accepts rediss:// with a password and reports only the host', () => {
+    expect(checkRedisTarget('rediss://default:secret@x.upstash.io:6379')).toEqual({
+      host: 'x.upstash.io',
+      local: false,
+    });
+  });
+
+  it('refuses plain redis:// for a cloud host, without echoing the URL', () => {
+    let msg = '';
+    try {
+      checkRedisTarget('redis://default:secret@x.upstash.io:6379');
+    } catch (err) {
+      msg = (err as Error).message;
+    }
+    expect(msg).toMatch(/rediss:\/\/ \(TLS\)/);
+    expect(msg).not.toContain('secret');
+  });
+
+  it('refuses a cloud URL without a password; allows localhost without TLS', () => {
+    expect(() => checkRedisTarget('rediss://x.upstash.io:6379')).toThrow(/password/);
+    expect(checkRedisTarget('redis://localhost:6379').local).toBe(true);
   });
 });

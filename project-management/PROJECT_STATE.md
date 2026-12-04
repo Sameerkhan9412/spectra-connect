@@ -4,8 +4,8 @@
 |---|---|
 | Project | Spectra Connect (repo name `spectra-connect`, Spectra Technologies) |
 | Execution mode | Phase-wise (approval required at every gate) |
-| Current phase | 6 — Integrations (D-053…D-063). 6a approved (D-064). **6b complete (mocked only), awaiting approval before 6c** |
-| Next step | Owner reviews `project-management/PHASE6B_REPORT.md`; on approval start 6c |
+| Current phase | 6 — Integrations (D-053…D-063). 6a approved (D-064); 6b approved (D-070). **6c in progress (D-071): waiting for the owner to set up Atlas and Upstash** |
+| Next step | Owner follows `docs/runbooks/DEV_INFRASTRUCTURE_SETUP.md` and runs the two connection checks; then 6c integration work continues |
 | Last updated | 04-12-2026 |
 
 ## Stack baseline (D-020; final choices at Gate 2)
@@ -39,6 +39,7 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | `project-management/PHASE6_PLAN.md` | Phase 6 (integrations) plan: increments, decisions, owner inputs |
 | `docs/decisions/PHASE6_DECISIONS.md` | Phase 6 decisions D-053…D-063 (P6-1…P6-7, services, credentials, testing) |
 | `project-management/PHASE6A_REPORT.md` / `docs/reviews/PHASE6A_REVIEWS.md` | 6a checkpoint report and review record (6a-S01…S10, 6a-B01…B08, 6a-E01…E02) |
+| `docs/runbooks/DEV_INFRASTRUCTURE_SETUP.md` | 6c owner guide: Atlas M0 (non-AWS) and Upstash Redis setup, restricted users, network access, env files, connection checks |
 | `docs/runbooks/MFA_RECOVERY.md` | Owner two-factor recovery procedure and separate emergency procedure (provisional) |
 | `docs/architecture/PHASE6A_EVALUATIONS.md` | Email provider shortlist and malware scanner evaluation (research only) |
 | `project-management/PHASE5I_REPORT.md` / `docs/reviews/PHASE5I_REVIEWS.md` | 5i checkpoint report and review record |
@@ -82,6 +83,7 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | 03-12-2026 | Phase 6a | Started under D-053…D-063; completed (commit `f2cb989` and the fix commit); security and billing-integrity reviews, findings fixed or deferred with reasons; **awaiting approval** before 6b |
 | 04-12-2026 | Phase 6a | **Approved** with instructions: recovery runbook owner and evidence retention (D-064); configurable limits with escalation (D-065); price change notice (D-066); Resend for email (D-067); no Amazon/AWS products (D-068). Follow-up implemented (commit `e936e98`) |
 | 04-12-2026 | Phase 6b | Authorized (D-069: Cloud API adapter, mocked requests only, local commits, no push); completed (commits `9c452c4` and the review-fix commit); security and billing-integrity reviews, findings fixed, deferred or accepted with reasons; CR-008 recorded; **awaiting approval** before 6c |
+| 04-12-2026 | Phase 6b approval, 6c authorization | **6b approved** (D-070; open items kept in RISKS R11, R38, R40, R42–R44). **6c authorized** (D-071): Atlas + BullMQ-compatible Redis, free tiers, synthetic data, owner enters credentials. Proposed services D-072 (Atlas M0 on Google Cloud/Azure; Upstash on Google Cloud, since Redis Cloud free has no TLS) |
 
 ## Blocked / open
 - B2 / PG-1: partner-managed billing eligibility (production blocker)
@@ -105,4 +107,4 @@ Windows Server 2022 Eval, 16 GB RAM · Node 24.22.1, npm 12.2.1, corepack 0.36.0
 - Phase 4: `pnpm verify` PASS (39 tests), E2E 10/10 PASS, audit clean; Atlas/Redis checks NOT EXECUTED (no credentials); CI NOT EXECUTED (no remote). Details: `project-management/PHASE4_REPORT.md`
 
 ## Next action
-User reviews `project-management/PHASE6B_REPORT.md` → on approval start 6c. Live Meta verification remains Phase 6g and needs separate approval (D-069).
+6c (D-071): the owner creates the free Atlas and Upstash resources and enters credentials in `.env.local` / `.env.integration.local` following `docs/runbooks/DEV_INFRASTRUCTURE_SETUP.md` (no credentials in the conversation). Then: connection checks, real-database and real-Redis integration suites, BullMQ outbox fan-out and Redis rate limits, reviews, report. Stop after 6c for approval. Live Meta verification remains 6g (separate approval).
