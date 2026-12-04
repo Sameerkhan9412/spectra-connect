@@ -1,4 +1,6 @@
-# Development infrastructure setup: MongoDB Atlas and Redis (Phase 6c)
+# Development infrastructure setup: MongoDB Atlas (Phase 6c)
+
+> **Update 04-12-2026 (D-074): Redis is not used anywhere.** Skip Part B, Step 12 and every `REDIS_…` line. Only the MongoDB steps apply.
 
 | Field | Value |
 |---|---|
