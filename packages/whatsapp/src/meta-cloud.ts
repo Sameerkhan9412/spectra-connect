@@ -93,8 +93,12 @@ export const META_MEDIA_RULES: Readonly<
   },
 });
 
-/** Hosts that may receive the token for media downloads (lookaside.fbsbx.com) [VERIFY 6g]. */
-const MEDIA_HOST_SUFFIX = '.fbsbx.com';
+/** Hosts that may receive the token for media downloads (6b-S02: exact match) [VERIFY 6g]. */
+const MEDIA_HOSTS: ReadonlySet<string> = new Set(['lookaside.fbsbx.com']);
+/** Send codes that do not prove the message was refused (6b-S01/B01). */
+const SEND_AMBIGUOUS_CODES: ReadonlySet<string> = new Set(['1', '2', '131000', '131016', '133004']);
+/** Throttling refusals: safe to retry because Meta refused before processing. */
+const SEND_THROTTLE_CODES: ReadonlySet<string> = new Set(['4', '80007', '130429', '131056']);
 
 export interface MetaCloudOptions {
   graphApiVersion?: string;
@@ -150,8 +154,8 @@ type Outcome =
   | { kind: 'network' };
 
 const DIGITS = /^\d{1,30}$/;
-const E164 = /^\+?[1-9]\d{7,14}$/;
-const MEDIA_ID = /^[A-Za-z0-9._-]{1,128}$/;
+const E164 = /^\+[1-9]\d{7,14}$/;
+const MEDIA_ID = /^(?!\.+$)[A-Za-z0-9._-]{1,128}$/; // 6b-S03: never only dots
 const MESSAGE_ID = /^[A-Za-z0-9._=:+/-]{1,256}$/;
 const TEMPLATE_NAME = /^[a-z0-9_]{1,512}$/;
 const LANGUAGE = /^[a-z]{2,3}(_[A-Z]{2,3})?$/;
@@ -187,6 +191,10 @@ export class MetaCloudProvider implements WhatsAppProvider {
     if (!GRAPH_API_VERSION_RE.test(version)) throw new Error('Invalid Graph API version');
     const base = opts.baseUrl ?? META_GRAPH_BASE_URL;
     const u = new URL(base);
+    // 6b-S05: another host only in tests; the token must reach nothing but Graph.
+    if (u.hostname !== 'graph.facebook.com' && process.env.NODE_ENV !== 'test') {
+      throw new Error('The Graph API base URL can only be overridden in tests');
+    }
     if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash) {
       throw new Error('The Graph API base URL must be a plain https URL');
     }
@@ -337,6 +345,7 @@ export class MetaCloudProvider implements WhatsAppProvider {
     content: Record<string, unknown>,
     callbackData?: string,
   ): Promise<SendResult> {
+    if (acc.provider !== this.name) return invalid('INVALID_ACCOUNT'); // 6b-S06
     if (!acc.phoneNumberId || !DIGITS.test(acc.phoneNumberId)) return invalid('INVALID_ACCOUNT');
     if (!acc.accessToken) {
       return {
@@ -402,11 +411,19 @@ export class MetaCloudProvider implements WhatsAppProvider {
       }
       if (out.kind === 'timeout') return { kind: 'ambiguous', reason: 'timeout' };
       if (out.kind === 'network') return { kind: 'ambiguous', reason: 'connection failed' };
-      // An error answer: Meta did not accept the message.
-      if (!out.error) {
-        if (out.status >= 500) return { kind: 'ambiguous', reason: `http ${out.status}` };
-        if (out.status !== 429) return invalid(`HTTP_${out.status}`);
+      // 6b-S01/B01: a server error, or a "temporarily unavailable / unknown" code, does not
+      // prove the message was not queued; it is ambiguous and never re-sent [VERIFY 6g].
+      if (out.status >= 500 || (out.error && SEND_AMBIGUOUS_CODES.has(out.error.code))) {
+        this.log('warn', 'send outcome unknown', {
+          op: 'send',
+          httpStatus: out.status,
+          code: out.error?.code,
+          fbtraceId: out.error?.fbtraceId,
+        });
+        return { kind: 'ambiguous', reason: `http ${out.status}` };
       }
+      // A 4xx error answer: Meta refused the message.
+      if (!out.error && out.status !== 429) return invalid(`HTTP_${out.status}`);
       const code = out.error?.code ?? `HTTP_${out.status}`;
       const errorClass = classifyProviderError({
         ...(out.error ? { code: out.error.code } : {}),
@@ -419,7 +436,9 @@ export class MetaCloudProvider implements WhatsAppProvider {
         fbtraceId: out.error?.fbtraceId,
         attempt,
       });
-      if (errorClass === 'retryable' && attempt < this.maxRetries) {
+      // Only definite throttling refusals are retried here; others go back to core.
+      const throttled = out.status === 429 || SEND_THROTTLE_CODES.has(code);
+      if (errorClass === 'retryable' && throttled && attempt < this.maxRetries) {
         await this.sleep(this.backoff(attempt));
         continue;
       }
@@ -493,7 +512,10 @@ export class MetaCloudProvider implements WhatsAppProvider {
       if (Number.isFinite(declared) && declared > maxBytes) throw new Error('media too large');
       const got = await this.fetchMedia(m.url, token, maxBytes);
       if (got === 'not_found') continue;
-      if (typeof m.sha256 === 'string' && m.sha256.length > 0) {
+      if (typeof m.sha256 !== 'string' || m.sha256.length === 0) {
+        // 6b-S04: accepted (the file is still scanned and sniffed) but visible [VERIFY 6g].
+        this.log('warn', 'media without checksum', { op: 'download' });
+      } else {
         const hex = createHash('sha256').update(got).digest('hex');
         const b64 = createHash('sha256').update(got).digest('base64');
         if (m.sha256.toLowerCase() !== hex && m.sha256 !== b64) {
@@ -649,6 +671,7 @@ export class MetaCloudProvider implements WhatsAppProvider {
   // ---------------------------------------------------------------- plumbing
 
   private creds(acc: ProviderAccountRef, op: string) {
+    if (acc.provider !== this.name) throw this.localError(op, 'Account is not a Cloud API account');
     if (!acc.accessToken) throw this.localError(op, 'No access token for this account', 'auth');
     if (acc.phoneNumberId !== undefined && !DIGITS.test(acc.phoneNumberId)) {
       throw this.localError(op, 'Invalid phone number ID');
@@ -856,8 +879,7 @@ function allowedMediaUrl(raw: string): boolean {
     !u.username &&
     !u.password &&
     (u.port === '' || u.port === '443') &&
-    u.hostname.endsWith(MEDIA_HOST_SUFFIX) &&
-    u.hostname.length > MEDIA_HOST_SUFFIX.length
+    MEDIA_HOSTS.has(u.hostname)
   );
 }
 

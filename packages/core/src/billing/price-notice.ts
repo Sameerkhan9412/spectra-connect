@@ -43,7 +43,10 @@ export async function dispatchPriceChangeNotices(
   const v = await deps.billing.PricingVersion.findById(versionId).lean();
   if (!v || v.status !== 'verified') return { notified: 0 };
   const before = new Date(v.effectiveFrom.getTime() - 1);
+  // 6a1-B05: a back-dated version already superseded by a later one changes nothing now.
+  const checkAt = new Date(Math.max(deps.now().getTime(), v.effectiveFrom.getTime()));
   let notified = 0;
+  let failed = 0;
   let lastId: Types.ObjectId | null = null;
   for (;;) {
     const orgs: { _id: Types.ObjectId }[] = await deps.core.Organization.find(
@@ -64,22 +67,29 @@ export async function dispatchPriceChangeNotices(
     lastId = orgs[orgs.length - 1]!._id;
     for (const { _id: org } of orgs) {
       const ctx = systemTenantContext('pricing-notice', org, correlationId);
+      // 6a1-B02: one organization's failure does not stop the others; the job retries.
       const done = await runWithContext(ctx, async () => {
         const sub = await findLiveSubscription(deps, org);
         const args = { organizationId: org, ...(sub ? { planCode: sub.planCode } : {}) };
-        const next = await resolvePricingVersion(deps, { ...args, at: v.effectiveFrom });
-        if (!next?._id.equals(v._id)) return false; // a more specific scope applies to them
+        const next = await resolvePricingVersion(deps, { ...args, at: checkAt });
+        if (!next?._id.equals(v._id)) return false; // a more specific scope or later version
         const current = await resolvePricingVersion(deps, { ...args, at: before });
+        // 6a1-B01: every category and market in either version, so OTHER-market fallbacks
+        // and removed rates are reported too.
+        const keys = new Map<string, { category: string; market: string }>();
+        for (const r of [...(current?.rates ?? []), ...v.rates]) {
+          keys.set(`${r.category}:${r.market}`, { category: r.category, market: r.market });
+        }
         const rows: PriceChangeNoticeDoc['rows'] = [];
-        for (const r of v.rates) {
-          const now = priceOrNull(current, r.category, r.market);
-          const then = priceOrNull(v, r.category, r.market)!;
+        for (const { category, market } of keys.values()) {
+          const now = priceOrNull(current, category, market);
+          const then = priceOrNull(v, category, market);
           if (now === then) continue;
           rows.push({
-            category: r.category,
-            market: r.market,
+            category,
+            market,
             ...(now !== null ? { currentPaise: now.toString() } : {}),
-            newPaise: then.toString(),
+            ...(then !== null ? { newPaise: then.toString() } : {}),
           });
         }
         if (rows.length === 0) return false;
@@ -112,7 +122,9 @@ export async function dispatchPriceChangeNotices(
               urgent: v.urgentReason ? 'yes' : '',
               rows: rows
                 .slice(0, 20)
-                .map((r) => `${r.category}:${r.market}:${r.currentPaise ?? '-'}:${r.newPaise}`)
+                .map(
+                  (r) => `${r.category}:${r.market}:${r.currentPaise ?? '-'}:${r.newPaise ?? '-'}`,
+                )
                 .join(';'),
             },
             dedupKey: `price-change:${v._id.toString()}:${org.toString()}`,
@@ -120,11 +132,20 @@ export async function dispatchPriceChangeNotices(
           deps.now(),
         );
         return created;
+      }).catch((err: unknown) => {
+        failed++;
+        deps.log?.error(
+          { versionId, organizationId: org.toString(), err: (err as Error).name },
+          'price change notice failed',
+        );
+        return false;
       });
       if (done) notified++;
     }
   }
-  deps.log?.info({ versionId, notified }, 'price change notices dispatched');
+  deps.log?.info({ versionId, notified, failed }, 'price change notices dispatched');
+  // Retried by the outbox (idempotent per organization); dead letters are alerted (R-list).
+  if (failed > 0) throw new Error(`price change notices failed for ${failed} organizations`);
   return { notified };
 }
 

@@ -7,9 +7,9 @@ Test levels: U unit · I integration · E e2e · S security · C concurrency · 
 
 ## Summary
 
-- Requirements: **283** · User stories: **59** · Cross-reference errors: **0**
-- By release/priority: R1 Could: 1, R1 Must: 231, R1 Should: 17, R2 Could: 1, R2 Must: 31, R2 Should: 2
-- By module: ADMIN: 10, API: 9, AUDIT: 3, AUTH: 14, AUTO: 11, BILL: 24, BR: 29, CAM: 17, CRM: 16, HOOK: 3, INBOX: 11, INV: 2, MEDIA: 12, MSG: 9, NFR: 22, NOTIF: 2, OTP: 4, PLAT: 5, PRIV: 8, REPORT: 7, SEC: 13, SM: 9, TEN: 12, TEST: 9, TPL: 8, WA: 14
+- Requirements: **284** · User stories: **59** · Cross-reference errors: **0**
+- By release/priority: R1 Could: 1, R1 Must: 232, R1 Should: 17, R2 Could: 1, R2 Must: 31, R2 Should: 2
+- By module: ADMIN: 10, API: 9, AUDIT: 3, AUTH: 14, AUTO: 11, BILL: 25, BR: 29, CAM: 17, CRM: 16, HOOK: 3, INBOX: 11, INV: 2, MEDIA: 12, MSG: 9, NFR: 22, NOTIF: 2, OTP: 4, PLAT: 5, PRIV: 8, REPORT: 7, SEC: 13, SM: 9, TEN: 12, TEST: 9, TPL: 8, WA: 14
 
 ## Matrix
 
@@ -140,6 +140,7 @@ Test levels: U unit · I integration · E e2e · S security · C concurrency · 
 | BILL-027 | R1 | Must | US-061 | SRS BILL-027 AC | docs/specifications/<module>.md (Phase 2+) | T-BILL-027 [S,D] | — | Specified |
 | BILL-028 | R1 | Must | US-007, US-065 | SRS BILL-028 AC | docs/specifications/<module>.md (Phase 2+) | T-BILL-028 [I] | — | Specified |
 | BILL-029 | R1 | Must | US-041 | SRS BILL-029 AC | docs/specifications/<module>.md (Phase 2+) | T-BILL-029 [U,I,C] | — | Specified |
+| BILL-030 | R1 | Must | US-091 | SRS BILL-030 AC | docs/specifications/<module>.md (Phase 2+) | T-BILL-030 [I,S] | — | Specified |
 | INV-001 | R2 | Must | US-120 | SRS INV-001 AC | docs/specifications/<module>.md (Phase 2+) | T-INV-001 [I,D] | — | Specified |
 | INV-002 | R1 | Must | US-120 | SRS INV-002 AC | docs/specifications/<module>.md (Phase 2+) | T-INV-002 [U,D] | — | Specified |
 | MEDIA-001 | R1 | Must | US-070 | SRS MEDIA-001 AC | docs/specifications/<module>.md (Phase 2+) | T-MEDIA-001 [I,S] | — | Specified |

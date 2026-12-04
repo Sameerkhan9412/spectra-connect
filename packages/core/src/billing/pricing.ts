@@ -189,11 +189,12 @@ export async function verifyPricingVersion(
   }
   // D-066: a version that replaces live pricing needs a customer-facing reason and the notice
   // period, unless an urgent provider-imposed exception is recorded by a second administrator.
-  const replacesLive = await deps.billing.PricingVersion.exists({
+  const liveFilter = {
     _id: trusted({ $ne: v._id }),
     status: 'verified',
     ...(deps.config.allowSyntheticPricing && !deps.config.production ? {} : { synthetic: false }),
-  } as never);
+  } as never;
+  const replacesLive = await deps.billing.PricingVersion.exists(liveFilter);
   const changeReason = args.changeReason?.trim().slice(0, 500) ?? '';
   const urgentReason = args.urgentReason?.trim().slice(0, 500) ?? '';
   const noticeMs = deps.config.priceChangeNoticeMs ?? 7 * 24 * 3600_000;
@@ -250,6 +251,10 @@ export async function verifyPricingVersion(
       { session },
     );
     if (res.modifiedCount !== 1) throw new AppError('CONFLICT', 'Pricing version changed; reload');
+    // 6a1-B03: another version verified meanwhile turns this into a change needing notice.
+    if (!replacesLive && (await deps.billing.PricingVersion.exists(liveFilter).session(session))) {
+      throw new AppError('CONFLICT', 'Another pricing version was verified meanwhile; reload');
+    }
     await platformAudit(
       deps,
       ctx!,
@@ -265,11 +270,18 @@ export async function verifyPricingVersion(
             : {}),
           ...(replacesLive ? { notice: urgent ? 'urgent_exception' : 'standard' } : {}),
         },
-        ...(urgent
-          ? { reason: `Urgent: ${urgentReason}` }
-          : below.length > 0
-            ? { reason: args.belowCostReason!.trim() }
-            : {}),
+        // 6a1-B06: both reasons when a change is urgent and below cost.
+        ...(urgent || below.length > 0
+          ? {
+              reason: [
+                urgent ? `Urgent: ${urgentReason}` : '',
+                below.length > 0 ? `Below cost: ${args.belowCostReason!.trim()}` : '',
+              ]
+                .filter(Boolean)
+                .join(' | ')
+                .slice(0, 1000),
+            }
+          : {}),
       },
       session,
     );

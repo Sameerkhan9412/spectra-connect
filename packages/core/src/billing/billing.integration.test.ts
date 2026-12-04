@@ -773,6 +773,68 @@ describe('pricing versions (BILL-022/023/025)', () => {
     );
   });
 
+  it('6a1-B01/B05: notices cover OTHER-market fallbacks and removed rates; superseded versions notify nobody', async () => {
+    const org = await newOrg('own-pc3');
+    const scope = { kind: 'org', refId: org.toString() };
+    const rate = (category: string, market: string, amount: string) => ({
+      category,
+      market,
+      sourceCurrency: 'INR',
+      sourceAmount: amount,
+      fxRate: '1',
+    });
+    const base = await runWithContext(admin(), () =>
+      createPricingVersion(
+        deps,
+        draft({
+          scope,
+          effectiveFrom: '2026-12-01T00:00:00Z',
+          rates: [
+            rate('marketing', 'IN', '0.50'),
+            rate('marketing', 'OTHER', '1.00'),
+            rate('utility', 'IN', '0.20'),
+          ],
+        }),
+      ),
+    );
+    await runWithContext(admin(true, 'super-2'), () =>
+      verifyPricingVersion(deps, { id: base.id, ...NOW }),
+    );
+    // The new version drops the IN marketing row (falls back to OTHER) and utility entirely.
+    const next = await runWithContext(admin(), () =>
+      createPricingVersion(
+        deps,
+        draft({
+          scope,
+          effectiveFrom: '2026-12-12T00:00:00Z',
+          rates: [rate('marketing', 'OTHER', '1.00')],
+        }),
+      ),
+    );
+    await runWithContext(admin(), () =>
+      verifyPricingVersion(deps, { id: next.id, changeReason: 'Simplified to one rate' }),
+    );
+    expect(await dispatchPriceChangeNotices(deps, next.id, 't')).toEqual({ notified: 1 });
+    const n = await runWithContext(systemTenantContext('test', org, 't'), () =>
+      billing.PriceChangeNotice.findOne({
+        organizationId: org,
+        pricingVersionId: next.id,
+      } as never).lean(),
+    );
+    expect(n!.rows).toEqual([
+      { category: 'marketing', market: 'IN', currentPaise: '55', newPaise: '110' },
+      { category: 'utility', market: 'IN', currentPaise: '22' },
+    ]);
+    // 6a1-B05: the base version is superseded by `next` once that applies: no notice for it.
+    const saved = clock;
+    clock = new Date('2026-12-12T00:00:01Z');
+    try {
+      expect(await dispatchPriceChangeNotices(deps, base.id, 't')).toEqual({ notified: 0 });
+    } finally {
+      clock = saved;
+    }
+  });
+
   it('D-066: price changes need a reason and 7 days notice (urgent exception by a second admin); affected orgs are told; no retroactive prices', async () => {
     const orgA = await newOrg('own-pc1');
     const orgB = await newOrg('own-pc2');

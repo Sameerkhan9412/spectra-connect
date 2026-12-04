@@ -71,7 +71,7 @@ export default async function OverviewPage({
               <li key={`${row.category}-${row.market}`}>
                 {row.category} ({row.market}):{' '}
                 {row.currentPaise ? inr(BigInt(row.currentPaise)) : 'not priced'} →{' '}
-                {inr(BigInt(row.newPaise))} per message
+                {row.newPaise ? `${inr(BigInt(row.newPaise))} per message` : 'no longer offered'}
               </li>
             ))}
           </ul>

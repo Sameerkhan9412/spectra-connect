@@ -130,7 +130,7 @@ test('owner two-factor recovery: second admin approves; the owner sees it and ca
   await expect(a.getByRole('heading', { name: 'Account recovery (two-factor)' })).toBeVisible();
   await axeClean(a);
   await a.getByLabel("Owner's registered email").fill(owner.email);
-  await a.getByLabel('Support ticket').fill('SUP-E2E-6A');
+  await a.locator('#rc-ticket').fill('SUP-E2E-6A'); // the escalation form has its own ticket field
   await a.getByLabel('Where the evidence is kept (ticket attachment)').fill('SUP-E2E-6A file 1');
   await a.getByLabel(/Live video call/).check();
   await a.getByLabel(/recent payment/).check();

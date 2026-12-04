@@ -85,8 +85,10 @@ const CATALOGUE: Record<string, (d: Data) => NoticeText> = {
     title: 'Scheduled campaign did not start',
     body:
       d.code === 'PRICE_INCREASED'
-        ? 'A scheduled campaign was paused because message prices rose above the amount you authorized. Review the new cost and resume it to approve.'
-        : `A scheduled campaign could not start (${clean(d.code, 60) || 'see the campaign for details'}).`,
+        ? 'A scheduled campaign was paused because its cost rose above the amount you authorized. Review the new cost and resume it to approve.'
+        : d.code === 'COST_APPROVAL_REQUIRED'
+          ? 'A scheduled campaign is waiting for you to approve its current cost. Review it and resume the campaign to start.'
+          : `A scheduled campaign could not start (${clean(d.code, 60) || 'see the campaign for details'}).`,
     link: '/app/campaigns',
   }),
   price_change: (d) => {
@@ -97,8 +99,10 @@ const CATALOGUE: Record<string, (d: Data) => NoticeText> = {
       .map((r) => {
         const [category = '', market = '', now = '', next = ''] = r.split(':');
         const cur = /^[0-9]{1,15}$/.test(now) ? formatPaise(now) : 'not priced';
-        const nxt = /^[0-9]{1,15}$/.test(next) ? formatPaise(next) : '?';
-        return `${clean(category, 20)} (${clean(market, 8)}): ${cur} -> ${nxt} per message`;
+        const nxt = /^[0-9]{1,15}$/.test(next)
+          ? `${formatPaise(next)} per message`
+          : 'no longer offered';
+        return `${clean(category, 20)} (${clean(market, 8)}): ${cur} -> ${nxt}`;
       });
     const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(d.effectiveFrom ?? '')
       ? `${d.effectiveFrom!.slice(0, 16).replace('T', ' ')} UTC`

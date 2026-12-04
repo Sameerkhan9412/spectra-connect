@@ -4,9 +4,9 @@
 |---|---|
 | Project | Spectra Connect (repo name `spectra-connect`, Spectra Technologies) |
 | Execution mode | Phase-wise (approval required at every gate) |
-| Current phase | 6 — Integrations (plan approved with restrictions, D-053…D-063). **6a complete, awaiting approval before 6b** |
-| Next step | Owner reviews `project-management/PHASE6A_REPORT.md`; on approval start 6b (WhatsApp Cloud API adapter, mocked tests only) |
-| Last updated | 03-12-2026 |
+| Current phase | 6 — Integrations (D-053…D-063). 6a approved (D-064). **6b complete (mocked only), awaiting approval before 6c** |
+| Next step | Owner reviews `project-management/PHASE6B_REPORT.md`; on approval start 6c |
+| Last updated | 04-12-2026 |
 
 ## Stack baseline (D-020; final choices at Gate 2)
 Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set) + Mongoose or justified alternative · Cloudinary · Redis (cloud, BullMQ-compatible, TBD) + BullMQ · React Flow · Tailwind + shadcn/ui · Node workers · Razorpay (test mode) · Meta WhatsApp Cloud API via adapter (mock default) · Zod · Vitest · Playwright · Docker (future Linux deploy) · GitHub Actions · pnpm + Turborepo (subject to review) · Auth: Auth.js vs Better Auth ADR at Gate 2.
@@ -80,6 +80,8 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | 03-12-2026 | Phase 5 | **Closed** (D-052) |
 | 03-12-2026 | Phase 6 | Planning authorized (D-052); plan **approved with restrictions** (D-053…D-063): order 6a→6g, no tunnels or public endpoints, live calls only in 6g with approval, stop after each increment |
 | 03-12-2026 | Phase 6a | Started under D-053…D-063; completed (commit `f2cb989` and the fix commit); security and billing-integrity reviews, findings fixed or deferred with reasons; **awaiting approval** before 6b |
+| 04-12-2026 | Phase 6a | **Approved** with instructions: recovery runbook owner and evidence retention (D-064); configurable limits with escalation (D-065); price change notice (D-066); Resend for email (D-067); no Amazon/AWS products (D-068). Follow-up implemented (commit `e936e98`) |
+| 04-12-2026 | Phase 6b | Authorized (D-069: Cloud API adapter, mocked requests only, local commits, no push); completed (commits `9c452c4` and the review-fix commit); security and billing-integrity reviews, findings fixed, deferred or accepted with reasons; CR-008 recorded; **awaiting approval** before 6c |
 
 ## Blocked / open
 - B2 / PG-1: partner-managed billing eligibility (production blocker)
@@ -98,8 +100,9 @@ Windows Server 2022 Eval, 16 GB RAM · Node 24.22.1, npm 12.2.1, corepack 0.36.0
 - Re-check of architecture fixes executed 02-12-2026 (15 fixed, 8 new findings → CR-004)
 - Independent UX review executed 02-12-2026 (16 findings, applied)
 - Independent architecture review executed 02-12-2026: verdict 'Ready for Gate 2 after fixes', 20 findings, all applied (`docs/reviews/PHASE2_ARCHITECTURE_REVIEW.md`)
+- Phase 6b (04-12-2026): `pnpm verify` PASS (318 tests), E2E and audit: see `project-management/PHASE6B_REPORT.md`, traceability 284 requirements 0 errors. **Mocked HTTP only**; no request reached Meta
 - Phase 6a (03-12-2026): `pnpm verify` PASS (291 tests), E2E 46 passed / 18 skipped (two full runs), `pnpm audit` clean, traceability 0 errors. All mocked/local; no real external service used
 - Phase 4: `pnpm verify` PASS (39 tests), E2E 10/10 PASS, audit clean; Atlas/Redis checks NOT EXECUTED (no credentials); CI NOT EXECUTED (no remote). Details: `project-management/PHASE4_REPORT.md`
 
 ## Next action
-User reviews `project-management/PHASE6A_REPORT.md` → on approval start 6b (real WhatsApp Cloud API adapter, mocked integration tests, no account, no live calls, no tunnel). Each live integration needs its own approval; account-dependent increments start only when the owner supplies credentials in `.env.local`.
+User reviews `project-management/PHASE6B_REPORT.md` → on approval start 6c. Live Meta verification remains Phase 6g and needs separate approval (D-069).

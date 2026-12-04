@@ -286,6 +286,20 @@ describe('meta-cloud adapter: sends (mocked HTTP)', () => {
     expect(await p.sendText(acc, 'not-a-number', 'Hi')).toMatchObject({
       code: 'INVALID_RECIPIENT',
     });
+    // 6b-S07: a leading + is required (no national formats).
+    expect(await p.sendText(acc, '919876543210', 'Hi')).toMatchObject({
+      code: 'INVALID_RECIPIENT',
+    });
+    // 6b-S06: accounts of another provider (e.g. mock-connected) never reach Meta.
+    expect(await p.sendText({ ...acc, provider: 'mock' }, TO, 'Hi')).toMatchObject({
+      code: 'INVALID_ACCOUNT',
+    });
+    await expect(p.getNumberHealth({ ...acc, provider: 'mock' })).rejects.toThrow(/Cloud API/);
+    // 6b-S03: dot-only media IDs never reach a Graph URL.
+    expect(await p.sendMedia(acc, TO, { kind: 'image', mediaId: '..' })).toMatchObject({
+      code: 'INVALID_MEDIA',
+    });
+    await expect(p.downloadMedia(acc, '..', 1024)).rejects.toBeInstanceOf(ProviderMediaGoneError);
     const blocked = harness([], { recipientAllowlist: [] });
     expect(await blocked.p.sendText(acc, TO, 'Hi')).toMatchObject({
       code: 'RECIPIENT_NOT_ALLOWLISTED',
@@ -356,10 +370,22 @@ describe('meta-cloud adapter: sends (mocked HTTP)', () => {
     expect(g.calls).toHaveLength(1);
     const u = harness([json(200, { messaging_product: 'whatsapp' })]);
     expect(await u.p.sendText(acc, TO, 'Hi')).toMatchObject({ kind: 'ambiguous' });
-    // A 5xx carrying a Meta error body means Meta refused it: retried by class.
-    const s = harness([metaError(500, 131000), accepted()]);
-    expect(await s.p.sendText(acc, TO, 'Hi')).toMatchObject({ kind: 'accepted' });
-    expect(s.calls).toHaveLength(2);
+    // 6b-S01/B01: a 5xx (even with a Meta error body) or an "unknown / temporarily
+    // unavailable" code may have been queued: ambiguous, never re-sent.
+    for (const r of [
+      metaError(500, 131000),
+      metaError(503, 2),
+      metaError(400, 1),
+      metaError(400, 131016),
+    ]) {
+      const s = harness([r, accepted()]);
+      expect(await s.p.sendText(acc, TO, 'Hi')).toMatchObject({ kind: 'ambiguous' });
+      expect(s.calls).toHaveLength(1);
+    }
+    // A plain HTTP 429 refusal is throttling: retried.
+    const t429 = harness([new Response('slow down', { status: 429 }), accepted()]);
+    expect(await t429.p.sendText(acc, TO, 'Hi')).toMatchObject({ kind: 'accepted' });
+    expect(t429.calls).toHaveLength(2);
   }, 10_000);
 
   it('the same callback data is sent once: concurrent and repeated calls share the result', async () => {
@@ -464,6 +490,10 @@ describe('meta-cloud adapter: media (mocked HTTP)', () => {
     expect(evil.calls).toHaveLength(1);
     const lookalike = harness([info('https://fbsbx.com.attacker.example/x')]);
     await expect(lookalike.p.downloadMedia(acc, '777', 1024)).rejects.toThrow(/allowed/);
+    // 6b-S02: only the documented host, not every subdomain.
+    const sub = harness([info('https://other.fbsbx.com/x')]);
+    await expect(sub.p.downloadMedia(acc, '777', 1024)).rejects.toThrow(/allowed/);
+    expect(sub.calls).toHaveLength(1);
     // Expired URL (404): a fresh URL is fetched once.
     const refresh = harness([
       info(),

@@ -152,12 +152,20 @@ export async function runLaunch(
       // D-066: a scheduled start re-checks the cost; above what the user authorized it pauses
       // and asks for approval (resuming approves the new cost).
       const authorized = c.schedule?.authorizedTotalPaise;
-      if (p.by.startsWith('system:') && authorized && /^[0-9]{1,20}$/.test(authorized)) {
+      if (p.by.startsWith('system:') && c.schedule) {
+        // 6a1-B04a: schedules made before D-066 carry no authorized cost: ask first.
+        if (!authorized || !/^[0-9]{1,20}$/.test(authorized)) {
+          return await fail(
+            'COST_APPROVAL_REQUIRED',
+            'Review the current cost and resume the campaign to approve it before it starts.',
+          );
+        }
         const cost = ev.rows.reduce((t, r) => (r.reason ? t : t + r.price!.pricePaise), 0n);
         if (cost > BigInt(authorized)) {
+          // 6a1-B04c: total cost (prices or audience); the user reviews either way.
           return await fail(
             'PRICE_INCREASED',
-            `Prices rose since scheduling: the cost is now ${cost.toString()} paise, above the ${authorized} paise you authorized. Review and resume to approve.`,
+            `The cost rose since scheduling: it is now ${cost.toString()} paise, above the ${authorized} paise you authorized. Review and resume to approve.`,
           );
         }
       }
@@ -734,7 +742,12 @@ async function sendOne(
   refs: {
     template: NonNullable<Awaited<ReturnType<typeof campaignRefs>>['template']>;
     number: NonNullable<Awaited<ReturnType<typeof campaignRefs>>['number']>;
-    acc: { wabaId: string; _id: Types.ObjectId; accessTokenEnc?: string };
+    acc: {
+      wabaId: string;
+      _id: Types.ObjectId;
+      provider?: 'mock' | 'meta-cloud';
+      accessTokenEnc?: string;
+    };
     category: string;
   },
   ctx: RequestContext,

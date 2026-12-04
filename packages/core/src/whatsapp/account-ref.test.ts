@@ -22,5 +22,13 @@ describe('providerAccountRef (WA-005, 6b)', () => {
       phoneNumberId: '2',
     });
     expect(providerAccountRef(undefined, 'mock', null)).toEqual({ provider: 'mock', wabaId: '' });
+    // 6b-S06: the stored provider wins over the configured one.
+    expect(providerAccountRef(box, 'meta-cloud', { wabaId: '1', provider: 'mock' }).provider).toBe(
+      'mock',
+    );
+    // 6b-S10: an undecryptable token is left out instead of throwing.
+    expect(
+      providerAccountRef(box, 'meta-cloud', { wabaId: '1', accessTokenEnc: 'garbage' }),
+    ).toEqual({ provider: 'meta-cloud', wabaId: '1' });
   });
 });

@@ -312,7 +312,8 @@ export interface PriceChangeNoticeDoc {
   pricingVersionId: Types.ObjectId;
   effectiveFrom: Date;
   /** Per category and market: price per message now and from `effectiveFrom` (paise strings). */
-  rows: { category: string; market: string; currentPaise?: string; newPaise: string }[];
+  /** `newPaise` absent: no longer offered (6a1-B01). */
+  rows: { category: string; market: string; currentPaise?: string; newPaise?: string }[];
   reason: string;
   urgent: boolean;
   createdAt: Date;
@@ -662,7 +663,7 @@ function priceChangeNoticeSchema() {
           category: { type: String, required: true, maxlength: 20 },
           market: { type: String, required: true, maxlength: 8 },
           currentPaise: { type: String, maxlength: 20 },
-          newPaise: { type: String, required: true, maxlength: 20 },
+          newPaise: { type: String, maxlength: 20 },
         },
       ],
       reason: { type: String, required: true, maxlength: 500 },

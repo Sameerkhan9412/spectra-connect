@@ -529,6 +529,48 @@ describe('campaign lifecycle (CAM-001…010, BILL-013/014, MSG-002)', () => {
     await drain();
   });
 
+  it('6a1-B04: a schedule without an authorized cost waits for approval; resuming records the approval', async () => {
+    const { org, numberId, templateId } = await readyOrg('o6q', { rupees: 500 });
+    await contact('o6q', org, '+919876543298', { name: 'A', scopes: ['utility'] });
+    const c = await as('o6q', org, () =>
+      createCampaign(deps, {
+        name: 'legacy schedule',
+        numberId,
+        templateId,
+        audience: { tags: ['vip'] },
+        variableMapping: mapping,
+      }),
+    );
+    await as('o6q', org, () =>
+      launchCampaign(deps, c.id, { mode: 'schedule', at: new Date(clock.getTime() + 10 * 60_000) }),
+    );
+    // As if scheduled before D-066: no authorized cost stored.
+    await runWithContext(systemTenantContext('t', org, 't'), () =>
+      deps.campaigns.Campaign.updateOne(
+        { _id: c.id, organizationId: org },
+        { $unset: { 'schedule.authorizedTotalPaise': '' } },
+      ),
+    );
+    clock = new Date(clock.getTime() + 10 * 60_000);
+    await runCampaignMaintenance(deps);
+    await drain();
+    const paused = await runWithContext(systemTenantContext('t', org, 't'), () =>
+      deps.campaigns.Campaign.findOne({ _id: c.id, organizationId: org }).lean(),
+    );
+    expect(paused).toMatchObject({
+      status: 'paused',
+      lastLaunchError: { code: 'COST_APPROVAL_REQUIRED' },
+    });
+    expect((await wallet(org)).reserved).toBe(0n);
+    expect(await as('o6q', org, () => resumeCampaign(deps, c.id))).toEqual({ status: 'launching' });
+    const approvals = await runWithContext(systemTenantContext('t', org, 't'), () =>
+      core.AuditLog.find({ organizationId: org, action: 'campaign.cost_approved' }).lean(),
+    );
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]!.diff).toMatchObject({ startsNow: true });
+    await drain();
+  });
+
   it('D-066: a scheduled campaign pauses at start when prices rose above the authorized cost; resuming approves', async () => {
     const { org, numberId, templateId } = await readyOrg('o6p', { rupees: 500 });
     await contact('o6p', org, '+919876543299', { name: 'A', scopes: ['utility'] });

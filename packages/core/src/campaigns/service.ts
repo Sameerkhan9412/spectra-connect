@@ -659,6 +659,14 @@ export async function resumeCampaign(deps: CampaignDeps, id: string) {
     }
     const blocker = await campaignBlocker(deps, c);
     if (blocker) throw new AppError('CONFLICT', blocker.message, { reason: blocker.reason });
+    // 6a1-B04b: resuming a paused scheduled start approves the current cost; record it.
+    if (c.schedule) {
+      const est = await estimateCampaign(deps, id);
+      await audit(deps, ctx!, 'campaign.cost_approved', c._id, {
+        authorizedTotalPaise: est.totalPaise,
+        startsNow: true,
+      });
+    }
     await requestLaunch(deps, c, ctx!);
     return { status: 'launching' as const };
   }
