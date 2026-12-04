@@ -522,11 +522,19 @@ export async function launchCampaign(deps: CampaignDeps, id: string, input: unkn
       c,
       'scheduled',
       {
-        schedule: { at: d.at, timezone: d.timezone ?? 'Asia/Kolkata' },
+        schedule: {
+          at: d.at,
+          timezone: d.timezone ?? 'Asia/Kolkata',
+          // D-066: the cost the user approves now; a higher cost at start pauses the campaign.
+          authorizedTotalPaise: est.totalPaise,
+        },
       },
       { lastLaunchError: '' },
     );
-    await audit(deps, ctx!, 'campaign.scheduled', c._id, { at: d.at.toISOString() });
+    await audit(deps, ctx!, 'campaign.scheduled', c._id, {
+      at: d.at.toISOString(),
+      authorizedTotalPaise: est.totalPaise,
+    });
     return { status: 'scheduled' as const };
   }
   if (BigInt(est.shortfallPaise) > 0n) {
@@ -631,7 +639,18 @@ export async function resumeCampaign(deps: CampaignDeps, id: string) {
   if (!c.committedAttemptId) {
     // Never started: back to scheduled, or launch now when the start time has passed.
     if (c.schedule?.at && c.schedule.at.getTime() > now.getTime()) {
-      await transition(deps, c, 'scheduled', {}, { pauseReason: '', pausedAt: '' });
+      // D-066: resuming approves the cost at current prices (shown on the campaign page).
+      const est = await estimateCampaign(deps, id);
+      await transition(
+        deps,
+        c,
+        'scheduled',
+        { 'schedule.authorizedTotalPaise': est.totalPaise },
+        { pauseReason: '', pausedAt: '' },
+      );
+      await audit(deps, ctx!, 'campaign.cost_approved', c._id, {
+        authorizedTotalPaise: est.totalPaise,
+      });
       return { status: 'scheduled' as const };
     }
     if (c.schedule?.at && now.getTime() - c.schedule.at.getTime() > LATENESS_WINDOW_MS) {

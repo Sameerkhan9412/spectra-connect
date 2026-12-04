@@ -9,6 +9,7 @@ import { AppError } from '@spectra/shared-types';
 import { Types } from 'mongoose';
 import { z } from 'zod';
 import { currentContext, type RequestContext } from '../context';
+import { enqueue } from '../jobs/outbox';
 import { assertPlatformAdmin, platformAudit } from './admin';
 import type { PricingVersionDoc } from './models';
 import { big, moneyTxn, type BillingDeps } from './wallet';
@@ -165,7 +166,7 @@ export async function createPricingVersion(deps: BillingDeps, input: unknown) {
  */
 export async function verifyPricingVersion(
   deps: BillingDeps,
-  args: { id: string; belowCostReason?: string },
+  args: { id: string; belowCostReason?: string; changeReason?: string; urgentReason?: string },
 ) {
   const ctx = currentContext();
   const admin = assertPlatformAdmin(ctx, { reauth: true, now: deps.now() });
@@ -186,6 +187,40 @@ export async function verifyPricingVersion(
       );
     }
   }
+  // D-066: a version that replaces live pricing needs a customer-facing reason and the notice
+  // period, unless an urgent provider-imposed exception is recorded by a second administrator.
+  const replacesLive = await deps.billing.PricingVersion.exists({
+    _id: trusted({ $ne: v._id }),
+    status: 'verified',
+    ...(deps.config.allowSyntheticPricing && !deps.config.production ? {} : { synthetic: false }),
+  } as never);
+  const changeReason = args.changeReason?.trim().slice(0, 500) ?? '';
+  const urgentReason = args.urgentReason?.trim().slice(0, 500) ?? '';
+  const noticeMs = deps.config.priceChangeNoticeMs ?? 7 * 24 * 3600_000;
+  const earliest = new Date(deps.now().getTime() + noticeMs);
+  const urgent = !!replacesLive && v.effectiveFrom.getTime() < earliest.getTime();
+  if (replacesLive) {
+    if (changeReason.length < 10) {
+      throw new AppError(
+        'VALIDATION_FAILED',
+        'Give the reason for the price change (at least 10 characters); customers see it',
+        { fields: ['changeReason'] },
+      );
+    }
+    if (urgent && urgentReason.length < 10) {
+      throw new AppError(
+        'CONFLICT',
+        `Customers need ${Math.round(noticeMs / 86_400_000)} days' notice: create a draft effective on or after ${earliest.toISOString()} (UTC), or record an urgent provider-imposed exception`,
+        { reason: 'notice_period', earliest: earliest.toISOString() },
+      );
+    }
+    if (urgent && v.createdBy === admin.userId) {
+      throw new AppError(
+        'FORBIDDEN',
+        'An urgent price change needs a second administrator: the person who created the draft cannot verify it',
+      );
+    }
+  }
   const below = priceTable(v).filter((r) => r.belowCost);
   if (below.length > 0 && !args.belowCostReason?.trim()) {
     throw new AppError('CONFLICT', 'Some prices are below cost; a reason is required', {
@@ -200,6 +235,8 @@ export async function verifyPricingVersion(
           status: 'verified',
           verifiedBy: admin.userId,
           verifiedAt: deps.now(),
+          ...(changeReason ? { changeReason } : {}),
+          ...(urgent ? { urgentReason } : {}),
           ...(below.length > 0
             ? {
                 belowCostApproved: {
@@ -226,12 +263,29 @@ export async function verifyPricingVersion(
           ...(v.effectiveFrom.getTime() < deps.now().getTime()
             ? { effectiveFromPassed: true, activeFrom: deps.now().toISOString() }
             : {}),
+          ...(replacesLive ? { notice: urgent ? 'urgent_exception' : 'standard' } : {}),
         },
-        ...(below.length > 0 ? { reason: args.belowCostReason!.trim() } : {}),
+        ...(urgent
+          ? { reason: `Urgent: ${urgentReason}` }
+          : below.length > 0
+            ? { reason: args.belowCostReason!.trim() }
+            : {}),
       },
       session,
     );
-    return { verified: true };
+    if (replacesLive) {
+      await enqueue(
+        deps.outbox,
+        session,
+        {
+          type: 'pricing.notice',
+          dedupKey: `pricing-notice:${v._id.toString()}`,
+          payload: { pricingVersionId: v._id.toString() },
+        },
+        deps.now(),
+      );
+    }
+    return { verified: true, urgent, noticeFrom: replacesLive ? deps.now().toISOString() : null };
   });
 }
 

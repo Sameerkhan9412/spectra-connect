@@ -11,6 +11,8 @@
 ## Stack baseline (D-020; final choices at Gate 2)
 Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set) + Mongoose or justified alternative · Cloudinary · Redis (cloud, BullMQ-compatible, TBD) + BullMQ · React Flow · Tailwind + shadcn/ui · Node workers · Razorpay (test mode) · Meta WhatsApp Cloud API via adapter (mock default) · Zod · Vitest · Playwright · Docker (future Linux deploy) · GitHub Actions · pnpm + Turborepo (subject to review) · Auth: Auth.js vs Better Auth ADR at Gate 2.
 
+**Updated 04-12-2026:** email provider **Resend** (D-067); **no Amazon/AWS products** (SES, S3, EC2, RDS, Lambda, SQS, CloudFront or other AWS-managed services; D-068); Cloudinary remains the mandatory media store.
+
 ## Implemented
 - Phase 4 foundation (commit `a77c623`): monorepo, config/live-mode guards, redacting logger, bounded-retry transactions on a replica set, money types, state-machine helper, web and worker skeletons, health endpoints, security headers, CI workflow, reviewer agents. No business features yet.
 

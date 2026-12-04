@@ -59,7 +59,8 @@ export interface CampaignDoc {
   templateId?: Types.ObjectId;
   audience: AudienceSpec;
   variableMapping: VariableMapping[];
-  schedule?: { at: Date; timezone: string };
+  /** D-066: `authorizedTotalPaise` is the estimate the user approved when scheduling. */
+  schedule?: { at: Date; timezone: string; authorizedTotalPaise?: string };
   status: CampaignStatus;
   approval?: {
     state: 'pending' | 'approved' | 'rejected';
@@ -273,7 +274,11 @@ function campaignSchema() {
         ],
         default: [],
       },
-      schedule: { at: { type: Date }, timezone: { type: String } },
+      schedule: {
+        at: { type: Date },
+        timezone: { type: String },
+        authorizedTotalPaise: { type: String, maxlength: 20 },
+      },
       status: { type: String, enum: CAMPAIGN_STATUSES, required: true },
       approval: {
         state: { type: String, enum: ['pending', 'approved', 'rejected'] },

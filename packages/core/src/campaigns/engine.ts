@@ -148,6 +148,18 @@ export async function runLaunch(
       if (blocker) return await fail('BLOCKED', blocker.message);
       const ev = await evaluateCampaign(deps, c);
       if (!ev.version) return await fail('NO_PRICING', 'Message pricing is not configured yet');
+      // D-066: a scheduled start re-checks the cost; above what the user authorized it pauses
+      // and asks for approval (resuming approves the new cost).
+      const authorized = c.schedule?.authorizedTotalPaise;
+      if (p.by.startsWith('system:') && authorized && /^[0-9]{1,20}$/.test(authorized)) {
+        const cost = ev.rows.reduce((t, r) => (r.reason ? t : t + r.price!.pricePaise), 0n);
+        if (cost > BigInt(authorized)) {
+          return await fail(
+            'PRICE_INCREASED',
+            `Prices rose since scheduling: the cost is now ${cost.toString()} paise, above the ${authorized} paise you authorized. Review and resume to approve.`,
+          );
+        }
+      }
       // 5f-B01: evaluate once per run. Rows left by an earlier, uncommitted run of this attempt
       // are removed first, so the snapshot and the reserved total always describe the same rows.
       await deps.campaigns.CampaignRecipient.deleteMany(rowsOf);

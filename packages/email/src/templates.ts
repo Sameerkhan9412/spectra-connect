@@ -83,9 +83,37 @@ const CATALOGUE: Record<string, (d: Data) => NoticeText> = {
   }),
   campaign_start_failed: (d) => ({
     title: 'Scheduled campaign did not start',
-    body: `A scheduled campaign could not start (${clean(d.code, 60) || 'see the campaign for details'}).`,
+    body:
+      d.code === 'PRICE_INCREASED'
+        ? 'A scheduled campaign was paused because message prices rose above the amount you authorized. Review the new cost and resume it to approve.'
+        : `A scheduled campaign could not start (${clean(d.code, 60) || 'see the campaign for details'}).`,
     link: '/app/campaigns',
   }),
+  price_change: (d) => {
+    const lines = (d.rows ?? '')
+      .split(';')
+      .filter(Boolean)
+      .slice(0, 20)
+      .map((r) => {
+        const [category = '', market = '', now = '', next = ''] = r.split(':');
+        const cur = /^[0-9]{1,15}$/.test(now) ? formatPaise(now) : 'not priced';
+        const nxt = /^[0-9]{1,15}$/.test(next) ? formatPaise(next) : '?';
+        return `${clean(category, 20)} (${clean(market, 8)}): ${cur} -> ${nxt} per message`;
+      });
+    const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(d.effectiveFrom ?? '')
+      ? `${d.effectiveFrom!.slice(0, 16).replace('T', ' ')} UTC`
+      : 'the date shown in the app';
+    return {
+      title: `Message prices change on ${at}`,
+      body: [
+        `${d.urgent === 'yes' ? 'Urgent change required by the provider. ' : ''}From ${at}:`,
+        ...lines,
+        `Reason: ${clean(d.reason, 300) || 'not given'}.`,
+        'Messages already reserved keep their price; nothing is billed retroactively.',
+      ].join(' '),
+      link: '/app/billing',
+    };
+  },
   campaign_auto_cancel_notice: () => ({
     title: 'Paused campaign will be cancelled',
     body: 'A campaign has been paused for a long time and will be cancelled in 48 hours unless it is resumed.',

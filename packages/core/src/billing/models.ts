@@ -298,6 +298,23 @@ export interface PricingVersionDoc {
   createdBy: string;
   verifiedBy?: string;
   verifiedAt?: Date;
+  /** D-066: why prices change (shown to customers) and the urgent-exception reason, if any. */
+  changeReason?: string;
+  urgentReason?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** D-066: one organization's notice of a verified price change (dashboard announcement). */
+export interface PriceChangeNoticeDoc {
+  _id: Types.ObjectId;
+  organizationId: Types.ObjectId;
+  pricingVersionId: Types.ObjectId;
+  effectiveFrom: Date;
+  /** Per category and market: price per message now and from `effectiveFrom` (paise strings). */
+  rows: { category: string; market: string; currentPaise?: string; newPaise: string }[];
+  reason: string;
+  urgent: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -342,6 +359,7 @@ export interface BillingModels {
   PricingVersion: Model<PricingVersionDoc>;
   ReconciliationCase: Model<ReconciliationCaseDoc>;
   MockPaymentState: Model<MockPaymentStateDoc>;
+  PriceChangeNotice: Model<PriceChangeNoticeDoc>;
 }
 
 function guarded<T>(s: Schema<T>, modelName: string, collectionName: string): Schema<T> {
@@ -632,6 +650,31 @@ function disputeSchema() {
   return guarded(s, 'Dispute', 'disputes');
 }
 
+function priceChangeNoticeSchema() {
+  const s = new Schema<PriceChangeNoticeDoc>(
+    {
+      organizationId: { type: Schema.Types.ObjectId, required: true },
+      pricingVersionId: { type: Schema.Types.ObjectId, required: true },
+      effectiveFrom: { type: Date, required: true },
+      rows: [
+        {
+          _id: false,
+          category: { type: String, required: true, maxlength: 20 },
+          market: { type: String, required: true, maxlength: 8 },
+          currentPaise: { type: String, maxlength: 20 },
+          newPaise: { type: String, required: true, maxlength: 20 },
+        },
+      ],
+      reason: { type: String, required: true, maxlength: 500 },
+      urgent: { type: Boolean, required: true },
+    },
+    { ...opts, collection: 'price_change_notices' },
+  );
+  s.index({ organizationId: 1, pricingVersionId: 1 }, { unique: true });
+  s.index({ organizationId: 1, effectiveFrom: -1 });
+  return guarded(s, 'PriceChangeNotice', 'price_change_notices');
+}
+
 function pricingVersionSchema() {
   const s = new Schema<PricingVersionDoc>(
     {
@@ -671,6 +714,8 @@ function pricingVersionSchema() {
       createdBy: { type: String, required: true },
       verifiedBy: { type: String },
       verifiedAt: { type: Date },
+      changeReason: { type: String, maxlength: 500 },
+      urgentReason: { type: String, maxlength: 500 },
     },
     { ...opts, collection: 'pricing_versions' },
   );
@@ -740,5 +785,6 @@ export function registerBillingModels(conn: Connection): BillingModels {
     PricingVersion: get('PricingVersion', pricingVersionSchema),
     ReconciliationCase: get('ReconciliationCase', reconciliationCaseSchema),
     MockPaymentState: get('MockPaymentState', mockPaymentStateSchema),
+    PriceChangeNotice: get('PriceChangeNotice', priceChangeNoticeSchema),
   };
 }

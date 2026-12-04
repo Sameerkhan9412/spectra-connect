@@ -132,6 +132,47 @@ export interface MfaRecoveryDoc {
   closedBy?: string;
   closedAt?: Date;
   closeReason?: string;
+  /** D-065: the approved escalation that allowed this request past a limit. */
+  escalationId?: Types.ObjectId;
+  /** D-064: when staff confirmed the ticket evidence was deleted (due 30 days after closure). */
+  evidenceDeletedAt?: Date;
+  evidenceDeletedBy?: string;
+}
+
+/** D-065: abuse limits, configurable (env), with these secure defaults. */
+export interface MfaRecoveryLimits {
+  requestsPerAdminPerDay: number;
+  failedLookupsPerAdminPerDay: number;
+  requestsPerPersonPer30Days: number;
+  /** D-064: ticket evidence must be deleted this long after the case closes (at most 30 days). */
+  evidenceRetentionDays: number;
+}
+export const MFA_ESCALATION_STATUSES = [
+  'pending_approval',
+  'approved',
+  'used',
+  'rejected',
+  'expired',
+] as const;
+
+/** D-065: a one-time, second-admin-approved exception to the recovery limits for one email. */
+export interface MfaRecoveryEscalationDoc {
+  _id: Types.ObjectId;
+  /** SHA-256 of the normalised email: matched without storing the address. */
+  emailHash: string;
+  emailMasked: string;
+  ticketRef: string;
+  reason: string;
+  status: (typeof MFA_ESCALATION_STATUSES)[number];
+  requestedBy: string;
+  requestedAt: Date;
+  decidedBy?: string;
+  decidedAt?: Date;
+  decisionReason?: string;
+  /** Pending: decide by then. Approved: use by then. */
+  expiresAt: Date;
+  usedAt?: Date;
+  usedByRecoveryId?: Types.ObjectId;
 }
 
 export interface AdminModels {
@@ -140,6 +181,7 @@ export interface AdminModels {
   BreakGlassGrant: Model<BreakGlassGrantDoc>;
   Adjustment: Model<AdjustmentDoc>;
   MfaRecovery: Model<MfaRecoveryDoc>;
+  MfaRecoveryEscalation: Model<MfaRecoveryEscalationDoc>;
 }
 
 const base = { versionKey: false as const, strict: 'throw' as const };
@@ -253,6 +295,9 @@ export function registerAdminModels(conn: Connection): AdminModels {
           closedBy: { type: String },
           closedAt: { type: Date },
           closeReason: { type: String, maxlength: 500 },
+          escalationId: { type: Schema.Types.ObjectId },
+          evidenceDeletedAt: { type: Date },
+          evidenceDeletedBy: { type: String },
         },
         { ...base, collection: 'mfa_recoveries' },
       );
@@ -263,6 +308,29 @@ export function registerAdminModels(conn: Connection): AdminModels {
       s.index({ targetUserId: 1, requestedAt: -1 });
       s.index({ requestedBy: 1, requestedAt: -1 });
       s.index({ status: 1, approvalDeadline: 1 });
+      return s;
+    }),
+    MfaRecoveryEscalation: get('MfaRecoveryEscalation', () => {
+      const s = new Schema<MfaRecoveryEscalationDoc>(
+        {
+          emailHash: { type: String, required: true, maxlength: 64 },
+          emailMasked: { type: String, required: true, maxlength: 260 },
+          ticketRef: { type: String, required: true, maxlength: 80 },
+          reason: { type: String, required: true, maxlength: 500 },
+          status: { type: String, enum: MFA_ESCALATION_STATUSES, required: true },
+          requestedBy: { type: String, required: true },
+          requestedAt: { type: Date, required: true },
+          decidedBy: { type: String },
+          decidedAt: { type: Date },
+          decisionReason: { type: String, maxlength: 500 },
+          expiresAt: { type: Date, required: true },
+          usedAt: { type: Date },
+          usedByRecoveryId: { type: Schema.Types.ObjectId },
+        },
+        { ...base, collection: 'mfa_recovery_escalations' },
+      );
+      s.index({ emailHash: 1, status: 1, expiresAt: 1 });
+      s.index({ requestedBy: 1, requestedAt: -1 });
       return s;
     }),
   };

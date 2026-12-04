@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Owner | Platform support lead (CONFIRM WITH CLIENT) |
+| Owner | **Platform Security Administrator** (D-064); secondary reviewer: another authorized platform administrator |
 | Applies to | Organization owners who lost both their authenticator and their backup codes |
-| Status | PROVISIONAL. The identity-check standards below need client and legal confirmation (NEEDS LEGAL REVIEW) |
+| Status | Approved 04-12-2026 (D-064, D-065). Identity-check standards and retention remain subject to legal requirements (NEEDS LEGAL REVIEW) |
 
 ## 1. Who recovers whom
 
@@ -29,17 +29,18 @@ Administrators never ask for, see or record a password, two-factor secret or bac
    | `registered_phone_callback` | Supporting | Call the number **already on file**, never a number the caller gives |
    | `registered_email` | Supporting | Confirmation from the registered address. **Never enough alone**: a lost or compromised mailbox is a common takeover path |
 
-   Keep all evidence in the ticket system, with restricted access and retention per policy (NEEDS LEGAL REVIEW). The console stores only the ticket attachment reference.
+   Collect only the minimum evidence needed for these checks, and handle it as in section 2a. The console stores only the ticket attachment reference, never the evidence.
 3. **Open the request** in Admin → Account recovery, with the email, ticket, evidence reference, the checks done and a reason. This needs re-authentication.
    - The owner is emailed immediately at the registered address.
    - Every ineligible email gets the same "no eligible owner" answer: unknown, not an owner, an administrator, your own account, or no two-factor. Each miss is audited with a masked address.
    - Limits:
      - one open request per person;
-     - per person within 30 days (PLACEHOLDER):
+     - per person within 30 days (configurable, `MFA_RECOVERY_PERSON_30D_MAX`, default 3):
        - no new request after a completed reset;
        - no new request after the owner cancelled one (escalate first);
        - at most 3 requests, whatever their outcome;
-     - per administrator per 24 hours (PLACEHOLDER): at most 3 requests and at most 5 unmatched lookups.
+     - per administrator per 24 hours: at most 3 requests (`MFA_RECOVERY_ADMIN_DAILY_MAX`) and at most 5 unmatched lookups (`MFA_RECOVERY_LOOKUPS_DAILY_MAX`). The settings are bounded so they cannot be switched off.
+   - **Escalation for a legitimate request above a limit (D-065):** in Admin → Account recovery, ask for an escalation (owner's email, ticket, reason). **Another administrator** reviews the ticket and approves or rejects it. An approved escalation lets the administrator who asked open **one** request for that email within 24 hours; it does not skip the identity checks, the second approval of the recovery or the waiting period. Every step is audited (`mfa_recovery.escalation_*`), and the recovery record links to the escalation.
    - Every refusal at a limit is audited and logged as an abuse signal.
 4. **Second administrator.** A different administrator reviews the ticket evidence independently and approves or rejects within 24 hours. Without a decision in that time, the request expires.
 5. **Waiting period.** After approval, the reset takes effect after 24 hours (`MFA_RECOVERY_DELAY_HOURS`; configuration refuses less outside development). The owner is emailed with the time.
@@ -56,6 +57,17 @@ Administrators never ask for, see or record a password, two-factor secret or bac
 8. **Close the ticket**, with a link to the audit entries:
    - `mfa_recovery.requested`, `.approved` and `.completed` in the platform audit log;
    - the same entries in each organization the person owns.
+
+## 2a. Evidence handling and retention (D-064)
+
+| Rule | How |
+|---|---|
+| Minimum evidence | Only what the checks need (for an ID: type and last 4 characters noted; the image itself only if the ticket system needs it). No extra copies, no chat attachments |
+| Where | The ticket system's restricted attachment area: encrypted at rest, access limited to the Platform Security Administrator and the reviewing administrator. **Never** in Cloudinary (public or private), email threads or shared drives |
+| How long | At most **30 days after the case closes** (completed, rejected, cancelled or expired), subject to legal requirements (`MFA_RECOVERY_EVIDENCE_DAYS`, maximum 30) |
+| Deletion | The Platform Security Administrator deletes the attachments with the ticket system's permanent delete (not just archive), then clicks **Confirm evidence deleted** on the case in Admin → Account recovery. The case keeps only non-sensitive audit data (who, when, which checks, ticket number); the evidence reference is replaced with "deleted <date>" and `mfa_recovery.evidence_deleted` is audited |
+| Monitoring | The Account recovery page shows "evidence overdue for deletion"; cases past their date are highlighted. Check it weekly |
+| Legal hold | If a legal hold applies, record it in the ticket and do not delete; tell the owner of this runbook (NEEDS LEGAL REVIEW) |
 
 ## 3. Abuse monitoring
 

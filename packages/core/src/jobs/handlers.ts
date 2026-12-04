@@ -2,6 +2,7 @@ import { trusted } from '@spectra/database';
 import { AppError } from '@spectra/shared-types';
 import { Types } from 'mongoose';
 import { deliverMockPaymentEvent } from '../billing/mock';
+import { dispatchPriceChangeNotices } from '../billing/price-notice';
 import { processPaymentWebhook, sweepPaymentOrders } from '../billing/payments';
 import { reconcileAll } from '../billing/reconcile';
 import { submitRefund } from '../billing/refunds';
@@ -259,6 +260,15 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
     },
 
     // 5i-S02: owner notices (suspension, support access), queued with the change.
+    // D-066: price change notices for the organizations a verified version affects.
+    'pricing.notice': async (p, ev) => {
+      await dispatchPriceChangeNotices(
+        billing(),
+        str(p, 'pricingVersionId'),
+        `outbox:${ev._id.toString()}`,
+      );
+    },
+
     'owner.notify': async (p, ev) => {
       if (!deps.notify) throw new Error('owner notification is not configured');
       await dispatchNotice(deps.notify, {

@@ -1,5 +1,6 @@
 import { trusted, withTxn } from '@spectra/database';
 import { AppError } from '@spectra/shared-types';
+import { createHash } from 'node:crypto';
 import { Types, type ClientSession } from 'mongoose';
 import { z } from 'zod';
 import { recordAudit, type AuditEvent } from '../audit';
@@ -13,6 +14,7 @@ import {
   STRONG_IDENTITY_CHECKS,
   type IdentityCheck,
   type MfaRecoveryDoc,
+  type MfaRecoveryLimits,
 } from './models';
 import { isPlatformAdmin, type AdminDeps } from './service';
 
@@ -28,15 +30,20 @@ import { isPlatformAdmin, type AdminDeps } from './service';
 
 /** A second approval must arrive within this window. */
 export const MFA_RECOVERY_APPROVAL_WINDOW_MS = 24 * 3600_000;
-/** No new recovery for the same person within this period after a completed one (PLACEHOLDER). */
+/** Per-person window: completed resets, owner cancellations and request counts (D-065). */
 export const MFA_RECOVERY_COOLDOWN_MS = 30 * 24 * 3600_000;
-/** Requests one admin may open per rolling 24 hours (abuse limit, PLACEHOLDER). */
-export const MFA_RECOVERY_REQUESTS_PER_ADMIN_PER_DAY = 3;
+/** An escalation must be decided, then used, within this window. */
+export const MFA_ESCALATION_WINDOW_MS = 24 * 3600_000;
 
-/** Failed owner lookups one admin may make per rolling 24 hours (6a-S04, PLACEHOLDER). */
-export const MFA_RECOVERY_FAILED_LOOKUPS_PER_ADMIN_PER_DAY = 5;
-/** Requests for one person (any outcome) within the cooldown window before escalation (6a-S03). */
-export const MFA_RECOVERY_REQUESTS_PER_PERSON = 3;
+export const MFA_RECOVERY_DEFAULT_LIMITS: Readonly<MfaRecoveryLimits> = Object.freeze({
+  requestsPerAdminPerDay: 3,
+  failedLookupsPerAdminPerDay: 5,
+  requestsPerPersonPer30Days: 3,
+  evidenceRetentionDays: 30,
+});
+export function recoveryLimits(deps: AdminDeps): MfaRecoveryLimits {
+  return { ...MFA_RECOVERY_DEFAULT_LIMITS, ...(deps.mfaRecoveryLimits ?? {}) };
+}
 
 const DAY_MS = 24 * 3600_000;
 const OWNER_CANCELLED = 'Cancelled by the account owner';
@@ -90,6 +97,10 @@ function identity(deps: AdminDeps) {
   return deps.identity;
 }
 
+export function hashEmail(email: string): string {
+  return createHash('sha256').update(email.trim().toLowerCase()).digest('hex');
+}
+
 export function maskEmail(email: string | null): string {
   if (!email) return '(deleted user)';
   const [local = '', domain = ''] = email.split('@');
@@ -139,19 +150,39 @@ export async function requestMfaRecovery(deps: AdminDeps, input: unknown) {
   const d = parse(requestInput, input);
   const id = identity(deps);
   const now = deps.now();
+  const limits = recoveryLimits(deps);
+  // D-065: a limit can be passed once with an approved escalation for this email, requested by
+  // this admin and approved by another. It is claimed in the same transaction as the request.
+  const emailHash = hashEmail(d.email);
+  let escalationId: Types.ObjectId | undefined;
+  const hit = async (what: string, message: string) => {
+    if (escalationId) return;
+    const e = await deps.admin.MfaRecoveryEscalation.findOne({
+      emailHash,
+      requestedBy: admin.userId,
+      status: 'approved',
+      expiresAt: trusted({ $gt: now }) as unknown as Date,
+    }).lean();
+    if (e) {
+      escalationId = e._id;
+      deps.log?.info({ limit: what, escalationId: e._id.toString() }, 'mfa recovery escalated');
+      return;
+    }
+    await limitHit(
+      deps,
+      ctx,
+      what,
+      `${message} If the request is legitimate, ask for an escalation (a second administrator approves it).`,
+    );
+  };
 
   const sinceDay = new Date(now.getTime() - DAY_MS);
   const mine = await deps.admin.MfaRecovery.countDocuments({
     requestedBy: admin.userId,
     requestedAt: trusted({ $gte: sinceDay }) as unknown as Date,
   });
-  if (mine >= MFA_RECOVERY_REQUESTS_PER_ADMIN_PER_DAY) {
-    await limitHit(
-      deps,
-      ctx,
-      'admin_daily',
-      'Too many recovery requests today. Ask another administrator.',
-    );
+  if (mine >= limits.requestsPerAdminPerDay) {
+    await hit('admin_daily', 'Too many recovery requests today. Ask another administrator.');
   }
 
   const failed = await deps.core.PlatformAuditLog.countDocuments({
@@ -159,13 +190,8 @@ export async function requestMfaRecovery(deps: AdminDeps, input: unknown) {
     'actor.id': admin.userId,
     at: trusted({ $gte: sinceDay }),
   } as never);
-  if (failed >= MFA_RECOVERY_FAILED_LOOKUPS_PER_ADMIN_PER_DAY) {
-    await limitHit(
-      deps,
-      ctx,
-      'admin_lookups',
-      'Too many unmatched lookups today. Ask another administrator.',
-    );
+  if (failed >= limits.failedLookupsPerAdminPerDay) {
+    await hit('admin_lookups', 'Too many unmatched lookups today. Ask another administrator.');
   }
 
   const user = await id.findUserByEmail(d.email);
@@ -193,9 +219,7 @@ export async function requestMfaRecovery(deps: AdminDeps, input: unknown) {
     completedAt: trusted({ $gte: windowStart }),
   });
   if (recent) {
-    await limitHit(
-      deps,
-      ctx,
+    await hit(
       'target_cooldown',
       'This account was recovered recently. Escalate before another reset.',
     );
@@ -206,20 +230,13 @@ export async function requestMfaRecovery(deps: AdminDeps, input: unknown) {
     { closeReason: 1 },
   ).lean();
   if (history.some((h) => h.closeReason === OWNER_CANCELLED)) {
-    await limitHit(
-      deps,
-      ctx,
+    await hit(
       'target_owner_cancelled',
       'The owner cancelled a recent reset. Escalate and contact the owner on a channel on file.',
     );
   }
-  if (history.length >= MFA_RECOVERY_REQUESTS_PER_PERSON) {
-    await limitHit(
-      deps,
-      ctx,
-      'target_requests',
-      'Too many recent requests for this person. Escalate.',
-    );
+  if (history.length >= limits.requestsPerPersonPer30Days) {
+    await hit('target_requests', 'Too many recent requests for this person. Escalate.');
   }
   const admins = await deps.admin.PlatformAdmin.countDocuments({ status: 'active' });
   if (admins < 2) {
@@ -242,9 +259,20 @@ export async function requestMfaRecovery(deps: AdminDeps, input: unknown) {
     requestedBy: admin.userId,
     requestedAt: now,
     approvalDeadline: new Date(now.getTime() + MFA_RECOVERY_APPROVAL_WINDOW_MS),
+    ...(escalationId ? { escalationId } : {}),
   };
   try {
     await withTxn(deps.conn, async (session) => {
+      if (escalationId) {
+        const used = await deps.admin.MfaRecoveryEscalation.updateOne(
+          { _id: escalationId, status: 'approved', expiresAt: trusted({ $gt: now }) },
+          { $set: { status: 'used', usedAt: now, usedByRecoveryId: record._id } },
+          { session },
+        );
+        if (used.modifiedCount !== 1) {
+          throw new AppError('CONFLICT', 'The escalation was already used or has expired');
+        }
+      }
       await deps.admin.MfaRecovery.create([record], { session });
       await auditEverywhere(
         deps,
@@ -252,7 +280,11 @@ export async function requestMfaRecovery(deps: AdminDeps, input: unknown) {
         record,
         {
           action: 'mfa_recovery.requested',
-          diff: { ticketRef: d.ticketRef, identityChecks: d.identityChecks.join(',') },
+          diff: {
+            ticketRef: d.ticketRef,
+            identityChecks: d.identityChecks.join(','),
+            ...(escalationId ? { escalationId: escalationId.toString() } : {}),
+          },
           reason: d.reason,
         },
         session,
@@ -496,6 +528,11 @@ export async function listMfaRecoveries(deps: AdminDeps) {
       effectiveAt: r.effectiveAt?.toISOString() ?? null,
       completedAt: r.completedAt?.toISOString() ?? null,
       closeReason: r.closeReason ?? null,
+      evidenceDueAt: evidenceDueAt(deps, r)?.toISOString() ?? null,
+      evidenceDeletedAt: r.evidenceDeletedAt?.toISOString() ?? null,
+      evidenceOverdue:
+        !r.evidenceDeletedAt && (evidenceDueAt(deps, r)?.getTime() ?? Infinity) <= now,
+      escalated: !!r.escalationId,
       canApprove: pending && r.requestedBy !== admin.userId,
       canWithdraw: pending && r.requestedBy === admin.userId,
       canCancel: r.status === 'scheduled' || pending,
@@ -651,5 +688,199 @@ export async function mfaRecoveryStats(deps: AdminDeps) {
     action: 'mfa_recovery.limit_hit',
     at: trusted({ $gte: since }) as unknown as Date,
   } as never);
-  return { open, completed24h, limitHits24h };
+  // D-064: closed cases whose ticket evidence is past its deletion date.
+  const closed = await deps.admin.MfaRecovery.find(
+    {
+      activeKey: trusted({ $exists: false }),
+      evidenceDeletedAt: trusted({ $exists: false }),
+      status: trusted({
+        $in: ['completed', 'cancelled', 'rejected', 'expired'],
+      }) as unknown as 'completed',
+    },
+    { completedAt: 1, closedAt: 1 },
+  ).lean();
+  const nowMs = deps.now().getTime();
+  const evidenceOverdue = closed.filter(
+    (r) => (evidenceDueAt(deps, r)?.getTime() ?? Infinity) <= nowMs,
+  ).length;
+  return { open, completed24h, limitHits24h, evidenceOverdue, limits: recoveryLimits(deps) };
+}
+
+// ---------------------------------------------------------------- escalations (D-065)
+
+const escalationInput = z.strictObject({
+  email: z
+    .email()
+    .max(254)
+    .transform((v) => v.trim().toLowerCase()),
+  ticketRef,
+  reason,
+});
+
+/**
+ * D-065: an administrator asks for a one-time exception to the recovery limits for one email.
+ * Another administrator must approve it; it is then usable once, by the requester, for 24 h.
+ * Nothing about the account is revealed here (the email is stored hashed and masked).
+ */
+export async function requestMfaEscalation(deps: AdminDeps, input: unknown) {
+  const { ctx, admin } = adminOnly(deps, true);
+  const d = parse(escalationInput, input);
+  const now = deps.now();
+  const recent = await deps.admin.MfaRecoveryEscalation.countDocuments({
+    requestedBy: admin.userId,
+    requestedAt: trusted({ $gte: new Date(now.getTime() - DAY_MS) }) as unknown as Date,
+  });
+  if (recent >= recoveryLimits(deps).requestsPerAdminPerDay) {
+    await limitHit(deps, ctx, 'escalations_daily', 'Too many escalation requests today.');
+  }
+  const doc = {
+    _id: new Types.ObjectId(),
+    emailHash: hashEmail(d.email),
+    emailMasked: maskEmail(d.email),
+    ticketRef: d.ticketRef,
+    reason: d.reason,
+    status: 'pending_approval' as const,
+    requestedBy: admin.userId,
+    requestedAt: now,
+    expiresAt: new Date(now.getTime() + MFA_ESCALATION_WINDOW_MS),
+  };
+  await withTxn(deps.conn, async (session) => {
+    await deps.admin.MfaRecoveryEscalation.create([doc], { session });
+    await platformAudit(
+      deps.billing,
+      ctx,
+      {
+        action: 'mfa_recovery.escalation_requested',
+        target: { kind: 'mfa_recovery_escalation', id: doc._id.toString() },
+        diff: { email: doc.emailMasked, ticketRef: d.ticketRef },
+        reason: d.reason,
+      },
+      session,
+    );
+  });
+  deps.log?.warn({ escalationId: doc._id.toString() }, 'mfa recovery escalation requested');
+  return { id: doc._id.toString(), status: doc.status };
+}
+
+export async function decideMfaEscalation(
+  deps: AdminDeps,
+  input: { id: string; approve: boolean; reason: string },
+) {
+  const { ctx, admin } = adminOnly(deps, true);
+  const id = parse(oid, input.id);
+  const why = parse(reason, input.reason);
+  const now = deps.now();
+  const e = await deps.admin.MfaRecoveryEscalation.findById(id).lean();
+  if (!e || e.status !== 'pending_approval' || e.expiresAt.getTime() <= now.getTime()) {
+    throw new AppError('NOT_FOUND', 'Pending escalation not found');
+  }
+  if (e.requestedBy === admin.userId) {
+    throw new AppError('FORBIDDEN', 'Another administrator must decide this escalation');
+  }
+  const status = input.approve ? ('approved' as const) : ('rejected' as const);
+  await withTxn(deps.conn, async (session) => {
+    const r = await deps.admin.MfaRecoveryEscalation.updateOne(
+      { _id: id, status: 'pending_approval', expiresAt: trusted({ $gt: now }) },
+      {
+        $set: {
+          status,
+          decidedBy: admin.userId,
+          decidedAt: now,
+          decisionReason: why,
+          ...(input.approve
+            ? { expiresAt: new Date(now.getTime() + MFA_ESCALATION_WINDOW_MS) }
+            : {}),
+        },
+      },
+      { session },
+    );
+    if (r.modifiedCount !== 1)
+      throw new AppError('CONFLICT', 'This escalation was already decided');
+    await platformAudit(
+      deps.billing,
+      ctx,
+      {
+        action: input.approve
+          ? 'mfa_recovery.escalation_approved'
+          : 'mfa_recovery.escalation_rejected',
+        target: { kind: 'mfa_recovery_escalation', id: id.toString() },
+        diff: { email: e.emailMasked, ticketRef: e.ticketRef, requestedBy: e.requestedBy },
+        reason: why,
+      },
+      session,
+    );
+  });
+  return { status };
+}
+
+export async function listMfaEscalations(deps: AdminDeps) {
+  const { admin } = adminOnly(deps, false);
+  const now = deps.now().getTime();
+  const rows = await deps.admin.MfaRecoveryEscalation.find({})
+    .sort({ requestedAt: -1 })
+    .limit(50)
+    .lean();
+  return rows.map((e) => {
+    const live = e.expiresAt.getTime() > now;
+    return {
+      id: e._id.toString(),
+      email: e.emailMasked,
+      ticketRef: e.ticketRef,
+      reason: e.reason,
+      status: live || e.status === 'used' || e.status === 'rejected' ? e.status : 'expired',
+      requestedBy: e.requestedBy,
+      requestedAt: e.requestedAt.toISOString(),
+      decidedBy: e.decidedBy ?? null,
+      expiresAt: e.expiresAt.toISOString(),
+      canDecide: e.status === 'pending_approval' && live && e.requestedBy !== admin.userId,
+    };
+  });
+}
+
+// ---------------------------------------------------------------- evidence retention (D-064)
+
+/** When the ticket evidence of a closed case must be deleted (closure + retention period). */
+export function evidenceDueAt(
+  deps: AdminDeps,
+  r: Pick<MfaRecoveryDoc, 'completedAt' | 'closedAt'>,
+): Date | null {
+  const closed = r.completedAt ?? r.closedAt;
+  if (!closed) return null;
+  return new Date(closed.getTime() + recoveryLimits(deps).evidenceRetentionDays * DAY_MS);
+}
+
+/**
+ * D-064: staff confirm they deleted the evidence from the ticket system. The record keeps only
+ * non-sensitive audit data; the evidence reference is replaced.
+ */
+export async function confirmEvidenceDeleted(deps: AdminDeps, input: { id: string }) {
+  const { ctx, admin } = adminOnly(deps, true);
+  const id = parse(oid, input.id);
+  const now = deps.now();
+  const r = await deps.admin.MfaRecovery.findById(id).lean();
+  if (!r || r.activeKey || r.status === 'applying' || r.evidenceDeletedAt) {
+    throw new AppError('NOT_FOUND', 'No closed case with evidence to delete');
+  }
+  await withTxn(deps.conn, async (session) => {
+    const res = await deps.admin.MfaRecovery.updateOne(
+      { _id: id, evidenceDeletedAt: trusted({ $exists: false }) },
+      {
+        $set: {
+          evidenceDeletedAt: now,
+          evidenceDeletedBy: admin.userId,
+          evidenceRef: `deleted ${now.toISOString().slice(0, 10)}`,
+        },
+      },
+      { session },
+    );
+    if (res.modifiedCount !== 1) throw new AppError('CONFLICT', 'Already recorded');
+    await auditEverywhere(
+      deps,
+      ctx,
+      r,
+      { action: 'mfa_recovery.evidence_deleted', diff: { ticketRef: r.ticketRef } },
+      session,
+    );
+  });
+  return { deleted: true };
 }

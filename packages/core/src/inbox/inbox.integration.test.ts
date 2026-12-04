@@ -546,7 +546,21 @@ describe('5g review regressions', () => {
         synthetic: true,
       }),
     );
-    await runWithContext(admin, () => verifyPricingVersion(billing, { id: pv }));
+    // D-066: effective now, so the urgent exception applies; a second admin verifies it.
+    const admin2: RequestContext = {
+      ...admin,
+      actor: {
+        ...(admin.actor as Extract<RequestContext['actor'], { kind: 'platform_admin' }>),
+        userId: 'super-2',
+      },
+    };
+    await runWithContext(admin2, () =>
+      verifyPricingVersion(billing, {
+        id: pv,
+        changeReason: 'Plan price for this scenario',
+        urgentReason: 'Test: immediate provider-imposed change',
+      }),
+    );
     await inbound(ids, '919876543230', 'hi');
     const id = (await as('r1', org, () => listConversations(deps, {}))).conversations[0]!.id;
     await as('r1', org, () =>

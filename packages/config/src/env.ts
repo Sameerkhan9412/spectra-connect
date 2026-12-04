@@ -101,6 +101,14 @@ const serverSchema = z
     ADMIN_ADJUSTMENT_EXPIRY_DAYS: z.coerce.number().int().min(1).max(90).default(7),
     /** Owner two-factor recovery takes effect this many hours after approval (AUTH-012, 24). */
     MFA_RECOVERY_DELAY_HOURS: z.coerce.number().int().min(1).max(168).default(24),
+    /** D-065 recovery limits (secure defaults; bounded so they cannot be switched off). */
+    MFA_RECOVERY_ADMIN_DAILY_MAX: z.coerce.number().int().min(1).max(10).default(3),
+    MFA_RECOVERY_LOOKUPS_DAILY_MAX: z.coerce.number().int().min(1).max(20).default(5),
+    MFA_RECOVERY_PERSON_30D_MAX: z.coerce.number().int().min(1).max(10).default(3),
+    /** D-064: ticket evidence deleted at most this many days after the case closes. */
+    MFA_RECOVERY_EVIDENCE_DAYS: z.coerce.number().int().min(1).max(30).default(30),
+    /** D-066: advance notice before a price change takes effect (days, default 7). */
+    PRICE_CHANGE_NOTICE_DAYS: z.coerce.number().int().min(1).max(90).default(7),
     /** Media storage per organization in MB (MEDIA-009). PLACEHOLDER until plans set it. */
     MEDIA_QUOTA_MB: z.coerce.number().int().min(1).max(1_000_000).default(1024),
     /** Port for the worker's liveness endpoint (optional). */
@@ -319,5 +327,6 @@ export function billingSettings(cfg: ServerConfig) {
     allowSyntheticPricing: cfg.BILLING_ALLOW_SYNTHETIC_PRICING,
     production: cfg.APP_ENV === 'production',
     webhookSecret: cfg.PAYMENTS_WEBHOOK_SECRET ?? '',
+    priceChangeNoticeMs: cfg.PRICE_CHANGE_NOTICE_DAYS * 24 * 3600_000,
   };
 }

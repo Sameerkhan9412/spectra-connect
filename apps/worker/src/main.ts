@@ -177,6 +177,12 @@ async function main(): Promise<void> {
     dualApprovalPaise: BigInt(config.ADMIN_DUAL_APPROVAL_PAISE),
     adjustmentExpiryMs: config.ADMIN_ADJUSTMENT_EXPIRY_DAYS * 24 * 3600_000,
     mfaRecoveryDelayMs: config.MFA_RECOVERY_DELAY_HOURS * 3600_000,
+    mfaRecoveryLimits: {
+      requestsPerAdminPerDay: config.MFA_RECOVERY_ADMIN_DAILY_MAX,
+      failedLookupsPerAdminPerDay: config.MFA_RECOVERY_LOOKUPS_DAILY_MAX,
+      requestsPerPersonPer30Days: config.MFA_RECOVERY_PERSON_30D_MAX,
+      evidenceRetentionDays: config.MFA_RECOVERY_EVIDENCE_DAYS,
+    },
     identity,
     log,
   };

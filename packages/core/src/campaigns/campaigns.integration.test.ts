@@ -16,7 +16,11 @@ import type { Role } from '../authz/roles';
 import { mockPaymentEmitter, mongoMockPaymentStore, simulateMockCheckout } from '../billing/mock';
 import { registerBillingModels, type BillingModels } from '../billing/models';
 import { createRechargeOrder, createSubscriptionOrder } from '../billing/payments';
-import { seedSyntheticPricing } from '../billing/pricing';
+import {
+  createPricingVersion,
+  seedSyntheticPricing,
+  verifyPricingVersion,
+} from '../billing/pricing';
 import { reconcileWallet } from '../billing/reconcile';
 import { balancesOf, type BillingDeps } from '../billing/wallet';
 import { registerContactModels } from '../contacts/models';
@@ -523,6 +527,81 @@ describe('campaign lifecycle (CAM-001…010, BILL-013/014, MSG-002)', () => {
     });
     await scheduleRecurringJobs(outbox, clock); // the worker's scheduler path also works
     await drain();
+  });
+
+  it('D-066: a scheduled campaign pauses at start when prices rose above the authorized cost; resuming approves', async () => {
+    const { org, numberId, templateId } = await readyOrg('o6p', { rupees: 500 });
+    await contact('o6p', org, '+919876543299', { name: 'A', scopes: ['utility'] });
+    const c = await as('o6p', org, () =>
+      createCampaign(deps, {
+        name: 'price rise',
+        numberId,
+        templateId,
+        audience: { tags: ['vip'] },
+        variableMapping: mapping,
+      }),
+    );
+    await as('o6p', org, () =>
+      launchCampaign(deps, c.id, { mode: 'schedule', at: new Date(clock.getTime() + 10 * 60_000) }),
+    );
+    const stored = await runWithContext(systemTenantContext('t', org, 't'), () =>
+      deps.campaigns.Campaign.findOne({ _id: c.id, organizationId: org }).lean(),
+    );
+    const authorized = BigInt(stored!.schedule!.authorizedTotalPaise!);
+    expect(authorized).toBeGreaterThan(0n);
+    // A higher price becomes effective before the start (urgent exception, second admin).
+    const adminCtx = (userId: string): RequestContext => ({
+      actor: { kind: 'platform_admin', userId, sessionId: 'a', mfaVerified: true, reauthAt: clock },
+      correlationId: 'a',
+    });
+    const pv = await runWithContext(adminCtx('super-1'), () =>
+      createPricingVersion(billing, {
+        scope: { kind: 'global' },
+        effectiveFrom: new Date(clock.getTime() + 5 * 60_000).toISOString(),
+        rates: [
+          {
+            category: 'utility',
+            market: 'IN',
+            sourceCurrency: 'INR',
+            sourceAmount: '9.00',
+            fxRate: '1',
+          },
+        ],
+        markup: { type: 'bps', bps: 0 },
+        synthetic: true,
+      }),
+    );
+    await runWithContext(adminCtx('super-2'), () =>
+      verifyPricingVersion(billing, {
+        id: pv.id,
+        changeReason: 'Test: provider raised utility rates',
+        urgentReason: 'Test: provider change effective at once',
+      }),
+    );
+    clock = new Date(clock.getTime() + 10 * 60_000);
+    await runCampaignMaintenance(deps);
+    await drain();
+    const paused = await runWithContext(systemTenantContext('t', org, 't'), () =>
+      deps.campaigns.Campaign.findOne({ _id: c.id, organizationId: org }).lean(),
+    );
+    expect(paused).toMatchObject({
+      status: 'paused',
+      pauseReason: 'price_increased',
+      lastLaunchError: { code: 'PRICE_INCREASED' },
+    });
+    expect((await wallet(org)).reserved).toBe(0n); // nothing reserved at the higher price
+    expect(
+      await outbox.countDocuments({
+        type: 'billing.notify',
+        organizationId: org,
+        'payload.kind': 'campaign_start_failed',
+        'payload.code': 'PRICE_INCREASED',
+      } as never),
+    ).toBe(1);
+    // The user reviews and resumes: that approves the new cost and the campaign starts.
+    expect(await as('o6p', org, () => resumeCampaign(deps, c.id))).toEqual({ status: 'launching' });
+    await drain();
+    expect((await as('o6p', org, () => getCampaign(deps, c.id))).status).not.toBe('paused');
   });
 
   it('template category change pauses the campaign; resume re-prices and re-checks consent (TPL-008)', async () => {

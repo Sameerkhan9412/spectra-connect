@@ -114,6 +114,16 @@ export default async function PricingPage() {
                       >
                         <input type="hidden" name="id" value={v.id} />
                         <Field
+                          id={`cr-${v.id}`}
+                          name="changeReason"
+                          label="Reason for the change (customers see it)"
+                        />
+                        <Field
+                          id={`ur-${v.id}`}
+                          name="urgentReason"
+                          label="Urgent exception: provider-imposed reason (only if inside the notice period; a second administrator must verify)"
+                        />
+                        <Field
                           id={`bc-${v.id}`}
                           name="belowCostReason"
                           label="Below-cost reason (only if needed)"

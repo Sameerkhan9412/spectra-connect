@@ -58,6 +58,7 @@ export function createBillingDeps(args: {
     allowSyntheticPricing: s.allowSyntheticPricing,
     production: s.production,
     webhookSecret: s.webhookSecret,
+    ...(s.priceChangeNoticeMs ? { priceChangeNoticeMs: s.priceChangeNoticeMs } : {}),
   };
   return {
     conn: args.conn,

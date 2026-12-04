@@ -4,7 +4,7 @@
 |---|---|
 | Date | 03-12-2026 |
 | Related | ADR-007 (email), ADR-008 (scanner), D-057, D-060 |
-| Status | Research only. No account was created and nothing was purchased |
+| Status | Research only. No account was created and nothing was purchased. **Outcome:** Resend chosen (D-067); AWS products excluded (D-068) |
 
 Prices and limits come from the vendors' public pages, retrieved on 03-12-2026. They change often, so re-check each item marked [VERIFY] before choosing.
 
@@ -24,7 +24,9 @@ Prices and limits come from the vendors' public pages, retrieved on 03-12-2026. 
 | **Postmark** | 100 emails/month (testing only, no overage) | Basic $15/month for 10,000 emails ($1.80 per 1,000 extra) | Strong transactional deliverability reputation. The free allowance is very small | postmarkapp.com/pricing |
 | **Brevo** | 300 emails/day on the free plan (SMTP and API) | Paid tiers remove the "Sent with Brevo" footer [VERIFY] | The free plan probably adds Brevo branding [VERIFY]. It is a marketing-platform vendor, which is not needed here | brevo.com/features/email-api |
 
-**Recommendation (for your decision in 6f):**
+**Decision (04-12-2026): Resend (D-067). Amazon SES is excluded by D-068; the row above is kept for the record only.**
+
+Original recommendation:
 - **Development and staging: Resend free plan.** It costs nothing and needs no card [VERIFY]. 100 emails a day is enough for test sessions, and the API is the simplest to adapt.
 - **Production: Amazon SES** if volume grows (lowest unit cost), or **Resend Pro** if a simpler setup is preferred.
 

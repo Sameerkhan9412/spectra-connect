@@ -1,4 +1,4 @@
-import { decide, overviewReport, runWithContext } from '@spectra/core';
+import { decide, overviewReport, runWithContext, upcomingPriceChanges } from '@spectra/core';
 import Link from 'next/link';
 import { Card } from '@/components/ui';
 import { inr } from '@/lib/money';
@@ -29,6 +29,13 @@ export default async function OverviewPage({
   const o = canReports
     ? await runWithContext(r.ctx, () => overviewReport(rt.campaigns, { days }))
     : null;
+  // D-066: dashboard announcement of price changes for owners and billing administrators.
+  const seesPrices = ['organization_owner', 'organization_admin', 'billing_manager'].includes(
+    r.ctx.tenant!.role,
+  );
+  const priceChanges = seesPrices
+    ? await runWithContext(r.ctx, () => upcomingPriceChanges(rt.billing))
+    : [];
   const tiles: { label: string; value: number; hint?: string }[] = o
     ? [
         {
@@ -49,6 +56,32 @@ export default async function OverviewPage({
     : [];
   return (
     <div className="space-y-6">
+      {priceChanges.map((p) => (
+        <section
+          key={p.id}
+          aria-label="Price change announcement"
+          className="rounded-2xl border border-warning bg-warning-soft p-4 text-sm"
+        >
+          <h2 className="font-semibold">
+            {p.urgent ? 'Urgent price change' : 'Message prices are changing'} on{' '}
+            {p.effectiveFrom.slice(0, 16).replace('T', ' ')} UTC
+          </h2>
+          <ul className="mt-2 space-y-0.5">
+            {p.rows.map((row) => (
+              <li key={`${row.category}-${row.market}`}>
+                {row.category} ({row.market}):{' '}
+                {row.currentPaise ? inr(BigInt(row.currentPaise)) : 'not priced'} →{' '}
+                {inr(BigInt(row.newPaise))} per message
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2">Reason: {p.reason}</p>
+          <p className="mt-1 text-muted-foreground">
+            Messages already reserved keep their price. Scheduled campaigns that would cost more
+            pause and ask for approval.
+          </p>
+        </section>
+      ))}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <h1 className="text-2xl font-bold">Overview</h1>
         {o && (

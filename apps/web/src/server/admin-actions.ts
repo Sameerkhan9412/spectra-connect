@@ -2,7 +2,10 @@
 
 import {
   cancelMfaRecovery,
+  confirmEvidenceDeleted,
   createBreakGlassGrant,
+  decideMfaEscalation,
+  requestMfaEscalation,
   createPricingVersion,
   decideMfaRecovery,
   requestMfaRecovery,
@@ -182,13 +185,17 @@ export async function replayAction(_p: ActionResult | null, fd: FormData) {
 export async function verifyPricingAction(_p: ActionResult | null, fd: FormData) {
   return run(async () => {
     const belowCostReason = s(fd, 'belowCostReason').trim();
-    await admin((rt) =>
+    const changeReason = s(fd, 'changeReason').trim();
+    const urgentReason = s(fd, 'urgentReason').trim();
+    const r = await admin((rt) =>
       verifyPricingVersion(rt.billing, {
         id: s(fd, 'id'),
         ...(belowCostReason ? { belowCostReason } : {}),
+        ...(changeReason ? { changeReason } : {}),
+        ...(urgentReason ? { urgentReason } : {}),
       }),
     );
-    return 'Verified.';
+    return r.noticeFrom ? 'Verified. Affected customers are being notified.' : 'Verified.';
   }, '/admin/pricing');
 }
 
@@ -310,5 +317,40 @@ export async function mfaRecoveryCancelAction(_p: ActionResult | null, fd: FormD
   return run(async () => {
     await admin((rt) => cancelMfaRecovery(rt.admin, { id: s(fd, 'id'), reason: s(fd, 'reason') }));
     return 'Recovery cancelled. Nothing was changed.';
+  }, '/admin/recovery');
+}
+
+/** D-065: a one-time exception to the recovery limits, approved by another administrator. */
+export async function mfaEscalationRequestAction(_p: ActionResult | null, fd: FormData) {
+  return run(async () => {
+    await admin((rt) =>
+      requestMfaEscalation(rt.admin, {
+        email: s(fd, 'email'),
+        ticketRef: s(fd, 'ticketRef'),
+        reason: s(fd, 'reason'),
+      }),
+    );
+    return 'Escalation requested. Another administrator must approve it.';
+  }, '/admin/recovery');
+}
+
+export async function mfaEscalationDecideAction(_p: ActionResult | null, fd: FormData) {
+  return run(async () => {
+    const r = await admin((rt) =>
+      decideMfaEscalation(rt.admin, {
+        id: s(fd, 'id'),
+        approve: s(fd, 'decision') === 'approve',
+        reason: s(fd, 'reason'),
+      }),
+    );
+    return r.status === 'approved' ? 'Escalation approved for 24 hours.' : 'Escalation rejected.';
+  }, '/admin/recovery');
+}
+
+/** D-064: staff confirm the ticket evidence of a closed case was deleted. */
+export async function evidenceDeletedAction(_p: ActionResult | null, fd: FormData) {
+  return run(async () => {
+    await admin((rt) => confirmEvidenceDeleted(rt.admin, { id: s(fd, 'id') }));
+    return 'Recorded.';
   }, '/admin/recovery');
 }

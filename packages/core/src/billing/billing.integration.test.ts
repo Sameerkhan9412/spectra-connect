@@ -43,6 +43,7 @@ import {
   seedSyntheticPricing,
   verifyPricingVersion,
 } from './pricing';
+import { dispatchPriceChangeNotices, upcomingPriceChanges } from './price-notice';
 import { reconcileWallet } from './reconcile';
 import { decideRefund, requestRefund } from './refunds';
 import {
@@ -165,16 +166,22 @@ async function as<T>(
   return runWithContext(ctxFor(userId, r.tenant, extra), fn);
 }
 
-const admin = (reauth = true): RequestContext => ({
+const admin = (reauth = true, userId = 'super-1'): RequestContext => ({
   actor: {
     kind: 'platform_admin',
-    userId: 'super-1',
+    userId,
     sessionId: 'adm',
     mfaVerified: true,
     ...(reauth ? { reauthAt: clock } : {}),
   },
   correlationId: 'adm',
 });
+
+/** D-066: tests that need a version effective now use the urgent exception (second admin). */
+const NOW = {
+  changeReason: 'Test rate update for this scenario',
+  urgentReason: 'Test: immediate provider-imposed change',
+};
 
 async function newOrg(owner: string) {
   const { organizationId } = await runWithContext(ctxFor(owner), () =>
@@ -485,7 +492,7 @@ describe('outstanding rule, reservations and settlement (BR-001/029, BILL-013/01
         synthetic: true,
       }),
     );
-    await runWithContext(admin(), () => verifyPricingVersion(deps, { id }));
+    await runWithContext(admin(true, 'super-2'), () => verifyPricingVersion(deps, { id, ...NOW }));
     await recharge('own7', org, 500);
     const ctx = systemTenantContext('test-send', org, 't');
     const before = await wallet(org);
@@ -625,7 +632,7 @@ describe('outstanding rule, reservations and settlement (BR-001/029, BILL-013/01
         synthetic: true,
       }),
     );
-    await runWithContext(admin(), () => verifyPricingVersion(deps, { id }));
+    await runWithContext(admin(true, 'super-2'), () => verifyPricingVersion(deps, { id, ...NOW }));
     await recharge('own9', org, 500);
     const ctx = systemTenantContext('test-send', org, 't');
     const reserve = (k: string, category: string) =>
@@ -721,7 +728,7 @@ describe('pricing versions (BILL-022/023/025)', () => {
         ),
       ).toBe('VALIDATION_FAILED');
     }
-    await runWithContext(admin(), () => verifyPricingVersion(deps, { id }));
+    await runWithContext(admin(true, 'super-2'), () => verifyPricingVersion(deps, { id, ...NOW }));
     const g = await resolvePrice(deps, {
       organizationId: org,
       category: 'marketing',
@@ -738,7 +745,9 @@ describe('pricing versions (BILL-022/023/025)', () => {
         }),
       ),
     );
-    await runWithContext(admin(), () => verifyPricingVersion(deps, { id: o.id }));
+    await runWithContext(admin(true, 'super-2'), () =>
+      verifyPricingVersion(deps, { id: o.id, ...NOW }),
+    );
     expect(
       (
         await resolvePrice(deps, {
@@ -764,6 +773,124 @@ describe('pricing versions (BILL-022/023/025)', () => {
     );
   });
 
+  it('D-066: price changes need a reason and 7 days notice (urgent exception by a second admin); affected orgs are told; no retroactive prices', async () => {
+    const orgA = await newOrg('own-pc1');
+    const orgB = await newOrg('own-pc2');
+    // Live global pricing to start from (first version: no notice needed).
+    const base = await runWithContext(admin(), () => createPricingVersion(deps, draft()));
+    expect(
+      await runWithContext(admin(), () => verifyPricingVersion(deps, { id: base.id })),
+    ).toMatchObject({ verified: true, noticeFrom: null });
+    // orgB has its own price for marketing: a global change does not affect it.
+    const ob = await runWithContext(admin(), () =>
+      createPricingVersion(
+        deps,
+        draft({
+          scope: { kind: 'org', refId: orgB.toString() },
+          effectiveFrom: '2026-12-01T00:00:00Z',
+        }),
+      ),
+    );
+    await runWithContext(admin(true, 'super-2'), () =>
+      verifyPricingVersion(deps, { id: ob.id, ...NOW }),
+    );
+    const at = (d: string) => new Date(d);
+    const priceA = (t: Date) =>
+      resolvePrice(deps, { organizationId: orgA, category: 'marketing', market: 'IN', at: t });
+    const before = (await priceA(clock)).pricePaise;
+
+    // Inside the notice period without an exception: refused, with the earliest allowed date.
+    const soon = await runWithContext(admin(), () =>
+      createPricingVersion(deps, draft({ effectiveFrom: '2026-12-06T10:00:00Z' })),
+    );
+    expect(
+      await code(runWithContext(admin(), () => verifyPricingVersion(deps, { id: soon.id }))),
+    ).toBe('VALIDATION_FAILED'); // no reason
+    expect(
+      await code(
+        runWithContext(admin(), () =>
+          verifyPricingVersion(deps, { id: soon.id, changeReason: 'Meta raised marketing rates' }),
+        ),
+      ),
+    ).toBe('CONFLICT');
+    // The urgent exception cannot be used by the person who created the draft.
+    expect(
+      await code(
+        runWithContext(admin(), () =>
+          verifyPricingVersion(deps, {
+            id: soon.id,
+            changeReason: 'Meta raised marketing rates',
+            urgentReason: 'Provider change effective in three days',
+          }),
+        ),
+      ),
+    ).toBe('FORBIDDEN');
+
+    // Standard notice: effective 8 days ahead.
+    const later = await runWithContext(admin(), () =>
+      createPricingVersion(
+        deps,
+        draft({
+          effectiveFrom: '2026-12-11T10:00:00Z',
+          rates: [
+            {
+              category: 'marketing',
+              market: 'IN',
+              sourceCurrency: 'INR',
+              sourceAmount: '0.90',
+              fxRate: '1',
+            },
+          ],
+        }),
+      ),
+    );
+    const v = await runWithContext(admin(), () =>
+      verifyPricingVersion(deps, { id: later.id, changeReason: 'Meta raised marketing rates' }),
+    );
+    expect(v).toMatchObject({ verified: true, urgent: false });
+    expect(
+      await outbox.countDocuments({
+        type: 'pricing.notice',
+        dedupKey: `pricing-notice:${later.id}`,
+      }),
+    ).toBe(1);
+    expect(await dispatchPriceChangeNotices(deps, later.id, 't')).toEqual({ notified: 1 });
+    expect(await dispatchPriceChangeNotices(deps, later.id, 't')).toEqual({ notified: 0 });
+    const notices = await runWithContext(systemTenantContext('test', orgA, 't'), () =>
+      billing.PriceChangeNotice.find({ organizationId: orgA } as never).lean(),
+    );
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({
+      reason: 'Meta raised marketing rates',
+      urgent: false,
+      rows: [
+        { category: 'marketing', market: 'IN', currentPaise: before.toString(), newPaise: '99' },
+      ],
+    });
+    expect(
+      await runWithContext(systemTenantContext('test', orgB, 't'), () =>
+        billing.PriceChangeNotice.countDocuments({ organizationId: orgB } as never),
+      ),
+    ).toBe(0);
+    const ev = await outbox
+      .find({
+        type: 'notify.dispatch',
+        organizationId: orgA,
+        'payload.kind': 'price_change',
+      } as never)
+      .lean();
+    expect(ev).toHaveLength(1);
+    expect((ev[0]!.payload as { data: { rows: string } }).data.rows).toBe(
+      `marketing:IN:${before.toString()}:99`,
+    );
+    // Dashboard announcement for the organization.
+    const shown = await as('own-pc1', orgA, () => upcomingPriceChanges(deps));
+    expect(shown).toHaveLength(1);
+    // No retroactive pricing: the old price applies until the effective time.
+    expect((await priceA(at('2026-12-11T09:59:59Z'))).pricePaise).toBe(before);
+    expect((await priceA(at('2026-12-11T10:00:00Z'))).pricePaise).toBe(99n);
+  });
+
   it('below-cost rows need a reason; synthetic versions are refused when the flag is off', async () => {
     const { id } = await runWithContext(admin(), () =>
       createPricingVersion(
@@ -783,7 +910,7 @@ describe('pricing versions (BILL-022/023/025)', () => {
       ),
     );
     // 0.0099 USD × 84.5 = 0.83655 rupees = 83.655 paise → price 84 paise, not below cost.
-    await runWithContext(admin(), () => verifyPricingVersion(deps, { id }));
+    await runWithContext(admin(true, 'super-2'), () => verifyPricingVersion(deps, { id, ...NOW }));
     const syn = await runWithContext(admin(), () =>
       createPricingVersion(deps, draft({ synthetic: true, effectiveFrom: '2026-10-01T00:00:00Z' })),
     );

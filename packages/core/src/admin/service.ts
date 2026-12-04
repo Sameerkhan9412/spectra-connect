@@ -21,10 +21,11 @@ import {
   type AdminModels,
   type AdjustmentDoc,
   type FeatureFlagKey,
+  type MfaRecoveryLimits,
 } from './models';
 
 /**
- * Platform admin console services (ADMIN-001…010, BILL-019/020, PLAT-002, U-06, U-18).
+ * Platform admin console services (ADMIN-001â€¦010, BILL-019/020, PLAT-002, U-06, U-18).
  * Every function requires an MFA-verified platform admin; changes need re-auth and a reason and
  * are written to the platform audit log (and the organization's audit log when they affect it).
  * Views show operational metadata only; tenant content needs a break-glass grant (ADMIN-009).
@@ -38,12 +39,14 @@ export interface AdminDeps {
   wa: WhatsAppModels;
   outbox: OutboxModel;
   now: () => Date;
-  /** Adjustments above this need a second admin (U-06, default ₹10,000, configurable). */
+  /** Adjustments above this need a second admin (U-06, default â‚¹10,000, configurable). */
   dualApprovalPaise: bigint;
   /** Pending adjustments expire undecided after this long (P6-6, default 7 days, configurable). */
   adjustmentExpiryMs: number;
   /** Owner two-factor recovery (AUTH-012): delay after approval before the reset (default 24 h). */
   mfaRecoveryDelayMs: number;
+  /** D-065: recovery abuse limits (configurable; secure defaults apply when omitted). */
+  mfaRecoveryLimits?: Partial<MfaRecoveryLimits>;
   /** Identity store access for two-factor recovery (provided by the app; optional in tests). */
   identity?: IdentityAdmin;
   log?: { warn: (o: object, m: string) => void; info: (o: object, m: string) => void };
@@ -432,7 +435,7 @@ export async function listRefundRequests(deps: AdminDeps) {
 
 // ---------------------------------------------------------------- adjustments (BILL-020, U-06)
 
-/** Largest single adjustment (PLACEHOLDER ₹10,00,000); bigger corrections need several approved steps. */
+/** Largest single adjustment (PLACEHOLDER â‚¹10,00,000); bigger corrections need several approved steps. */
 export const MAX_ADJUSTMENT_PAISE = 100_000_000n;
 
 const adjustmentInput = z.strictObject({
@@ -442,7 +445,7 @@ const adjustmentInput = z.strictObject({
     .string()
     .regex(/^[1-9]\d{0,11}$/, 'Enter an amount in paise')
     .transform((v) => BigInt(v))
-    .refine((v) => v <= MAX_ADJUSTMENT_PAISE, 'Adjustments are limited to ₹10,00,000 each'),
+    .refine((v) => v <= MAX_ADJUSTMENT_PAISE, 'Adjustments are limited to â‚¹10,00,000 each'),
   reason,
   ticketRef,
   clientRequestKey: z

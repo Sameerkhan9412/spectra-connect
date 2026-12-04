@@ -54,6 +54,9 @@ import {
   mfaRecoveryStats,
   myOpenMfaRecovery,
   requestMfaRecovery,
+  requestMfaEscalation,
+  decideMfaEscalation,
+  confirmEvidenceDeleted,
 } from './mfa-recovery';
 import {
   listMyNotifications,
@@ -1546,6 +1549,74 @@ describe('6a owner two-factor recovery (AUTH-012, D-059)', () => {
       closeReason: 'An approving administrator is no longer active',
     });
     await adm.admin.PlatformAdmin.updateOne({ userId: 'adm1' }, { $set: { status: 'active' } });
+  });
+
+  it('D-065/D-064: configurable limits; escalation approved by another admin, used once; evidence retention', async () => {
+    // Configurable: one request per admin per day.
+    const tight = { ...adm, mfaRecoveryLimits: { requestsPerAdminPerDay: 1 } };
+    await owner('p1');
+    await owner('p2');
+    const r1 = await asAdmin(() =>
+      requestMfaRecovery(tight, { email: 'p1@example.test', ...valid }),
+    );
+    expect(
+      await code(asAdmin(() => requestMfaRecovery(tight, { email: 'p2@example.test', ...valid }))),
+    ).toBe('RATE_LIMITED');
+    // Escalation: asked by adm1, cannot be self-approved, approved by adm2, used once.
+    const esc = await asAdmin(() =>
+      requestMfaEscalation(tight, {
+        email: 'P2@example.test',
+        ticketRef: 'SUP-90',
+        reason: 'Owner verified twice; limit hit by an earlier case',
+      }),
+    );
+    expect(
+      await code(
+        asAdmin(() =>
+          decideMfaEscalation(tight, { id: esc.id, approve: true, reason: 'Self approval' }),
+        ),
+      ),
+    ).toBe('FORBIDDEN');
+    await asAdmin(
+      () => decideMfaEscalation(tight, { id: esc.id, approve: true, reason: 'Ticket reviewed' }),
+      'adm2',
+    );
+    const r2 = await asAdmin(() =>
+      requestMfaRecovery(tight, { email: 'p2@example.test', ...valid }),
+    );
+    expect((await adm.admin.MfaRecovery.findById(r2.id).lean())!.escalationId!.toString()).toBe(
+      esc.id,
+    );
+    expect(await adm.admin.MfaRecoveryEscalation.findById(esc.id).lean()).toMatchObject({
+      status: 'used',
+    });
+    // The escalation is spent: a third request is limited again.
+    await owner('p3');
+    expect(
+      await code(asAdmin(() => requestMfaRecovery(tight, { email: 'p3@example.test', ...valid }))),
+    ).toBe('RATE_LIMITED');
+    const actions = (await core.PlatformAuditLog.find({}).sort({ _id: 1 }).lean())
+      .map((x) => x.action)
+      .filter((a) => a.startsWith('mfa_recovery.escalation'));
+    expect(actions).toEqual([
+      'mfa_recovery.escalation_requested',
+      'mfa_recovery.escalation_approved',
+    ]);
+    // Evidence: due 30 days after the case closes; confirmed once, audited, reference replaced.
+    await asAdmin(() =>
+      decideMfaRecovery(adm, { id: r1.id, approve: false, reason: 'Withdrawn by requester' }),
+    );
+    const row = (await asAdmin(() => listMfaRecoveries(adm))).find((x) => x.id === r1.id)!;
+    expect(row.evidenceDueAt).toBe('2027-01-02T10:00:00.000Z');
+    expect((await asAdmin(() => mfaRecoveryStats(adm))).evidenceOverdue).toBe(0);
+    clock = new Date('2027-01-02T10:00:01Z');
+    expect((await asAdmin(() => mfaRecoveryStats(adm))).evidenceOverdue).toBe(1);
+    await asAdmin(() => confirmEvidenceDeleted(adm, { id: r1.id }));
+    expect((await adm.admin.MfaRecovery.findById(r1.id).lean())!.evidenceRef).toBe(
+      'deleted 2027-01-02',
+    );
+    expect(await code(asAdmin(() => confirmEvidenceDeleted(adm, { id: r1.id })))).toBe('NOT_FOUND');
+    expect((await asAdmin(() => mfaRecoveryStats(adm))).evidenceOverdue).toBe(0);
   });
 
   it('6a-S04: every ineligible target gets the same answer; misses are audited and limited', async () => {

@@ -32,6 +32,8 @@ export interface BillingConfig {
   webhookSecret: string;
   /** Razorpay key secret: verifies the checkout callback signature (a hint only, BILL-011). */
   checkoutKeySecret?: string;
+  /** D-066: advance notice before a verified price change takes effect (default 7 days). */
+  priceChangeNoticeMs?: number;
 }
 
 export interface BillingDeps {
