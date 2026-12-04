@@ -7,6 +7,7 @@ import {
   resolveTenant,
   type RequestContext,
 } from '@spectra/core';
+import { mfaReenrolmentRequired } from '@spectra/auth';
 import { headers } from 'next/headers';
 import { getRuntime } from './runtime';
 
@@ -154,7 +155,11 @@ export async function getRequestContext(opts: { touch?: boolean } = {}): Promise
   }
   if (!resolved) return { kind: 'no-organization', session, ctx: base };
   const ctx: RequestContext = { ...base, tenant: resolved.tenant };
-  const needsMfa = MFA_REQUIRED_ROLES.has(resolved.tenant.role) || resolved.tenant.requireMfaForAll;
+  // AUTH-012: after an owner two-factor recovery, every role must enrol again before use.
+  const needsMfa =
+    MFA_REQUIRED_ROLES.has(resolved.tenant.role) ||
+    resolved.tenant.requireMfaForAll ||
+    (!session.twoFactorEnabled && (await mfaReenrolmentRequired(rt.db, session.userId)));
   if (needsMfa && !session.twoFactorEnabled) return { kind: 'mfa-required', session, ctx };
   return { kind: 'ready', session, ctx, organizationStatus: resolved.organizationStatus };
 }

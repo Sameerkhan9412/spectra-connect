@@ -12,6 +12,7 @@ const RECURRING: readonly { type: string; everyMs: number }[] = [
   { type: 'subscriptions.renewals', everyMs: 60 * 60_000 },
   { type: 'billing.expire_lines', everyMs: 60 * 60_000 },
   { type: 'billing.reconcile', everyMs: 24 * 60 * 60_000 },
+  { type: 'admin.expire_requests', everyMs: 10 * 60_000 },
 ];
 
 export async function scheduleRecurringJobs(outbox: OutboxModel, now: Date): Promise<void> {

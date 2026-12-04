@@ -1,7 +1,11 @@
 'use server';
 
 import {
+  cancelMfaRecovery,
   createBreakGlassGrant,
+  createPricingVersion,
+  decideMfaRecovery,
+  requestMfaRecovery,
   decideAdjustment,
   decideRefund,
   readTenantContent,
@@ -208,4 +212,98 @@ export async function tenantContentAction(
     if (err instanceof AppError) return { ok: false, message: err.message };
     return { ok: false, message: 'Something went wrong. Please try again.' };
   }
+}
+
+/**
+ * ADMIN-004 (BILL-022): a draft pricing version from official rates. Rates are entered one per
+ * line as `category,market,currency,amount,fxRate[,fxSource,fxDate]`; the service validates
+ * every value and records the version as a draft until another step verifies it.
+ */
+export async function createPricingAction(_p: ActionResult | null, fd: FormData) {
+  return run(async () => {
+    const lines = s(fd, 'rates')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#'));
+    if (lines.length === 0 || lines.length > 500)
+      throw new AppError('VALIDATION_FAILED', 'Enter between 1 and 500 rate lines');
+    const rates = lines.map((l) => {
+      const [category, market, sourceCurrency, sourceAmount, fxRate, fxSource, fxDate] = l
+        .split(',')
+        .map((c) => c.trim());
+      return {
+        category,
+        market: (market ?? '').toUpperCase(),
+        sourceCurrency: (sourceCurrency ?? '').toUpperCase(),
+        sourceAmount,
+        fxRate,
+        ...(fxSource ? { fxSource } : {}),
+        ...(fxDate ? { fxDate } : {}),
+      };
+    });
+    const kind = s(fd, 'scopeKind');
+    const refId = s(fd, 'scopeRef').trim();
+    const markupType = s(fd, 'markupType');
+    const markupValue = s(fd, 'markupValue').trim();
+    const sourceUrl = s(fd, 'sourceUrl').trim();
+    const retrievedAt = s(fd, 'retrievedAt').trim();
+    const r = await admin((rt) =>
+      createPricingVersion(rt.billing, {
+        scope: { kind, ...(refId ? { refId } : {}) },
+        // The form asks for UTC; a value without a zone is read as UTC, not server time.
+        effectiveFrom: /(Z|[+-]\d\d:\d\d)$/.test(s(fd, 'effectiveFrom'))
+          ? s(fd, 'effectiveFrom')
+          : `${s(fd, 'effectiveFrom')}Z`,
+        rates,
+        markup:
+          markupType === 'bps'
+            ? { type: 'bps', bps: Number(markupValue) }
+            : { type: 'fixed', paise: markupValue },
+        ...(sourceUrl ? { sourceUrl } : {}),
+        ...(retrievedAt ? { retrievedAt } : {}),
+        synthetic: s(fd, 'synthetic') === 'on',
+      }),
+    );
+    return `Draft created (${r.id}). Check it, then verify it to activate.`;
+  }, '/admin/pricing');
+}
+
+/** AUTH-012: open an owner two-factor recovery after the documented identity checks. */
+export async function mfaRecoveryRequestAction(_p: ActionResult | null, fd: FormData) {
+  return run(async () => {
+    await admin((rt) =>
+      requestMfaRecovery(rt.admin, {
+        email: s(fd, 'email'),
+        reason: s(fd, 'reason'),
+        ticketRef: s(fd, 'ticketRef'),
+        identityChecks: fd.getAll('identityChecks').filter((v) => typeof v === 'string'),
+        evidenceRef: s(fd, 'evidenceRef'),
+      }),
+    );
+    return 'Request opened. A second administrator must approve it; the owner has been emailed.';
+  }, '/admin/recovery');
+}
+
+export async function mfaRecoveryDecideAction(_p: ActionResult | null, fd: FormData) {
+  return run(async () => {
+    const r = await admin((rt) =>
+      decideMfaRecovery(rt.admin, {
+        id: s(fd, 'id'),
+        approve: s(fd, 'decision') === 'approve',
+        reason: s(fd, 'reason'),
+      }),
+    );
+    return r.status === 'scheduled'
+      ? `Approved. The reset takes effect at ${r.effectiveAt ?? ''} (UTC) unless cancelled.`
+      : r.status === 'cancelled'
+        ? 'Request withdrawn.'
+        : 'Rejected.';
+  }, '/admin/recovery');
+}
+
+export async function mfaRecoveryCancelAction(_p: ActionResult | null, fd: FormData) {
+  return run(async () => {
+    await admin((rt) => cancelMfaRecovery(rt.admin, { id: s(fd, 'id'), reason: s(fd, 'reason') }));
+    return 'Recovery cancelled. Nothing was changed.';
+  }, '/admin/recovery');
 }

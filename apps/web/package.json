@@ -19,6 +19,7 @@
     "@spectra/config": "workspace:*",
     "@spectra/core": "workspace:*",
     "@spectra/database": "workspace:*",
+    "@spectra/email": "workspace:*",
     "@spectra/logger": "workspace:*",
     "@spectra/media": "workspace:*",
     "@spectra/payments": "workspace:*",

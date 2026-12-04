@@ -14,6 +14,7 @@
   "dependencies": {
     "@spectra/billing-math": "workspace:*",
     "@spectra/database": "workspace:*",
+    "@spectra/email": "workspace:*",
     "@spectra/media": "workspace:*",
     "@spectra/payments": "workspace:*",
     "@spectra/shared-types": "workspace:*",

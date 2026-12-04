@@ -111,6 +111,30 @@ describe('loadServerConfig', () => {
     ).toHaveLength(1);
   });
 
+  it('forbids the simulated scanner and a short recovery delay in staging (D-057, AUTH-012)', () => {
+    const issues = (env: Record<string, string>) => {
+      try {
+        loadServerConfig(env);
+        return [];
+      } catch (e) {
+        return (e as ConfigError).issues;
+      }
+    };
+    const staging = issues({ APP_ENV: 'staging', MFA_RECOVERY_DELAY_HOURS: '1' });
+    expect(staging.some((i) => i.startsWith('SCANNER'))).toBe(true);
+    expect(staging.some((i) => i.startsWith('MFA_RECOVERY_DELAY_HOURS'))).toBe(true);
+    const prod = issues({ APP_ENV: 'production' });
+    expect(prod.some((i) => i.startsWith('SCANNER'))).toBe(true);
+    // Development keeps the simulated scanner and may shorten the delay for local testing.
+    expect(issues({ MFA_RECOVERY_DELAY_HOURS: '1' })).toEqual([]);
+    expect(
+      issues({ ADMIN_ADJUSTMENT_EXPIRY_DAYS: '0' }).some((i) => i.startsWith('ADMIN_ADJUSTMENT')),
+    ).toBe(true);
+    const cfg = loadServerConfig({});
+    expect(cfg.ADMIN_ADJUSTMENT_EXPIRY_DAYS).toBe(7);
+    expect(cfg.MFA_RECOVERY_DELAY_HOURS).toBe(24);
+  });
+
   it('requires APP_ENV when NODE_ENV=production (5b R11)', () => {
     expect(() => loadServerConfig({ NODE_ENV: 'production' })).toThrow(/APP_ENV/);
   });

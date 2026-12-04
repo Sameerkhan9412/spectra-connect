@@ -1,7 +1,10 @@
+import { myOpenMfaRecovery, runWithContext } from '@spectra/core';
 import { redirect } from 'next/navigation';
 import { BrandMark } from '@/components/icons';
 import { Badge, Card } from '@/components/ui';
-import { getSessionInfo } from '@/server/session';
+import { getRuntime } from '@/server/runtime';
+import { getRequestContext, getSessionInfo } from '@/server/session';
+import { RecoveryNotice } from './recovery-notice';
 import { ChangePassword, Sessions } from './security-client';
 
 export const dynamic = 'force-dynamic';
@@ -11,6 +14,10 @@ export const metadata = { title: 'Account security' };
 export default async function SecurityPage() {
   const session = await getSessionInfo();
   if (!session) redirect('/login?next=/account/security');
+  const r = await getRequestContext();
+  const rt = await getRuntime();
+  const recovery =
+    r.kind === 'anonymous' ? null : await runWithContext(r.ctx, () => myOpenMfaRecovery(rt.admin));
   return (
     <div className="flex min-h-screen flex-col">
       <header className="bg-header px-4 py-3 text-header-foreground">
@@ -25,6 +32,7 @@ export default async function SecurityPage() {
       </header>
       <main id="main" className="mx-auto w-full max-w-3xl space-y-6 px-4 py-8">
         <h1 className="text-2xl font-bold">Account security</h1>
+        {recovery && <RecoveryNotice status={recovery.status} effectiveAt={recovery.effectiveAt} />}
         <Card>
           <h2 className="font-semibold">Profile</h2>
           <p className="mt-2 text-sm">

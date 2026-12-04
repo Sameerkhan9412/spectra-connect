@@ -239,6 +239,9 @@ importers:
       '@spectra/database':
         specifier: workspace:*
         version: link:../../packages/database
+      '@spectra/email':
+        specifier: workspace:*
+        version: link:../../packages/email
       '@spectra/logger':
         specifier: workspace:*
         version: link:../../packages/logger
@@ -309,6 +312,9 @@ importers:
 
   apps/worker:
     dependencies:
+      '@spectra/auth':
+        specifier: workspace:*
+        version: link:../../packages/auth
       '@spectra/config':
         specifier: workspace:*
         version: link:../../packages/config
@@ -318,6 +324,9 @@ importers:
       '@spectra/database':
         specifier: workspace:*
         version: link:../../packages/database
+      '@spectra/email':
+        specifier: workspace:*
+        version: link:../../packages/email
       '@spectra/logger':
         specifier: workspace:*
         version: link:../../packages/logger
@@ -377,6 +386,9 @@ importers:
       '@spectra/database':
         specifier: workspace:*
         version: link:../database
+      '@spectra/email':
+        specifier: workspace:*
+        version: link:../email
       '@spectra/media':
         specifier: workspace:*
         version: link:../media
@@ -418,6 +430,8 @@ importers:
       tsx:
         specifier: ^4.20.0
         version: 4.23.15
+
+  packages/email: {}
 
   packages/logger:
     dependencies:

@@ -51,4 +51,8 @@ export * from './media/adapters';
 export * from './admin/models';
 export * from './admin/flags';
 export * from './admin/service';
+export * from './admin/identity';
+export * from './admin/mfa-recovery';
 export * from './reports/service';
+export * from './notifications/models';
+export * from './notifications/service';

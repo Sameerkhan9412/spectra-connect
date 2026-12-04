@@ -14,15 +14,17 @@
     "admin:grant": "tsx src/scripts/grant-admin.ts"
   },
   "dependencies": {
+    "@spectra/auth": "workspace:*",
     "@spectra/config": "workspace:*",
     "@spectra/core": "workspace:*",
     "@spectra/database": "workspace:*",
-    "@spectra/whatsapp": "workspace:*",
-    "mongoose": "^9.0.0",
+    "@spectra/email": "workspace:*",
     "@spectra/logger": "workspace:*",
+    "@spectra/payments": "workspace:*",
+    "@spectra/whatsapp": "workspace:*",
     "bullmq": "^6.0.0",
     "ioredis": "^5.6.0",
-    "@spectra/payments": "workspace:*"
+    "mongoose": "^9.0.0"
   },
   "devDependencies": {
     "tsx": "^4.20.0"

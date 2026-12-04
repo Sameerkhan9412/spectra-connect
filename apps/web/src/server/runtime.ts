@@ -1,12 +1,16 @@
 import 'server-only';
-import { createAuth, type Auth } from '@spectra/auth';
+import { createAuth, createIdentityAdmin, type Auth } from '@spectra/auth';
 import { billingSettings, type ServerConfig } from '@spectra/config';
 import {
   createBillingDeps,
   createCampaignDeps,
   createInboxDeps,
   registerAdminModels,
+  registerNotificationModels,
+  queueAccountEmail,
+  queueSealedEmail,
   type AdminDeps,
+  type NotifyDeps,
   createMediaAdapters,
   createMediaDeps,
   ensureDefaultPlan,
@@ -32,7 +36,8 @@ import { createWhatsAppProvider } from '@spectra/whatsapp';
 import { ObjectId, type Db } from 'mongodb';
 import type { Connection } from 'mongoose';
 import { serverConfig } from '@/lib/server-config';
-import { createEmailSink } from './email-sink';
+import { createSinkSender, PermanentEmailError } from '@spectra/email';
+import { randomUUID } from 'node:crypto';
 
 export interface Runtime {
   config: ServerConfig;
@@ -43,8 +48,13 @@ export interface Runtime {
   auth: Auth;
   authSecret: string;
   tokenKey: string;
-  /** Account email transport (dev sink only until a provider adapter exists, ADR-007). */
-  mailer: { send(msg: { to: string; subject: string; url: string }): Promise<void> };
+  /**
+   * Token-link emails (verification, reset, invitation). Sent at once; if the transport fails
+   * the message is queued encrypted and retried by the worker until its link expires (FS-46).
+   */
+  mailer: { send(msg: MailerMessage): Promise<void> };
+  /** Notification centre and queued email (NOTIF-001/002). */
+  notify: NotifyDeps;
   /** Client-IP header list as configured (5b R5/R9). */
   ipHeaders: string[];
   tenancy: TenancyDeps;
@@ -59,6 +69,15 @@ export interface Runtime {
   mockMedia: ReturnType<typeof createMediaAdapters>['mock'];
   /** GET handshake token for the webhook endpoint (WA-006). */
   webhookVerifyToken: string;
+}
+
+export interface MailerMessage {
+  to: string;
+  subject: string;
+  url: string;
+  kind: 'verification' | 'password_reset' | 'invitation';
+  /** When the link stops working; queued retries are dropped after it. */
+  expiresAt: Date;
 }
 
 const globalForRuntime = globalThis as unknown as {
@@ -123,9 +142,39 @@ async function createRuntime(): Promise<Runtime> {
   const authSecret = secret(config, 'BETTER_AUTH_SECRET');
   const tokenKey = secret(config, 'TOKEN_HMAC_KEY');
   // 5b R4: the file sink is only for development/test; any other mode fails closed until a
-  // provider adapter exists (ADR-007). Config validation also forbids the sink in production.
+  // provider adapter exists (ADR-007, Phase 6f). Config validation also forbids the sink outside
+  // development.
   if (config.EMAIL !== 'sink') throw new Error('No email provider adapter is configured');
-  const sink = createEmailSink(config.EMAIL_SINK_DIR, log);
+  const sender = createSinkSender(config.EMAIL_SINK_DIR);
+  const notify: NotifyDeps = {
+    core: models,
+    n: registerNotificationModels(conn),
+    outbox,
+    now: () => new Date(),
+    box,
+    log,
+  };
+  const mailer = {
+    async send(m: MailerMessage) {
+      const msg = {
+        to: m.to,
+        subject: m.subject,
+        url: m.url,
+        text: `${m.subject}\n\n${m.url}\n\nIf you did not ask for this, you can ignore this email.`,
+        kind: m.kind,
+        idempotencyKey: randomUUID(),
+      };
+      try {
+        const r = await sender.send(msg);
+        // The link carries a token and the address is personal data: neither is logged (SEC-008).
+        log.info({ kind: m.kind, ref: r.id }, 'account email sent');
+      } catch (err) {
+        if (err instanceof PermanentEmailError) throw err;
+        log.warn({ kind: m.kind }, 'account email failed; queued for retry');
+        await queueSealedEmail(notify, msg, m.expiresAt);
+      }
+    },
+  };
   const split = (v: string | undefined) =>
     (v ?? '')
       .split(',')
@@ -149,9 +198,28 @@ async function createRuntime(): Promise<Runtime> {
     },
     mailer: {
       sendVerification: (to, url) =>
-        sink.send({ to, subject: `Verify your email for ${config.BRAND_NAME}`, url }),
+        mailer.send({
+          to,
+          subject: `Verify your email for ${config.BRAND_NAME}`,
+          url,
+          kind: 'verification',
+          expiresAt: new Date(Date.now() + 24 * 3600_000),
+        }),
       sendPasswordReset: (to, url) =>
-        sink.send({ to, subject: `Reset your ${config.BRAND_NAME} password`, url }),
+        mailer.send({
+          to,
+          subject: `Reset your ${config.BRAND_NAME} password`,
+          url,
+          kind: 'password_reset',
+          expiresAt: new Date(Date.now() + 3600_000),
+        }),
+      securityNotice: (userId, kind) =>
+        queueAccountEmail(
+          outbox,
+          null,
+          { userId, kind, dedupKey: `${kind}:${userId}:${randomUUID()}` },
+          new Date(),
+        ),
     },
   });
 
@@ -205,6 +273,9 @@ async function createRuntime(): Promise<Runtime> {
     outbox,
     now: () => new Date(),
     dualApprovalPaise: BigInt(config.ADMIN_DUAL_APPROVAL_PAISE),
+    adjustmentExpiryMs: config.ADMIN_ADJUSTMENT_EXPIRY_DAYS * 24 * 3600_000,
+    mfaRecoveryDelayMs: config.MFA_RECOVERY_DELAY_HOURS * 3600_000,
+    identity: createIdentityAdmin(db),
     log,
   };
   const adapters = createMediaAdapters(config, conn, tokenKey);
@@ -238,7 +309,8 @@ async function createRuntime(): Promise<Runtime> {
     auth,
     authSecret,
     tokenKey,
-    mailer: sink,
+    mailer,
+    notify,
     ipHeaders,
     tenancy,
     contacts,

@@ -97,6 +97,10 @@ const serverSchema = z
       .string()
       .regex(/^\d{1,12}$/, 'whole paise')
       .default('1000000'),
+    /** Pending wallet adjustments expire undecided after this many days (P6-6, default 7). */
+    ADMIN_ADJUSTMENT_EXPIRY_DAYS: z.coerce.number().int().min(1).max(90).default(7),
+    /** Owner two-factor recovery takes effect this many hours after approval (AUTH-012, 24). */
+    MFA_RECOVERY_DELAY_HOURS: z.coerce.number().int().min(1).max(168).default(24),
     /** Media storage per organization in MB (MEDIA-009). PLACEHOLDER until plans set it. */
     MEDIA_QUOTA_MB: z.coerce.number().int().min(1).max(1_000_000).default(1024),
     /** Port for the worker's liveness endpoint (optional). */
@@ -226,6 +230,27 @@ const serverSchema = z
         code: 'custom',
         path: ['CLAMAV_HOST'],
         message: 'required with SCANNER=clamav',
+      });
+    }
+    // D-057: the simulated scanner is for development and test only. Staging is where real
+    // scanning is verified (ADR-008), so it must run the real scanner too.
+    if (cfg.APP_ENV === 'staging' && cfg.SCANNER === 'mock') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SCANNER'],
+        message: 'the simulated scanner is not allowed in staging',
+      });
+    }
+    // The 24-hour recovery delay is a security control (AUTH-012); only test runs may shorten
+    // it below 24 hours.
+    if (
+      (cfg.APP_ENV === 'production' || cfg.APP_ENV === 'staging') &&
+      cfg.MFA_RECOVERY_DELAY_HOURS < 24
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['MFA_RECOVERY_DELAY_HOURS'],
+        message: 'must be at least 24 outside development',
       });
     }
     // Mock adapters are never allowed in production.

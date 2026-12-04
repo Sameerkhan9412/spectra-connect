@@ -34,6 +34,16 @@ import { runWithContext, systemTenantContext, type RequestContext } from '../con
 import { resolveTenant, type TenancyDeps } from '../tenancy/service';
 import type { WhatsAppDeps } from '../whatsapp/service';
 import { deliverMockTemplateReview, processWebhookEvent } from '../whatsapp/webhooks';
+import {
+  dispatchNotice,
+  noticeFromBillingEvent,
+  sendAccountEmail,
+  sendNotificationEmail,
+  sendSealedEmail,
+  type NotifyDeps,
+} from '../notifications/service';
+import { applyMfaRecovery, expireMfaRecoveries } from '../admin/mfa-recovery';
+import { expireAdjustments, type AdminDeps } from '../admin/service';
 import { PermanentJobError, type JobHandler } from './outbox';
 
 export interface JobDeps {
@@ -47,8 +57,10 @@ export interface JobDeps {
   inbox?: InboxDeps;
   /** Media (5h); optional for test harnesses without media. */
   media?: MediaDeps;
-  /** Owner email delivery (5i-S02); the job retries until it succeeds. */
-  notifyOwners?: (organizationId: Types.ObjectId, subject: string, text: string) => Promise<void>;
+  /** Notifications (NOTIF-001/002): in-app rows and email; optional for test harnesses. */
+  notify?: NotifyDeps;
+  /** Platform admin jobs (P6-6 expiry, AUTH-012 recovery); optional for test harnesses. */
+  admin?: AdminDeps;
 }
 
 const str = (p: Record<string, unknown>, k: string): string => {
@@ -213,21 +225,81 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
     },
 
     /**
-     * Billing notifications (BILL-017 low balance, credits, subscription reminders). In-app state
-     * (banners) is derived from the wallet and subscription; email is sent once an email
-     * provider adapter exists (ADR-007). Until then the event is logged without personal data.
+     * Notifications (NOTIF-001/002, FS-46): billing and campaign events and admin owner notices
+     * become in-app rows for the roles that can act on them, then one email job per row. Without
+     * notification deps (test harnesses) billing events are only logged, without personal data.
      */
-    'owner.notify': async (p) => {
-      if (!deps.notifyOwners) throw new Error('owner notification is not configured');
-      await deps.notifyOwners(orgOf(p), str(p, 'subject'), str(p, 'text'));
+    'billing.notify': async (p, ev) => {
+      if (!deps.notify) {
+        billing().log?.info(
+          { kind: p.kind, organizationId: p.organizationId },
+          'billing notification',
+        );
+        return;
+      }
+      const n = noticeFromBillingEvent(p);
+      await dispatchNotice(deps.notify, {
+        organizationId: orgOf(p),
+        kind: n.kind,
+        data: n.data,
+        eventKey: ev._id.toString(),
+        correlationId: `outbox:${ev._id.toString()}`,
+      });
     },
 
-    'billing.notify': (p) => {
-      billing().log?.info(
-        { kind: p.kind, organizationId: p.organizationId },
-        'billing notification',
+    'notify.dispatch': async (p, ev) => {
+      if (!deps.notify) throw new Error('notifications are not configured');
+      await dispatchNotice(deps.notify, {
+        organizationId: orgOf(p),
+        kind: str(p, 'kind'),
+        data: p.data,
+        eventKey: ev._id.toString(),
+        correlationId: `outbox:${ev._id.toString()}`,
+      });
+    },
+
+    // 5i-S02: owner notices (suspension, support access), queued with the change.
+    'owner.notify': async (p, ev) => {
+      if (!deps.notify) throw new Error('owner notification is not configured');
+      await dispatchNotice(deps.notify, {
+        organizationId: orgOf(p),
+        kind: 'owner_notice',
+        data: { subject: str(p, 'subject'), text: str(p, 'text') },
+        eventKey: ev._id.toString(),
+        correlationId: `outbox:${ev._id.toString()}`,
+      });
+    },
+
+    'email.notification': async (p, ev) => {
+      if (!deps.notify) throw new Error('notifications are not configured');
+      await sendNotificationEmail(
+        deps.notify,
+        orgOf(p),
+        str(p, 'notificationId'),
+        `outbox:${ev._id.toString()}`,
       );
-      return Promise.resolve();
+    },
+
+    'email.account': async (p, ev) => {
+      if (!deps.notify) throw new Error('notifications are not configured');
+      await sendAccountEmail(deps.notify, p, ev._id.toString());
+    },
+
+    'email.sealed': async (p) => {
+      if (!deps.notify) throw new Error('notifications are not configured');
+      await sendSealedEmail(deps.notify, p);
+    },
+
+    // P6-6 / AUTH-012: undecided adjustments and recovery requests expire (idempotent).
+    'admin.expire_requests': async () => {
+      if (!deps.admin) throw new Error('admin jobs are not configured');
+      await expireAdjustments(deps.admin);
+      await expireMfaRecoveries(deps.admin);
+    },
+
+    'admin.mfa_recovery_apply': async (p) => {
+      if (!deps.admin) throw new Error('admin jobs are not configured');
+      await applyMfaRecovery(deps.admin, str(p, 'recoveryId'));
     },
 
     'webhook.process': (p) => processWebhookEvent(deps.wa, str(p, 'eventId')),

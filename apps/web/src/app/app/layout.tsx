@@ -1,7 +1,8 @@
-import { decide, type Action } from '@spectra/core';
+import { decide, runWithContext, unreadNotificationCount, type Action } from '@spectra/core';
 import { redirect } from 'next/navigation';
 import type { ReactNode } from 'react';
 import {
+  BellIcon,
   BrandMark,
   ChartIcon,
   ContactsIcon,
@@ -15,6 +16,7 @@ import {
 import { ROLE_LABELS } from '@/components/ui';
 import { serverConfig } from '@/lib/server-config';
 import { myOrganizations, switchOrganizationAction } from '@/server/actions';
+import { getRuntime } from '@/server/runtime';
 import { getRequestContext } from '@/server/session';
 import { SignOutButton } from './sign-out-button';
 
@@ -83,6 +85,8 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const activeOrgId = r.ctx.tenant!.organizationId.toString();
   const active = orgs.find((o) => o.id === activeOrgId);
   const brand = serverConfig().BRAND_NAME;
+  const rt = await getRuntime();
+  const unread = await runWithContext(r.ctx, () => unreadNotificationCount(rt.notify));
   const nav = NAV.filter(
     (n) => decide(role, n.action).kind !== 'deny' && !n.hideFor?.includes(role),
   );
@@ -128,6 +132,21 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
             <span className="hidden text-header-muted md:inline">
               {r.session.name} · {ROLE_LABELS[role]}
             </span>
+            <a
+              href="/app/notifications"
+              aria-label={unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'}
+              className="relative flex items-center rounded-md px-2 py-1.5 text-header-muted hover:text-header-foreground"
+            >
+              <BellIcon />
+              {unread > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-brand px-1 text-center text-[10px] font-bold text-brand-foreground"
+                >
+                  {unread > 99 ? '99+' : unread}
+                </span>
+              )}
+            </a>
             <a
               href="/account/security"
               className="rounded-md px-2 py-1.5 text-header-muted hover:text-header-foreground"

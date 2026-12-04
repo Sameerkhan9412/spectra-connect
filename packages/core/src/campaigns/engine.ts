@@ -18,6 +18,7 @@ import {
 } from '../billing/wallet';
 import { runWithContext, systemTenantContext, type RequestContext } from '../context';
 import { enqueue, PermanentJobError } from '../jobs/outbox';
+import { queueNotice } from '../notifications/service';
 import { exclusionFor, suppressedHashes } from './audience';
 import type { CampaignDeps } from './deps';
 import { closeLinesInTxn, markPendingReconciliationInTxn, type LineClose } from './lines';
@@ -692,6 +693,18 @@ export async function runBatch(
           ctx,
           { action: 'campaign.completed', target: { kind: 'campaign', id: c._id.toString() } },
           session,
+          deps.now(),
+        );
+        // NOTIF-001: campaign completion notice, committed with the state change.
+        await queueNotice(
+          deps.outbox,
+          session,
+          {
+            organizationId: c.organizationId,
+            kind: 'campaign_completed',
+            data: { campaignId: c._id.toString(), name: c.name },
+            dedupKey: `campaign-completed:${c._id.toString()}`,
+          },
           deps.now(),
         );
       }

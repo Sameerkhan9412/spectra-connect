@@ -6,6 +6,7 @@ import { recordAudit } from '../audit';
 import { assertCan } from '../authz/policy';
 import { balancesOf, big } from '../billing/wallet';
 import type { CampaignDeps } from '../campaigns/deps';
+import type { CampaignRecipientDoc } from '../campaigns/models';
 import { currentContext, type RequestContext } from '../context';
 
 /**
@@ -274,7 +275,13 @@ const rupees = (paise: bigint) => {
  * Campaign report rows for the CSV export (permissioned, tenant-scoped, audited). Phone numbers
  * are masked: the full list is a contacts export, which has its own permission.
  */
-export async function campaignExport(deps: CampaignDeps, campaignId: string) {
+/**
+ * REPORT-002 campaign CSV, streamed (6a): permission checks, the campaign lookup and the audit
+ * entry happen before the first byte; rows are then read with a cursor in batches of 500, so
+ * memory stays flat for large campaigns (capped at 100,000 rows). The caller must pull the
+ * chunks inside the same request context.
+ */
+export async function campaignExportStream(deps: CampaignDeps, campaignId: string) {
   const ctx = currentContext();
   const { tenant } = assertCan(ctx, 'reports.export', {
     constraints: { spend_reports_only: () => false },
@@ -288,30 +295,35 @@ export async function campaignExport(deps: CampaignDeps, campaignId: string) {
   }).lean();
   if (!c) throw new AppError('NOT_FOUND', 'Campaign not found');
   const timezone = await orgTimezone(deps, org);
-  const lines = [
-    [
-      'Recipient',
-      'Phone',
-      'Recipient state',
-      'Message status',
-      'Excluded because',
-      'Error',
-      'Charged (INR)',
-      'Sent',
-      'Delivered',
-    ]
-      .map(csvCell)
-      .join(','),
-  ];
-  const recipients = await deps.campaigns.CampaignRecipient.find({
+  const filter = {
     organizationId: org,
     campaignId: c._id,
     ...(c.committedAttemptId ? { launchAttemptId: c.committedAttemptId } : {}),
-  })
-    .limit(100_000)
-    .lean();
-  for (let i = 0; i < recipients.length; i += 500) {
-    const batch = recipients.slice(i, i + 500);
+  };
+  const total = Math.min(
+    await deps.campaigns.CampaignRecipient.countDocuments(filter),
+    EXPORT_MAX_ROWS,
+  );
+  await recordAuditOutsideTxn(deps, ctx!, {
+    action: 'report.exported',
+    target: { kind: 'campaign', id: c._id.toString() },
+    diff: { rows: total },
+  });
+  const header = [
+    'Recipient',
+    'Phone',
+    'Recipient state',
+    'Message status',
+    'Excluded because',
+    'Error',
+    'Charged (INR)',
+    'Sent',
+    'Delivered',
+  ]
+    .map(csvCell)
+    .join(',');
+  async function renderBatch(batch: CampaignRecipientDoc[]): Promise<string> {
+    const out: string[] = [];
     const msgIds = batch.flatMap((r) => (r.messageId ? [r.messageId] : []));
     const contactIds = batch.map((r) => r.contactId);
     const msgs = new Map(
@@ -334,7 +346,7 @@ export async function campaignExport(deps: CampaignDeps, campaignId: string) {
       const m = r.messageId ? msgs.get(r.messageId.toString()) : undefined;
       const at = (s: string) => m?.statusHistory.find((h) => h.status === s)?.at;
       const status = m ? (BUCKET[m.status] ?? m.status) : '';
-      lines.push(
+      out.push(
         [
           names.get(r.contactId.toString()) ?? '',
           maskPhone(r.recipient.phoneE164),
@@ -352,15 +364,39 @@ export async function campaignExport(deps: CampaignDeps, campaignId: string) {
           .join(','),
       );
     }
+    return out.map((l) => `${l}\r\n`).join('');
   }
-  await recordAuditOutsideTxn(deps, ctx!, {
-    action: 'report.exported',
-    target: { kind: 'campaign', id: c._id.toString() },
-    diff: { rows: recipients.length },
-  });
+  async function* chunks(): AsyncGenerator<string> {
+    yield `${UTF8_BOM}${header}\r\n`;
+    const cursor = deps.campaigns.CampaignRecipient.find(filter)
+      .sort({ _id: 1 })
+      .limit(EXPORT_MAX_ROWS)
+      .lean()
+      .cursor({ batchSize: 500 });
+    let batch: CampaignRecipientDoc[] = [];
+    for await (const r of cursor) {
+      batch.push(r);
+      if (batch.length === 500) {
+        yield await renderBatch(batch);
+        batch = [];
+      }
+    }
+    if (batch.length > 0) yield await renderBatch(batch);
+  }
   const safeName = c.name.replace(/[^\w-]+/g, '_').slice(0, 60) || 'campaign';
-  return { filename: `${safeName}-report.csv`, csv: `${UTF8_BOM}${lines.join('\r\n')}\r\n` };
+  return { filename: `${safeName}-report.csv`, rows: total, chunks: chunks() };
 }
+
+/** Whole CSV in memory (tests and small exports). */
+export async function campaignExport(deps: CampaignDeps, campaignId: string) {
+  const s = await campaignExportStream(deps, campaignId);
+  let csv = '';
+  for await (const part of s.chunks) csv += part;
+  return { filename: s.filename, csv };
+}
+
+/** Largest campaign export (REPORT-002, rate-limited per user). */
+export const EXPORT_MAX_ROWS = 100_000;
 
 async function recordAuditOutsideTxn(
   deps: CampaignDeps,

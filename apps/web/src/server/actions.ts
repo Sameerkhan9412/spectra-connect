@@ -1,12 +1,13 @@
 'use server';
 
-import { verifyReauthentication } from '@spectra/auth';
+import { markMfaReenrolled, verifyReauthentication } from '@spectra/auth';
 import {
   acceptInvitation,
   changeMemberRole,
   createOrganization,
   inviteMember,
   listMyOrganizations,
+  queueAccountEmail,
   resolveTenant,
   revokeInvitation,
   runWithContext,
@@ -137,6 +138,8 @@ export async function inviteMemberAction(
       to: str(fd, 'email').toLowerCase(),
       subject: `You're invited to join a team on ${rt.config.BRAND_NAME}`,
       url,
+      kind: 'invitation',
+      expiresAt: new Date(Date.now() + 7 * 24 * 3600_000), // TEN-003 invitation lifetime
     });
     revalidatePath('/app/settings/team');
     return { ok: true, message: 'Invitation sent' };
@@ -253,6 +256,14 @@ export async function completeMfaSetupAction(): Promise<ActionResult> {
       _id: { $ne: new ObjectId(session.sessionId) },
     });
     rt.log.info({ reason: 'mfa_enabled' }, 'other sessions revoked after enabling two-factor');
+    // AUTH-012: a recovered account is unlocked once two-factor is set up again; NOTIF-001.
+    await markMfaReenrolled(rt.db, session.userId);
+    await queueAccountEmail(
+      rt.notify.outbox,
+      null,
+      { userId: session.userId, kind: 'mfa_enabled', dedupKey: `mfa-enabled:${session.sessionId}` },
+      new Date(),
+    );
     return { ok: true };
   });
 }

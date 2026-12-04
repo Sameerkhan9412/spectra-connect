@@ -14,6 +14,7 @@ const NAV = [
   { href: '/admin/tenants', label: 'Organizations' },
   { href: '/admin/billing', label: 'Refunds & adjustments' },
   { href: '/admin/cases', label: 'Cases' },
+  { href: '/admin/recovery', label: 'Account recovery' },
   { href: '/admin/pricing', label: 'Pricing' },
   { href: '/admin/flags', label: 'Plans & flags' },
   { href: '/admin/audit', label: 'Audit log' },

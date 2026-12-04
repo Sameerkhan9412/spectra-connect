@@ -10,6 +10,8 @@ import { pauseCampaignsForSuspension } from '../campaigns/engine';
 import type { CampaignDeps } from '../campaigns/deps';
 import { currentContext, runWithContext, type RequestContext } from '../context';
 import { enqueue, type OutboxModel } from '../jobs/outbox';
+import { queueAccountEmail } from '../notifications/service';
+import type { IdentityAdmin } from './identity';
 import type { CoreModels } from '../models';
 import { organizationSM } from '../tenancy/state-machines';
 import type { WhatsAppModels } from '../whatsapp/models';
@@ -38,6 +40,12 @@ export interface AdminDeps {
   now: () => Date;
   /** Adjustments above this need a second admin (U-06, default ₹10,000, configurable). */
   dualApprovalPaise: bigint;
+  /** Pending adjustments expire undecided after this long (P6-6, default 7 days, configurable). */
+  adjustmentExpiryMs: number;
+  /** Owner two-factor recovery (AUTH-012): delay after approval before the reset (default 24 h). */
+  mfaRecoveryDelayMs: number;
+  /** Identity store access for two-factor recovery (provided by the app; optional in tests). */
+  identity?: IdentityAdmin;
   log?: { warn: (o: object, m: string) => void; info: (o: object, m: string) => void };
 }
 
@@ -469,13 +477,18 @@ async function applyAdjustment(
       if (opts.create) {
         await deps.admin.Adjustment.create([{ ...a, ...decided }], { session });
       } else {
+        // P6-6: an expired request can never be approved, even if the expiry job has not run yet.
         const r = await deps.admin.Adjustment.updateOne(
-          { _id: a._id, status: 'pending_approval' },
+          {
+            _id: a._id,
+            status: 'pending_approval',
+            expiresAt: trusted({ $gt: now }),
+          },
           { $set: decided },
           { session },
         );
         if (r.modifiedCount !== 1)
-          throw new AppError('CONFLICT', 'This adjustment was already decided');
+          throw new AppError('CONFLICT', 'This adjustment was already decided or has expired');
       }
       const wallet = await deps.billing.billing.Wallet.findOne(
         { organizationId: a.organizationId },
@@ -593,8 +606,11 @@ export async function requestAdjustment(deps: AdminDeps, input: unknown) {
       duplicate: false,
     };
   }
+  const expiresAt = new Date(now.getTime() + deps.adjustmentExpiryMs);
   await withTxn(deps.conn, async (session) => {
-    await deps.admin.Adjustment.create([{ ...record, status: 'pending_approval' }], { session });
+    await deps.admin.Adjustment.create([{ ...record, status: 'pending_approval', expiresAt }], {
+      session,
+    });
     await platformAudit(
       deps.billing,
       ctx,
@@ -606,6 +622,7 @@ export async function requestAdjustment(deps: AdminDeps, input: unknown) {
           amountPaise: d.amountPaise.toString(),
           windowTotalPaise: windowTotal.toString(),
           ticketRef: d.ticketRef,
+          expiresAt: expiresAt.toISOString(),
         },
         reason: d.reason,
         organizationId: d.organizationId,
@@ -636,6 +653,10 @@ export async function decideAdjustment(
   const a = await deps.admin.Adjustment.findById(id).lean();
   if (!a || a.status !== 'pending_approval')
     throw new AppError('NOT_FOUND', 'Pending adjustment not found');
+  if (!a.expiresAt || a.expiresAt.getTime() <= deps.now().getTime()) {
+    await expireAdjustments(deps, { only: a._id });
+    throw new AppError('CONFLICT', 'This adjustment request has expired. Submit a new one.');
+  }
   const own = a.requestedBy === admin.userId;
   if (input.approve) {
     if (own) throw new AppError('FORBIDDEN', 'A second administrator must approve this adjustment');
@@ -654,7 +675,11 @@ export async function decideAdjustment(
   }
   await withTxn(deps.conn, async (session) => {
     const r = await deps.admin.Adjustment.updateOne(
-      { _id: id, status: 'pending_approval' },
+      {
+        _id: id,
+        status: 'pending_approval',
+        expiresAt: trusted({ $gt: deps.now() }),
+      },
       {
         $set: {
           status: own ? 'cancelled' : 'rejected',
@@ -684,6 +709,9 @@ export async function decideAdjustment(
 
 export async function listAdjustments(deps: AdminDeps) {
   const { admin } = adminCtx();
+  const now = deps.now().getTime();
+  const open = (a: AdjustmentDoc) =>
+    a.status === 'pending_approval' && !!a.expiresAt && a.expiresAt.getTime() > now;
   const rows = await deps.admin.Adjustment.find({}).sort({ createdAt: -1 }).limit(100).lean();
   return rows.map((a) => ({
     id: a._id.toString(),
@@ -697,10 +725,93 @@ export async function listAdjustments(deps: AdminDeps) {
     decidedBy: a.decidedBy ?? null,
     decisionReason: a.decisionReason ?? null,
     singleApprover: !!a.singleApprover,
-    canDecide: a.status === 'pending_approval' && a.requestedBy !== admin.userId,
-    canCancel: a.status === 'pending_approval' && a.requestedBy === admin.userId,
+    canDecide: open(a) && a.requestedBy !== admin.userId,
+    canCancel: open(a) && a.requestedBy === admin.userId,
     createdAt: a.createdAt.toISOString(),
+    expiresAt: a.expiresAt?.toISOString() ?? null,
   }));
+}
+
+/**
+ * P6-6: pending adjustments expire undecided (background job, idempotent). The record and its
+ * audit history stay; the status becomes `expired` with a platform audit entry, and the
+ * requesting admin is emailed. A conditional update makes expiry and approval mutually exclusive.
+ */
+export async function expireAdjustments(
+  deps: AdminDeps,
+  opts: { only?: Types.ObjectId; limit?: number } = {},
+): Promise<number> {
+  const now = deps.now();
+  // Records created before expiry existed get their deadline first (createdAt + period).
+  const legacy = await deps.admin.Adjustment.find(
+    { status: 'pending_approval', expiresAt: trusted({ $exists: false }) },
+    { createdAt: 1 },
+  )
+    .limit(500)
+    .lean();
+  for (const l of legacy) {
+    await deps.admin.Adjustment.updateOne(
+      { _id: l._id, expiresAt: trusted({ $exists: false }) },
+      { $set: { expiresAt: new Date(l.createdAt.getTime() + deps.adjustmentExpiryMs) } },
+    );
+  }
+  const due = await deps.admin.Adjustment.find({
+    ...(opts.only ? { _id: opts.only } : {}),
+    status: 'pending_approval',
+    expiresAt: trusted({ $lte: now }) as unknown as Date,
+  })
+    .limit(opts.limit ?? 200)
+    .lean();
+  const ctx: RequestContext = {
+    actor: { kind: 'system', job: 'scheduler' },
+    correlationId: `adjustment-expiry:${now.getTime()}`,
+  };
+  let n = 0;
+  for (const a of due) {
+    const done = await withTxn(deps.conn, async (session) => {
+      const r = await deps.admin.Adjustment.updateOne(
+        {
+          _id: a._id,
+          status: 'pending_approval',
+          expiresAt: trusted({ $lte: now }),
+        },
+        {
+          $set: {
+            status: 'expired',
+            decidedAt: now,
+            decisionReason: 'Expired without a decision',
+          },
+        },
+        { session },
+      );
+      if (r.modifiedCount !== 1) return false;
+      await platformAudit(
+        deps.billing,
+        ctx,
+        {
+          action: 'wallet.adjustment_expired',
+          target: { kind: 'adjustment', id: a._id.toString() },
+          diff: { amountPaise: big(a.amountPaise).toString(), ticketRef: a.ticketRef },
+          organizationId: a.organizationId,
+        },
+        session,
+      );
+      await queueAccountEmail(
+        deps.outbox,
+        session,
+        {
+          userId: a.requestedBy,
+          kind: 'adjustment_expired',
+          data: { ticketRef: a.ticketRef, amountPaise: big(a.amountPaise).toString() },
+          dedupKey: `adjustment-expired:${a._id.toString()}`,
+        },
+        now,
+      );
+      return true;
+    });
+    if (done) n += 1;
+  }
+  return n;
 }
 
 // ---------------------------------------------------------------- cases (ADMIN-007)

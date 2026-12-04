@@ -11,6 +11,8 @@ export interface AuthMailer {
   sendVerification(to: string, url: string): Promise<void>;
   /** Sends the password reset link (AUTH-006). */
   sendPasswordReset(to: string, url: string): Promise<void>;
+  /** Queues a security notice to the account owner (NOTIF-001: MFA changes). */
+  securityNotice?(userId: string, kind: 'mfa_disabled' | 'backup_codes_regenerated'): Promise<void>;
 }
 
 export type AuthLogLevel = 'debug' | 'info' | 'warn' | 'error' | 'success';
@@ -80,6 +82,16 @@ export function createAuth(opts: CreateAuthOptions) {
   });
 
   const after = createAuthMiddleware(async (ctx) => {
+    if (ctx.path === '/two-factor/disable' || ctx.path === '/two-factor/generate-backup-codes') {
+      const userId = ctx.context.session?.user.id;
+      if (userId && !(ctx.context.returned instanceof APIError) && opts.mailer.securityNotice) {
+        await opts.mailer.securityNotice(
+          userId,
+          ctx.path === '/two-factor/disable' ? 'mfa_disabled' : 'backup_codes_regenerated',
+        );
+      }
+      return;
+    }
     if (ctx.path !== '/sign-in/email') return;
     const email = (ctx.body as { email?: unknown } | undefined)?.email;
     if (typeof email !== 'string') return;

@@ -6,8 +6,11 @@ import {
   createInboxDeps,
   createMediaAdapters,
   createMediaDeps,
-  ownerUserIds,
   createJobHandlers,
+  registerAdminModels,
+  registerNotificationModels,
+  type AdminDeps,
+  type NotifyDeps,
   onCrossTenantAccess,
   registerContactModels,
   registerCoreModels,
@@ -21,12 +24,13 @@ import {
   scheduleRecurringJobs,
   secretBoxFromConfig,
 } from '@spectra/core';
+import { createIdentityAdmin } from '@spectra/auth';
 import { createDbConnection } from '@spectra/database';
+import { createSinkSender } from '@spectra/email';
 import { createLogger } from '@spectra/logger';
 import { createWhatsAppProvider } from '@spectra/whatsapp';
 import mongoose from 'mongoose';
 import { loadLocalEnv } from '../../../scripts/load-local-env.mjs';
-import { createWorkerEmailSink } from './email-sink';
 import { startLoop } from './loop';
 import { createShutdown } from './shutdown';
 
@@ -91,6 +95,8 @@ async function main(): Promise<void> {
   registerBillingModels(conn);
   registerCampaignModels(conn);
   registerInboxModels(conn);
+  const adminModels = registerAdminModels(conn);
+  const notificationModels = registerNotificationModels(conn);
   if (config.APP_ENV !== 'production') await conn.syncIndexes();
   onCrossTenantAccess((info) => log.info({ crossTenant: info }, 'cross-tenant access'));
 
@@ -139,37 +145,47 @@ async function main(): Promise<void> {
     storageMaxBytes: adapters.storageMaxBytes,
     log,
   });
-  const mailSink = createWorkerEmailSink(config.EMAIL_SINK_DIR);
+  // NOTIF-001/002 (ADR-007): the dev sink until a provider adapter exists (Phase 6f); config
+  // forbids the sink outside development, so other modes fail closed here.
+  if (config.EMAIL !== 'sink') throw new Error('No email provider adapter is configured');
+  const identity = createIdentityAdmin(conn.db as never, now);
+  const notify: NotifyDeps = {
+    core,
+    n: notificationModels,
+    outbox,
+    now,
+    directory: identity,
+    email: {
+      sender: createSinkSender(config.EMAIL_SINK_DIR),
+      brand: config.BRAND_NAME,
+      baseUrl: config.APP_BASE_URL,
+    },
+    box,
+    log,
+  };
+  // Platform admin jobs: adjustment and recovery expiry, scheduled two-factor recovery (6a).
+  const admin: AdminDeps = {
+    conn,
+    core,
+    admin: adminModels,
+    billing,
+    campaigns,
+    wa,
+    outbox,
+    now,
+    dualApprovalPaise: BigInt(config.ADMIN_DUAL_APPROVAL_PAISE),
+    adjustmentExpiryMs: config.ADMIN_ADJUSTMENT_EXPIRY_DAYS * 24 * 3600_000,
+    mfaRecoveryDelayMs: config.MFA_RECOVERY_DELAY_HOURS * 3600_000,
+    identity,
+    log,
+  };
   const handlers = createJobHandlers({
     billing,
     campaigns,
     inbox,
     media,
-    // 5i-S02: owner notices (suspension, support access), queued with the change and retried.
-    notifyOwners: async (organizationId, subject, text) => {
-      if (config.EMAIL !== 'sink') throw new Error('No email provider adapter is configured');
-      const ids = (await ownerUserIds(core, organizationId)).filter((i) =>
-        mongoose.isValidObjectId(i),
-      );
-      const users = await conn
-        .db!.collection('user')
-        .find(
-          { _id: { $in: ids.map((i) => new mongoose.Types.ObjectId(i)) } },
-          { projection: { email: 1 } },
-        )
-        .toArray();
-      for (const u of users) {
-        if (typeof u.email === 'string') {
-          const file = await mailSink.send({
-            to: u.email,
-            subject,
-            text,
-            url: `${config.APP_BASE_URL}/app`,
-          });
-          log.info({ subject, sink: file }, 'owner notice written to dev sink');
-        }
-      }
-    },
+    notify,
+    admin,
     tenancy: { conn, models: core, now, tokenKey, onAccessReduced: () => Promise.resolve() },
     wa: waDeps,
   });

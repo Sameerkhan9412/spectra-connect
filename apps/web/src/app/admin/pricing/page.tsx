@@ -1,6 +1,6 @@
 import { listPricingVersions } from '@spectra/core';
-import { Badge, Card, Field } from '@/components/ui';
-import { verifyPricingAction } from '@/server/admin-actions';
+import { Badge, Card, Field, Select } from '@/components/ui';
+import { createPricingAction, verifyPricingAction } from '@/server/admin-actions';
 import { AdminForm } from '../admin-form';
 import { adminRead, when } from '../data';
 
@@ -15,6 +15,69 @@ export default async function PricingPage() {
         production. New versions are created from official provider rates (BILL-022) [VERIFY each
         source].
       </p>
+      <Card>
+        <h2 className="mb-3 font-semibold">New pricing version (draft)</h2>
+        <p className="mb-3 text-sm text-muted-foreground">
+          Copy rates from the official rate card; never estimate them. A draft is not used until it
+          is verified. One rate per line: category, market (2-letter country or OTHER), currency,
+          amount in that currency, exchange rate to INR, then optionally the exchange-rate source
+          and date. Example: <code>marketing,IN,INR,0.86,1</code>
+        </p>
+        <AdminForm
+          action={createPricingAction}
+          submitLabel="Create draft"
+          label="New pricing version"
+        >
+          <div className="grid gap-3 md:grid-cols-2">
+            <Select id="pv-scope" name="scopeKind" label="Applies to">
+              <option value="global">Everyone (global)</option>
+              <option value="plan">A plan</option>
+              <option value="org">One organization</option>
+            </Select>
+            <Field
+              id="pv-ref"
+              name="scopeRef"
+              label="Plan code or organization ID (if not global)"
+            />
+            <Field
+              id="pv-from"
+              name="effectiveFrom"
+              type="datetime-local"
+              label="Effective from (UTC)"
+              required
+            />
+            <Select id="pv-mt" name="markupType" label="Markup type">
+              <option value="bps">Percentage (basis points)</option>
+              <option value="fixed">Fixed paise per message</option>
+            </Select>
+            <Field
+              id="pv-mv"
+              name="markupValue"
+              label="Markup value"
+              inputMode="numeric"
+              required
+            />
+            <Field id="pv-src" name="sourceUrl" type="url" label="Official source URL (https)" />
+            <Field id="pv-ret" name="retrievedAt" type="date" label="Source retrieved on" />
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor="pv-rates" className="block text-sm font-medium">
+              Rates (one per line)
+            </label>
+            <textarea
+              id="pv-rates"
+              name="rates"
+              required
+              rows={6}
+              maxLength={40000}
+              className="w-full rounded-lg border border-border bg-surface px-3 py-2 font-mono text-sm"
+            />
+          </div>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" name="synthetic" /> Synthetic test data (refused in production)
+          </label>
+        </AdminForm>
+      </Card>
       <Card>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">

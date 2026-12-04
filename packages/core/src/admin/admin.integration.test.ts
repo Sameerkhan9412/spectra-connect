@@ -11,7 +11,7 @@ import {
 } from '@spectra/whatsapp';
 import { randomBytes } from 'node:crypto';
 import { trusted } from '@spectra/database';
-import type { Types } from 'mongoose';
+import { Types } from 'mongoose';
 import { type Connection } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Role } from '../authz/roles';
@@ -25,7 +25,7 @@ import { registerContactModels } from '../contacts/models';
 import { createContact, recordOptIn, type ContactsDeps } from '../contacts/service';
 import { runWithContext, systemTenantContext, type RequestContext } from '../context';
 import { createJobHandlers } from '../jobs/handlers';
-import { registerOutboxModel, runDueEvents, type OutboxModel } from '../jobs/outbox';
+import { enqueue, registerOutboxModel, runDueEvents, type OutboxModel } from '../jobs/outbox';
 import { registerCoreModels, type CoreModels } from '../models';
 import { createSecretBox } from '../secret-box';
 import { onCrossTenantAccess } from '../tenant-guard';
@@ -46,8 +46,29 @@ import { createCampaign, launchCampaign } from '../campaigns/service';
 import { getCampaign } from '../campaigns/views';
 import { registerAdminModels } from './models';
 import {
+  applyMfaRecovery,
+  cancelMyMfaRecovery,
+  decideMfaRecovery,
+  expireMfaRecoveries,
+  listMfaRecoveries,
+  mfaRecoveryStats,
+  myOpenMfaRecovery,
+  requestMfaRecovery,
+} from './mfa-recovery';
+import {
+  listMyNotifications,
+  markAllNotificationsRead,
+  markNotificationRead,
+  queueNotice,
+  unreadNotificationCount,
+} from '../notifications/service';
+import { createMockSender } from '@spectra/email';
+import { registerNotificationModels } from '../notifications/models';
+import type { NotifyDeps } from '../notifications/service';
+import {
   createBreakGlassGrant,
   decideAdjustment,
+  expireAdjustments,
   listCases,
   listTenants,
   opsOverview,
@@ -78,7 +99,10 @@ let waDeps: WhatsAppDeps;
 let billing: BillingDeps;
 let deps: InboxDeps;
 let adm: AdminDeps;
-const notices: { org: string; subject: string }[] = [];
+const mail = createMockSender();
+let notify: NotifyDeps;
+const ownerMail = () =>
+  mail.sent.filter((m) => m.kind === 'owner_notice').map((m) => m.subject.split(' | ')[0]);
 let clock: Date;
 const APP_SECRET = 'test-meta-app-secret-5i-not-real';
 const box = createSecretBox({ id: 't1', key: randomBytes(32) });
@@ -153,6 +177,17 @@ beforeAll(async () => {
     outbox,
     now: () => clock,
     dualApprovalPaise: 1_000_000n,
+    adjustmentExpiryMs: 7 * 24 * 3600_000,
+    mfaRecoveryDelayMs: 24 * 3600_000,
+  };
+  notify = {
+    core,
+    n: registerNotificationModels(conn),
+    outbox,
+    now: () => clock,
+    directory: { emailOf: (u) => Promise.resolve(`${u}@example.test`) },
+    email: { sender: mail, brand: 'Spectra', baseUrl: 'http://localhost:3000' },
+    box,
   };
   await conn.syncIndexes();
   onCrossTenantAccess(() => undefined);
@@ -179,10 +214,8 @@ const handlers = () =>
     billing,
     campaigns: deps.c,
     inbox: deps,
-    notifyOwners: (org, subject) => {
-      notices.push({ org: org.toString(), subject });
-      return Promise.resolve();
-    },
+    notify,
+    admin: adm,
   });
 async function drain(max = 60) {
   for (let i = 0; i < max; i++) {
@@ -345,7 +378,7 @@ async function numberIdOf(org: Types.ObjectId) {
 
 describe('platform admin (ADMIN-001…010)', () => {
   beforeEach(async () => {
-    notices.length = 0;
+    mail.sent.length = 0;
     await grantPlatformAdmin(adm, { userId: 'adm1', email: 'adm1@example.test', grantedBy: 'cli' });
   });
 
@@ -431,9 +464,12 @@ describe('platform admin (ADMIN-001…010)', () => {
       ),
     ).toBe('ok');
     await drain();
-    expect(notices).toEqual([
-      { org: org.toString(), subject: 'Your organization has been suspended' },
-    ]);
+    expect(ownerMail()).toEqual(['Your organization has been suspended']);
+    expect(
+      await sys(org, () =>
+        notify.n.Notification.countDocuments({ organizationId: org, kind: 'owner_notice' }),
+      ),
+    ).toBe(1);
     const audit = await sys(org, () =>
       core.AuditLog.find({ organizationId: org, action: 'org.suspended' }).lean(),
     );
@@ -648,9 +684,7 @@ describe('platform admin (ADMIN-001…010)', () => {
       }),
     );
     await drain();
-    expect(notices).toEqual([
-      { org: org.toString(), subject: 'Platform support accessed your organization' },
-    ]);
+    expect(ownerMail()).toEqual(['Platform support accessed your organization']);
     expect(
       await sys(org, () =>
         core.AuditLog.countDocuments({ organizationId: org, action: 'support.access_granted' }),
@@ -769,7 +803,7 @@ function trustedIn(v: string[]) {
 
 describe('5i review regressions', () => {
   beforeEach(async () => {
-    notices.length = 0;
+    mail.sent.length = 0;
     await grantPlatformAdmin(adm, { userId: 'adm1', email: 'adm1@example.test', grantedBy: 'cli' });
     await grantPlatformAdmin(adm, { userId: 'adm2', email: 'adm2@example.test', grantedBy: 'cli' });
   });
@@ -987,5 +1021,396 @@ describe('5i review regressions', () => {
     );
     expect(csvCell('|cmd')).toBe("'|cmd");
     expect(csvCell('Plain name')).toBe('Plain name');
+  });
+});
+
+// ---------------------------------------------------------------- Phase 6a
+
+describe('6a notifications (NOTIF-001/002, FS-46)', () => {
+  const lowBalance = (org: Types.ObjectId, dedup: string) =>
+    enqueue(
+      outbox,
+      null,
+      {
+        type: 'billing.notify',
+        organizationId: org,
+        dedupKey: dedup,
+        payload: { organizationId: org.toString(), kind: 'low_balance', availablePaise: '12345' },
+      },
+      clock,
+    );
+
+  beforeEach(() => {
+    mail.sent.length = 0;
+  });
+
+  it('goes to the roles that can act, in-app and by email, once per event; isolated per user and org', async () => {
+    const { org } = await readyOrg('n1');
+    await addMember(org, 'n1', 'n1-billing', 'billing_manager');
+    await addMember(org, 'n1', 'n1-marketer', 'marketer');
+    await addMember(org, 'n1', 'n1-agent', 'support_agent');
+    mail.sent.length = 0;
+    await lowBalance(org, 'lb:1');
+    await drain();
+    const lb = mail.sent.filter((m) => m.kind === 'low_balance');
+    expect(lb.map((m) => m.to).sort()).toEqual(['n1-billing@example.test', 'n1@example.test']);
+    expect(lb[0]!.text).toContain('₹123.45');
+    expect(lb[0]!.url).toBe('http://localhost:3000/app/billing');
+    // A replayed event (same outbox event) never duplicates rows or emails.
+    const ev = await outbox.findOne({ dedupKey: 'lb:1' }).lean();
+    await outbox.updateOne({ _id: ev!._id }, { $set: { status: 'pending', availableAt: clock } });
+    await drain();
+    expect(mail.sent.filter((m) => m.kind === 'low_balance')).toHaveLength(2);
+    // Notification centre: own rows only.
+    const mine = (await as('n1', org, () => listMyNotifications(notify))).filter(
+      (n) => n.kind === 'low_balance',
+    );
+    expect(mine).toHaveLength(1);
+    expect(mine[0]).toMatchObject({ kind: 'low_balance', read: false, link: '/app/billing' });
+    expect(await as('n1-marketer', org, () => listMyNotifications(notify))).toHaveLength(0);
+    await as('n1', org, () => markAllNotificationsRead(notify)); // setup payment notices
+    await sys(org, () =>
+      notify.n.Notification.updateOne(
+        { organizationId: org, _id: new Types.ObjectId(mine[0]!.id) },
+        { $unset: { readAt: '' } },
+      ),
+    );
+    expect(await as('n1', org, () => unreadNotificationCount(notify))).toBe(1);
+    expect(await code(as('n1-billing', org, () => markNotificationRead(notify, mine[0]!.id)))).toBe(
+      'NOT_FOUND',
+    );
+    // Another organization's member cannot see or mark it either.
+    const { org: other } = await readyOrg('n2');
+    expect(await code(as('n2', other, () => markNotificationRead(notify, mine[0]!.id)))).toBe(
+      'NOT_FOUND',
+    );
+    expect(await as('n1', org, () => markNotificationRead(notify, mine[0]!.id))).toEqual({
+      link: '/app/billing',
+    });
+    expect(await as('n1', org, () => unreadNotificationCount(notify))).toBe(0);
+    await lowBalance(org, 'lb:2');
+    await drain();
+    expect(await as('n1', org, () => markAllNotificationsRead(notify))).toEqual({ updated: 1 });
+  });
+
+  it('retries transient email failures, dead-letters permanent ones, and skips members who left', async () => {
+    const { org } = await readyOrg('n3');
+    await addMember(org, 'n3', 'n3-billing', 'billing_manager');
+    mail.sent.length = 0;
+    mail.failNext(2);
+    await lowBalance(org, 'lb:3');
+    // Retries are scheduled with backoff; move the clock forward until both mails are out.
+    for (let i = 0; i < 6 && mail.sent.filter((m) => m.kind === 'low_balance').length < 2; i++) {
+      await drain();
+      clock = new Date(clock.getTime() + 10 * 60_000);
+    }
+    expect(mail.sent.filter((m) => m.kind === 'low_balance')).toHaveLength(2);
+    // Permanent rejection: the row is marked failed and the job is dead (operator visible).
+    mail.failNext(1, { permanent: true });
+    await lowBalance(org, 'lb:4');
+    await drain();
+    const rows = await sys(org, () =>
+      notify.n.Notification.find({ organizationId: org, dedupKey: trusted({ $exists: true }) })
+        .sort({ createdAt: 1 })
+        .lean(),
+    );
+    const states = rows
+      .slice(-2)
+      .map((r) => r.email.state)
+      .sort();
+    expect(states).toEqual(['failed', 'sent']);
+    expect(await outbox.countDocuments({ type: 'email.notification', status: 'dead' })).toBe(1);
+    // A member removed before the email goes out is skipped (in-app row stays for the record).
+    await sys(org, () =>
+      core.Membership.updateOne(
+        { organizationId: org, userId: 'n3-billing' },
+        { $set: { status: 'removed' } },
+      ),
+    );
+    await lowBalance(org, 'lb:5');
+    await drain();
+    expect(mail.sent.filter((m) => m.to === 'n3-billing@example.test')).toHaveLength(2);
+  });
+
+  it('a completed campaign notifies owners, admins and marketers', async () => {
+    const { org } = await readyOrg('n4');
+    const id = new (await import('mongoose')).Types.ObjectId();
+    await queueNotice(
+      outbox,
+      null,
+      {
+        organizationId: org,
+        kind: 'campaign_completed',
+        data: { campaignId: id.toString(), name: 'Diwali' },
+        dedupKey: 'cc:1',
+      },
+      clock,
+    );
+    await drain();
+    const m = mail.sent.find((x) => x.kind === 'campaign_completed');
+    expect(m?.subject).toBe('Campaign finished | Spectra');
+    expect(m?.url).toBe(`http://localhost:3000/app/campaigns/${id.toString()}`);
+  });
+});
+
+describe('6a adjustment expiry (P6-6)', () => {
+  beforeEach(async () => {
+    mail.sent.length = 0;
+    await grantPlatformAdmin(adm, { userId: 'adm1', email: 'adm1@example.test', grantedBy: 'cli' });
+    await grantPlatformAdmin(adm, { userId: 'adm2', email: 'adm2@example.test', grantedBy: 'cli' });
+  });
+
+  const pending = async (org: Types.ObjectId) => {
+    const r = await asAdmin(() =>
+      requestAdjustment(adm, {
+        organizationId: org.toString(),
+        direction: 'credit',
+        amountPaise: '2000000',
+        reason: 'Goodwill credit',
+        ticketRef: 'SUP-61',
+      }),
+    );
+    expect(r.status).toBe('pending_approval');
+    return r.id;
+  };
+
+  it('expires undecided requests after 7 days: kept, audited, requester emailed, never approvable', async () => {
+    const { org } = await readyOrg('e1');
+    const before = (await wallet(org)).available;
+    const id = await pending(org);
+    const a = await adm.admin.Adjustment.findById(id).lean();
+    expect(a!.expiresAt!.toISOString()).toBe('2026-12-10T10:00:00.000Z'); // UTC, +7 days
+    clock = new Date('2026-12-10T10:00:00.001Z');
+    expect(
+      await code(
+        asAdmin(
+          () => decideAdjustment(adm, { adjustmentId: id, approve: true, reason: 'Checked' }),
+          'adm2',
+        ),
+      ),
+    ).toBe('CONFLICT');
+    expect((await adm.admin.Adjustment.findById(id).lean())!.status).toBe('expired');
+    expect(await expireAdjustments(adm)).toBe(0); // idempotent
+    await drain();
+    expect(mail.sent.filter((m) => m.kind === 'adjustment_expired').map((m) => m.to)).toEqual([
+      'adm1@example.test',
+    ]);
+    expect(
+      await core.PlatformAuditLog.countDocuments({ action: 'wallet.adjustment_expired' }),
+    ).toBe(1);
+    expect((await wallet(org)).available).toBe(before);
+    const row = (await asAdmin(() => listAdjustments(adm))).find((r) => r.id === id);
+    expect(row).toMatchObject({ status: 'expired', canDecide: false, canCancel: false });
+  });
+
+  it('simultaneous approval and expiry: exactly one wins', async () => {
+    const { org } = await readyOrg('e2');
+    const start = (await wallet(org)).available;
+    // Just before the deadline: approval wins, expiry finds nothing.
+    const a1 = await pending(org);
+    clock = new Date('2026-12-10T09:59:59.000Z');
+    const [r1, n1] = await Promise.all([
+      code(
+        asAdmin(
+          () => decideAdjustment(adm, { adjustmentId: a1, approve: true, reason: 'Checked' }),
+          'adm2',
+        ),
+      ),
+      expireAdjustments(adm),
+    ]);
+    expect([r1, n1]).toEqual(['ok', 0]);
+    expect((await wallet(org)).available).toBe(start + 2_000_000n);
+    // Past the deadline: expiry wins, approval is refused, no ledger entry.
+    clock = new Date('2026-12-11T10:00:00Z');
+    const a2 = await pending(org);
+    clock = new Date('2026-12-18T10:00:01Z');
+    const [r2, n2] = await Promise.all([
+      code(
+        asAdmin(
+          () => decideAdjustment(adm, { adjustmentId: a2, approve: true, reason: 'Checked' }),
+          'adm2',
+        ),
+      ),
+      expireAdjustments(adm),
+    ]);
+    expect(r2).toBe('CONFLICT');
+    expect(n2).toBeLessThanOrEqual(1);
+    expect((await adm.admin.Adjustment.findById(a2).lean())!.status).toBe('expired');
+    expect((await wallet(org)).available).toBe(start + 2_000_000n);
+    expect(
+      await core.PlatformAuditLog.countDocuments({ action: 'wallet.adjustment_expired' }),
+    ).toBe(1);
+  });
+});
+
+describe('6a owner two-factor recovery (AUTH-012, D-059)', () => {
+  const users = new Map<string, { email: string; mfa: boolean }>();
+  const resets: string[] = [];
+  const valid = {
+    reason: 'Owner lost phone; verified on video call',
+    ticketRef: 'SUP-77',
+    identityChecks: ['video_id_match', 'payment_record'],
+    evidenceRef: 'SUP-77 attachment 2',
+  };
+
+  beforeEach(async () => {
+    mail.sent.length = 0;
+    resets.length = 0;
+    users.clear();
+    adm.identity = {
+      emailOf: (u) => Promise.resolve(users.get(u)?.email ?? null),
+      findUserByEmail: (e) => {
+        const hit = [...users.entries()].find(([, v]) => v.email === e);
+        return Promise.resolve(
+          hit ? { userId: hit[0], emailVerified: true, mfaEnabled: hit[1].mfa } : null,
+        );
+      },
+      resetMfaForRecovery: (u, rid) => {
+        resets.push(`${u}:${rid}`);
+        users.get(u)!.mfa = false;
+        return Promise.resolve();
+      },
+    };
+    await grantPlatformAdmin(adm, { userId: 'adm1', email: 'adm1@example.test', grantedBy: 'cli' });
+    await grantPlatformAdmin(adm, { userId: 'adm2', email: 'adm2@example.test', grantedBy: 'cli' });
+  });
+
+  async function owner(userId: string) {
+    users.set(userId, { email: `${userId}@example.test`, mfa: true });
+    const { org } = await readyOrg(userId);
+    return org;
+  }
+  const request = (email: string, extra: Record<string, unknown> = {}, by = 'adm1') =>
+    asAdmin(() => requestMfaRecovery(adm, { email, ...valid, ...extra }), by);
+
+  it('validates identity checks, eligibility and approvers', async () => {
+    const org = await owner('m1');
+    await addMember(org, 'm1', 'm1-marketer', 'marketer');
+    users.set('m1-marketer', { email: 'm1-marketer@example.test', mfa: true });
+    users.set('adm1', { email: 'adm1@example.test', mfa: true });
+    expect(await code(request('m1@example.test', { identityChecks: ['video_id_match'] }))).toBe(
+      'VALIDATION_FAILED',
+    );
+    expect(
+      await code(
+        request('m1@example.test', {
+          identityChecks: ['registered_email', 'registered_phone_callback'],
+        }),
+      ),
+    ).toBe('VALIDATION_FAILED'); // email or phone alone never proves identity
+    expect(await code(request('m1@example.test', { ticketRef: '' }))).toBe('VALIDATION_FAILED');
+    expect(await code(request('m1-marketer@example.test'))).toBe('NOT_FOUND'); // owners only
+    expect(await code(request('nobody@example.test'))).toBe('NOT_FOUND');
+    expect(
+      await code(
+        asAdmin(() => requestMfaRecovery(adm, { email: 'm1@example.test', ...valid }), 'adm1', {
+          reauth: false,
+        }),
+      ),
+    ).toBe('REAUTH_REQUIRED');
+    // One administrator cannot do it alone.
+    await adm.admin.PlatformAdmin.updateOne({ userId: 'adm2' }, { $set: { status: 'revoked' } });
+    expect(await code(request('m1@example.test'))).toBe('CONFLICT');
+    await adm.admin.PlatformAdmin.updateOne({ userId: 'adm2' }, { $set: { status: 'active' } });
+    const r = await request('m1@example.test');
+    expect(await code(request('m1@example.test', {}, 'adm2'))).toBe('CONFLICT'); // one open per user
+    expect(
+      await code(
+        asAdmin(() =>
+          decideMfaRecovery(adm, { id: r.id, approve: true, reason: 'Looks right to me' }),
+        ),
+      ),
+    ).toBe('FORBIDDEN'); // the requester cannot approve
+    // Admin view never exposes the address in full.
+    const rows = await asAdmin(() => listMfaRecoveries(adm), 'adm2');
+    expect(rows[0]).toMatchObject({ target: 'm***@example.test', canApprove: true });
+    expect(JSON.stringify(rows)).not.toContain('m1@example.test');
+  });
+
+  it('second approval, 24 h delay, reset applied once, audited everywhere, owner told at each step', async () => {
+    const org = await owner('m2');
+    const r = await request('m2@example.test');
+    const d = await asAdmin(
+      () => decideMfaRecovery(adm, { id: r.id, approve: true, reason: 'Second check done' }),
+      'adm2',
+    );
+    expect(d).toEqual({ status: 'scheduled', effectiveAt: '2026-12-04T10:00:00.000Z' });
+    await drain();
+    expect(resets).toEqual([]); // not before the delay
+    clock = new Date('2026-12-04T10:00:01Z');
+    await drain();
+    expect(resets).toEqual([`m2:${r.id}`]);
+    const rec = await adm.admin.MfaRecovery.findById(r.id).lean();
+    expect(rec).toMatchObject({ status: 'completed' });
+    expect(rec!.activeKey).toBeUndefined();
+    expect(await applyMfaRecovery(adm, r.id)).toBe('skipped'); // idempotent
+    expect(resets).toHaveLength(1);
+    expect(
+      mail.sent
+        .filter((m) => m.to === 'm2@example.test' && m.kind.startsWith('mfa_'))
+        .map((m) => m.kind),
+    ).toEqual(['mfa_recovery_requested', 'mfa_recovery_scheduled', 'mfa_recovery_completed']);
+    const actions = (
+      await sys(org, () =>
+        core.AuditLog.find({
+          organizationId: org,
+          target: { kind: 'mfa_recovery', id: r.id },
+        } as never)
+          .sort({ _id: 1 })
+          .lean(),
+      )
+    ).map((a) => a.action);
+    expect(actions).toEqual([
+      'mfa_recovery.requested',
+      'mfa_recovery.approved',
+      'mfa_recovery.completed',
+    ]);
+    expect(await core.PlatformAuditLog.countDocuments({ 'target.id': r.id } as never)).toBe(3);
+    // A second reset within the cooldown is refused and recorded for abuse monitoring.
+    users.get('m2')!.mfa = true;
+    expect(await code(request('m2@example.test', {}, 'adm2'))).toBe('RATE_LIMITED');
+    expect(await asAdmin(() => mfaRecoveryStats(adm))).toMatchObject({
+      limitHits24h: 1,
+      completed24h: 1,
+    });
+  });
+
+  it('the owner can cancel; pending requests expire; per-admin daily limit', async () => {
+    await owner('m3');
+    const r = await request('m3@example.test');
+    await asAdmin(
+      () => decideMfaRecovery(adm, { id: r.id, approve: true, reason: 'Second check done' }),
+      'adm2',
+    );
+    expect(await runWithContext(ctxFor('m3'), () => myOpenMfaRecovery(adm))).toMatchObject({
+      status: 'scheduled',
+    });
+    await runWithContext(ctxFor('m3'), () => cancelMyMfaRecovery(adm));
+    clock = new Date('2026-12-05T10:00:00Z');
+    await drain();
+    expect(resets).toEqual([]);
+    expect((await adm.admin.MfaRecovery.findById(r.id).lean())!.status).toBe('cancelled');
+    // Pending without approval: expires after 24 h.
+    const r2 = await request('m3@example.test');
+    clock = new Date('2026-12-06T10:00:01Z');
+    expect(await expireMfaRecoveries(adm)).toBe(1);
+    expect(await expireMfaRecoveries(adm)).toBe(0);
+    expect(
+      await code(
+        asAdmin(
+          () => decideMfaRecovery(adm, { id: r2.id, approve: true, reason: 'Too late now' }),
+          'adm2',
+        ),
+      ),
+    ).toBe('NOT_FOUND');
+    // Daily limit per administrator (3 in 24 h, counting the one above).
+    await owner('m4');
+    await owner('m5');
+    await request('m4@example.test');
+    await request('m5@example.test');
+    await owner('m6');
+    await request('m6@example.test');
+    await owner('m7');
+    expect(await code(request('m7@example.test'))).toBe('RATE_LIMITED');
   });
 });

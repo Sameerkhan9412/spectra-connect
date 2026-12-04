@@ -65,7 +65,9 @@ export default async function AdminBillingPage() {
                       ? 'success'
                       : a.status === 'rejected'
                         ? 'danger'
-                        : 'warning'
+                        : a.status === 'expired' || a.status === 'cancelled'
+                          ? 'neutral'
+                          : 'warning'
                   }
                 >
                   {a.status.replace('_', ' ')}
@@ -76,6 +78,11 @@ export default async function AdminBillingPage() {
                 {a.reason} · requested by {a.requestedBy}{' '}
                 {a.decidedBy ? `· decided by ${a.decidedBy}` : ''}
               </p>
+              {a.status === 'pending_approval' && a.expiresAt && (
+                <p className="text-xs text-muted-foreground">
+                  Expires undecided {when(a.expiresAt)} (UTC).
+                </p>
+              )}
               {a.canDecide && (
                 <AdminForm
                   action={decideAdjustmentAction}

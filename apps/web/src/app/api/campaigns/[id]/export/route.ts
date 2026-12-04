@@ -1,4 +1,4 @@
-import { campaignExport, runWithContext } from '@spectra/core';
+import { campaignExportStream, runWithContext } from '@spectra/core';
 import { AppError } from '@spectra/shared-types';
 import { getRuntime } from '@/server/runtime';
 import { getRequestContext } from '@/server/session';
@@ -35,8 +35,26 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   const { id } = await params;
   const rt = await getRuntime();
   try {
-    const out = await runWithContext(r.ctx, () => campaignExport(rt.campaigns, id));
-    return new Response(out.csv, {
+    // Checks, lookup and audit run before the response starts; rows then stream (6a).
+    const out = await runWithContext(r.ctx, () => campaignExportStream(rt.campaigns, id));
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          // Every pull runs in the request context, so the tenant guard still scopes each query.
+          const next = await runWithContext(r.ctx, () => out.chunks.next());
+          if (next.done) controller.close();
+          else controller.enqueue(encoder.encode(next.value));
+        } catch (err) {
+          rt.log.error({ err }, 'campaign export stream failed');
+          controller.error(new Error('export failed'));
+        }
+      },
+      async cancel() {
+        await out.chunks.return(undefined);
+      },
+    });
+    return new Response(body, {
       headers: {
         'content-type': 'text/csv; charset=utf-8',
         'content-disposition': `attachment; filename="${out.filename}"`,

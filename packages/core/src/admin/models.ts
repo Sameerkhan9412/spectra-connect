@@ -58,8 +58,10 @@ export interface AdjustmentDoc {
   amountPaise: bigint;
   reason: string;
   ticketRef: string;
-  status: 'pending_approval' | 'applied' | 'rejected' | 'cancelled';
+  status: 'pending_approval' | 'applied' | 'rejected' | 'cancelled' | 'expired';
   requestedBy: string;
+  /** Pending requests expire undecided at this time (P6-6, UTC; default 7 days). */
+  expiresAt?: Date;
   /** 5i-B03: one adjustment per submitted form (retries and second tabs post once). */
   clientRequestKey?: string;
   decidedBy?: string;
@@ -71,11 +73,72 @@ export interface AdjustmentDoc {
   decidedAt?: Date;
 }
 
+/**
+ * Identity checks for owner two-factor recovery (AUTH-012, P6-7). At least two different checks
+ * are required, one of them strong; email or a phone call alone never proves identity. The
+ * procedure is in `docs/runbooks/MFA_RECOVERY.md`. Evidence stays in the support ticket.
+ */
+export const IDENTITY_CHECKS = {
+  video_id_match:
+    'Live video call: government photo ID matched to the account holder and the organization records',
+  business_document:
+    'Business registration or GST document matches the organization legal details on file',
+  payment_record:
+    'Account holder stated details of a recent payment (date, amount, reference) matching our records',
+  registered_phone_callback:
+    'Call-back to the phone number already on file (never a number given by the caller)',
+  registered_email: 'Confirmation from the registered email address',
+} as const;
+export type IdentityCheck = keyof typeof IDENTITY_CHECKS;
+export const STRONG_IDENTITY_CHECKS: ReadonlySet<IdentityCheck> = new Set([
+  'video_id_match',
+  'business_document',
+]);
+
+export const MFA_RECOVERY_STATUSES = [
+  'pending_approval',
+  'scheduled',
+  'completed',
+  'rejected',
+  'cancelled',
+  'expired',
+] as const;
+export type MfaRecoveryStatus = (typeof MFA_RECOVERY_STATUSES)[number];
+
+export interface MfaRecoveryDoc {
+  _id: Types.ObjectId;
+  targetUserId: string;
+  /** Organizations the target owned when the request was made (their audit logs get entries). */
+  organizationIds: Types.ObjectId[];
+  reason: string;
+  ticketRef: string;
+  identityChecks: IdentityCheck[];
+  /** Where the evidence is kept (ticket attachment reference); never the evidence itself. */
+  evidenceRef: string;
+  status: MfaRecoveryStatus;
+  /** Equals targetUserId while pending or scheduled: one open recovery per user (unique). */
+  activeKey?: string;
+  requestedBy: string;
+  requestedAt: Date;
+  /** A pending request expires without a second approval by then. */
+  approvalDeadline: Date;
+  approvedBy?: string;
+  approvedAt?: Date;
+  approvalReason?: string;
+  /** The reset happens no earlier than this (AUTH-012: 24 h after approval). */
+  effectiveAt?: Date;
+  completedAt?: Date;
+  closedBy?: string;
+  closedAt?: Date;
+  closeReason?: string;
+}
+
 export interface AdminModels {
   PlatformAdmin: Model<PlatformAdminDoc>;
   FeatureFlag: Model<FeatureFlagDoc>;
   BreakGlassGrant: Model<BreakGlassGrantDoc>;
   Adjustment: Model<AdjustmentDoc>;
+  MfaRecovery: Model<MfaRecoveryDoc>;
 }
 
 const base = { versionKey: false as const, strict: 'throw' as const };
@@ -141,7 +204,7 @@ export function registerAdminModels(conn: Connection): AdminModels {
           ticketRef: { type: String, required: true, maxlength: 80 },
           status: {
             type: String,
-            enum: ['pending_approval', 'applied', 'rejected', 'cancelled'],
+            enum: ['pending_approval', 'applied', 'rejected', 'cancelled', 'expired'],
             required: true,
           },
           requestedBy: { type: String, required: true },
@@ -150,16 +213,55 @@ export function registerAdminModels(conn: Connection): AdminModels {
           decisionReason: { type: String, maxlength: 500 },
           singleApprover: { type: Boolean },
           createdAt: { type: Date, required: true },
+          expiresAt: { type: Date },
           decidedAt: { type: Date },
         },
         { ...base, collection: 'adjustments' },
       );
       s.index({ status: 1, createdAt: -1 });
+      s.index({ status: 1, expiresAt: 1 });
       s.index({ organizationId: 1, createdAt: -1 });
       s.index(
         { requestedBy: 1, clientRequestKey: 1 },
         { unique: true, partialFilterExpression: { clientRequestKey: { $type: 'string' } } },
       );
+      return s;
+    }),
+    MfaRecovery: get('MfaRecovery', () => {
+      const s = new Schema<MfaRecoveryDoc>(
+        {
+          targetUserId: { type: String, required: true, maxlength: 64 },
+          organizationIds: { type: [Schema.Types.ObjectId], default: [] },
+          reason: { type: String, required: true, maxlength: 500 },
+          ticketRef: { type: String, required: true, maxlength: 80 },
+          identityChecks: {
+            type: [{ type: String, enum: Object.keys(IDENTITY_CHECKS) }],
+            required: true,
+          },
+          evidenceRef: { type: String, required: true, maxlength: 120 },
+          status: { type: String, enum: MFA_RECOVERY_STATUSES, required: true },
+          activeKey: { type: String, maxlength: 64 },
+          requestedBy: { type: String, required: true },
+          requestedAt: { type: Date, required: true },
+          approvalDeadline: { type: Date, required: true },
+          approvedBy: { type: String },
+          approvedAt: { type: Date },
+          approvalReason: { type: String, maxlength: 500 },
+          effectiveAt: { type: Date },
+          completedAt: { type: Date },
+          closedBy: { type: String },
+          closedAt: { type: Date },
+          closeReason: { type: String, maxlength: 500 },
+        },
+        { ...base, collection: 'mfa_recoveries' },
+      );
+      s.index(
+        { activeKey: 1 },
+        { unique: true, partialFilterExpression: { activeKey: { $type: 'string' } } },
+      );
+      s.index({ targetUserId: 1, requestedAt: -1 });
+      s.index({ requestedBy: 1, requestedAt: -1 });
+      s.index({ status: 1, approvalDeadline: 1 });
       return s;
     }),
   };
