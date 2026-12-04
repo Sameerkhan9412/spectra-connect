@@ -40,6 +40,7 @@ export function mongoMockPaymentStore(model: Model<MockPaymentStateDoc>): MockPa
       (await model.find({ kind: 'payment', orderId }).lean()).map((d) => d.data as never),
     refundByRef: async (ref) =>
       ((await model.findOne({ kind: 'refund', ref }).lean())?.data ?? null) as never,
+    getRefund: (id) => get('refund', id),
     saveRefund: (r) => put('refund', r.id, r, { ref: r.ref }),
   };
 }

@@ -5,7 +5,7 @@ import { deliverMockPaymentEvent } from '../billing/mock';
 import { dispatchPriceChangeNotices } from '../billing/price-notice';
 import { processPaymentWebhook, sweepPaymentOrders } from '../billing/payments';
 import { reconcileAll } from '../billing/reconcile';
-import { submitRefund } from '../billing/refunds';
+import { submitRefund, sweepSubmittedRefunds } from '../billing/refunds';
 import { expireReservationLines } from '../billing/reservations';
 import { runSubscriptionRenewals } from '../billing/subscriptions';
 import type { BillingDeps } from '../billing/wallet';
@@ -210,6 +210,7 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
 
     'payments.sweep': async () => {
       await sweepPaymentOrders(billing());
+      await sweepSubmittedRefunds(billing()); // 6d: no-tunnel refund completion
     },
 
     'subscriptions.renewals': async () => {

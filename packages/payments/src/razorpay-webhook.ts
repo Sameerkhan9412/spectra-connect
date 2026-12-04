@@ -83,7 +83,7 @@ const paymentEntity = z.object({
   currency: z.string().length(3),
   status: z.enum(['created', 'authorized', 'captured', 'refunded', 'failed']),
   order_id: idStr.nullable().optional(),
-  method: z.string().max(30).optional(),
+  method: z.string().max(30).nullable().optional(),
   amount_refunded: paise.optional(),
 });
 const refundEntity = z.object({

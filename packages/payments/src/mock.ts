@@ -49,6 +49,7 @@ export interface MockPaymentStore {
   savePayment(p: MockPayment): Promise<void>;
   paymentsForOrder(orderId: string): Promise<MockPayment[]>;
   refundByRef(ref: string): Promise<MockRefund | null>;
+  getRefund(id: string): Promise<MockRefund | null>;
   saveRefund(r: MockRefund): Promise<void>;
 }
 
@@ -64,6 +65,7 @@ export function memoryMockPaymentStore(): MockPaymentStore {
     paymentsForOrder: (orderId) =>
       Promise.resolve([...payments.values()].filter((p) => p.orderId === orderId)),
     refundByRef: (ref) => Promise.resolve([...refunds.values()].find((r) => r.ref === ref) ?? null),
+    getRefund: (id) => Promise.resolve(refunds.get(id) ?? null),
     saveRefund: (r) => (refunds.set(r.id, { ...r }), Promise.resolve()),
   };
 }
@@ -245,6 +247,20 @@ export class MockPaymentsProvider implements PaymentsProvider {
       payment: paymentEntity(p),
     });
     return { ...toView(r), status: 'pending' };
+  }
+
+  async fetchRefund(providerPaymentId: string, providerRefundId: string): Promise<ProviderRefund> {
+    const r = await this.store.getRefund(providerRefundId);
+    if (!r || r.paymentId !== providerPaymentId) {
+      throw new PaymentsProviderError('refund not found', false, 400);
+    }
+    return {
+      providerRefundId: r.id,
+      providerPaymentId: r.paymentId,
+      amountPaise: BigInt(r.amountPaise),
+      status: r.status,
+      refundRef: r.ref,
+    };
   }
 
   checkoutConfig(providerOrderId: string): CheckoutConfig {

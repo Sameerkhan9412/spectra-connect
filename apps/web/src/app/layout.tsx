@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next';
+import { headers } from 'next/headers';
 import type { ReactNode } from 'react';
 import { serverConfig } from '@/lib/server-config';
 import { themeCss, tokens } from '@/theme/tokens';
@@ -19,12 +20,14 @@ export const viewport: Viewport = {
   ],
 };
 
-export default function RootLayout({ children }: { children: ReactNode }) {
+export default async function RootLayout({ children }: { children: ReactNode }) {
+  // 6d: every page renders per request, so the proxy's CSP nonce reaches Next.js scripts.
+  const nonce = (await headers()).get('x-nonce') ?? undefined;
   return (
     <html lang="en-IN">
       <head>
         {/* Theme tokens from src/theme/tokens.ts (single source, contrast-tested). */}
-        <style dangerouslySetInnerHTML={{ __html: themeCss() }} />
+        <style nonce={nonce} dangerouslySetInnerHTML={{ __html: themeCss() }} />
       </head>
       <body className="min-h-screen antialiased">
         <a href="#main" className="skip-link">

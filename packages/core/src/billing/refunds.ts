@@ -901,3 +901,77 @@ async function subscriptionPastDue(
     now,
   );
 }
+
+const REFUND_CHECK_AFTER_MS = 2 * 60_000;
+
+/**
+ * 6d: finishes submitted refunds from the provider's own record. Webhooks normally do this, but
+ * none arrive without a public tunnel (P6-3) and one can be lost. Each check reads the refund
+ * (`GET …/payments/:id/refunds/:id`); a final state goes through the same handler as a verified
+ * `refund.processed` / `refund.failed` webhook, so money moves once whichever arrives first.
+ * Runs with the payments sweep (every 5 min).
+ */
+export async function sweepSubmittedRefunds(
+  deps: BillingDeps,
+  limit = 50,
+): Promise<{ checked: number; finished: number }> {
+  const now = deps.now();
+  const correlationId = `refund-sweep:${now.getTime()}`;
+  const sys: RequestContext = { actor: { kind: 'system', job: 'scheduler' }, correlationId };
+  const due = await runWithContext(sys, () =>
+    deps.billing.Refund.find({
+      status: 'submitted',
+      providerRefundId: trusted({ $type: 'string' }) as unknown as string,
+      updatedAt: trusted({
+        $lte: new Date(now.getTime() - REFUND_CHECK_AFTER_MS),
+      }) as unknown as Date,
+    })
+      .setOptions({ crossTenant: 'refund sweeper' })
+      .sort({ updatedAt: 1 })
+      .limit(limit)
+      .lean(),
+  );
+  let checked = 0;
+  let finished = 0;
+  for (const refund of due) {
+    // Claim: the next check waits another interval (other workers skip this one).
+    const claimed = await runWithContext(sys, () =>
+      deps.billing.Refund.updateOne(
+        { _id: refund._id, status: 'submitted', updatedAt: refund.updatedAt },
+        { $set: { updatedAt: now } },
+        { timestamps: false },
+      ).setOptions({ crossTenant: 'refund sweeper claim' }),
+    );
+    if (claimed.modifiedCount !== 1) continue;
+    checked++;
+    const payment = await runWithContext(sys, () =>
+      deps.billing.Payment.findOne({ _id: refund.paymentId, organizationId: refund.organizationId })
+        .setOptions({ crossTenant: 'refund sweeper payment' })
+        .lean(),
+    );
+    if (!payment) continue;
+    let pr;
+    try {
+      pr = await deps.payments.fetchRefund(payment.providerPaymentId, refund.providerRefundId!);
+    } catch (err) {
+      deps.log?.warn(
+        { refundId: refund._id.toString(), err: (err as Error).name },
+        'refund check failed',
+      );
+      continue;
+    }
+    if (pr.status === 'pending') continue;
+    const outcome = await handleRefundEvent(
+      deps,
+      {
+        kind: 'refund',
+        eventId: `refund-sweep:${pr.providerRefundId}:${pr.status}`,
+        event: pr.status === 'processed' ? 'refund.processed' : 'refund.failed',
+        refund: pr,
+      },
+      correlationId,
+    );
+    if (outcome !== 'already' && outcome !== 'ignored') finished++;
+  }
+  return { checked, finished };
+}

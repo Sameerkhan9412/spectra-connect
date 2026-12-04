@@ -631,6 +631,11 @@ function refundSchema() {
     },
   );
   s.index({ organizationId: 1, status: 1 });
+  // 6d: refund sweeper (submitted refunds checked against the provider).
+  s.index(
+    { updatedAt: 1 },
+    { partialFilterExpression: { status: 'submitted' }, name: 'refund_sweep' },
+  );
   return guarded(s, 'Refund', 'refunds');
 }
 

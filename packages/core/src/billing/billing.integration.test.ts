@@ -1,5 +1,5 @@
 /** 5e integration tests: wallet, ledger, pricing, payments (mock), subscriptions, refunds, disputes. Synthetic data only. */
-import { createDbConnection } from '@spectra/database';
+import { createDbConnection, trusted } from '@spectra/database';
 import { clearCollections, startTestReplSet, testTimeout } from '@spectra/database/testing';
 import {
   MockPaymentsProvider,
@@ -45,7 +45,7 @@ import {
 } from './pricing';
 import { dispatchPriceChangeNotices, upcomingPriceChanges } from './price-notice';
 import { reconcileWallet } from './reconcile';
-import { decideRefund, requestRefund } from './refunds';
+import { decideRefund, requestRefund, submitRefund, sweepSubmittedRefunds } from './refunds';
 import {
   applyLineOutcome,
   expireReservationLines,
@@ -1130,6 +1130,51 @@ describe('refunds and disputes (BILL-019/021, SM-009)', () => {
     expect((await as('own14', org, () => listPayments(deps))).orders[0]!.payments[0]!.status).toBe(
       'captured',
     );
+  });
+
+  it('6d: with no webhook (no tunnel), the refund sweeper finishes refunds from the provider record, once', async () => {
+    for (const [owner, amount, outcome] of [
+      ['own6d1', '30000', 'processed'],
+      ['own6d2', '96', 'failed'], // provider amount 113 paise: the mock fails it
+    ] as const) {
+      const { org, payment } = await paidOrg(owner);
+      const r = await as(owner, org, () =>
+        requestRefund(deps, {
+          paymentId: payment._id.toString(),
+          amountPaise: amount,
+          reason: 'Sweeper test',
+        }),
+      );
+      await runWithContext(admin(), () =>
+        decideRefund(deps, { refundId: r.refundId, approve: true, reason: 'approved' }),
+      );
+      // Submit directly; Razorpay's webhook never reaches us (no tunnel): drop it.
+      await submitRefund(deps, org, r.refundId, 't', 1);
+      await outbox.deleteMany({
+        type: trusted({ $in: ['mock.payment_webhook', 'payments.refund_submit'] }) as never,
+      });
+      const held = await wallet(org);
+      expect(held.refundPending).toBe(BigInt(amount));
+      // Not yet due (checked 2 minutes after the last change).
+      expect((await sweepSubmittedRefunds(deps)).checked).toBe(0);
+      clock = new Date(Date.now() + 3 * 60_000);
+      expect(await sweepSubmittedRefunds(deps)).toEqual({ checked: 1, finished: 1 });
+      const after = await wallet(org);
+      expect(after.refundPending).toBe(0n);
+      expect(after.available).toBe(
+        outcome === 'processed' ? held.available : held.available + BigInt(amount),
+      );
+      expect((await ledger(org)).map((e) => e.type)).toEqual([
+        'RECHARGE_CREDIT',
+        'REFUND_HOLD',
+        outcome === 'processed' ? 'REFUND_DEBIT' : 'REFUND_HOLD_RELEASE',
+      ]);
+      // Finished refunds are never checked again; nothing moves twice.
+      clock = new Date(clock.getTime() + 10 * 60_000);
+      expect((await sweepSubmittedRefunds(deps)).checked).toBe(0);
+      expect(await reconcileWallet(deps, org, 't')).toEqual([]);
+      clock = new Date('2026-12-03T10:00:00Z');
+    }
   });
 
   it('a refund made outside the platform debits its credit portion and opens a case', async () => {

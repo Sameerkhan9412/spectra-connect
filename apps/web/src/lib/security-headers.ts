@@ -24,3 +24,41 @@ export function securityHeaders(production: boolean): { key: string; value: stri
   }
   return headers;
 }
+
+/**
+ * Razorpay Checkout hosts (6d, 5e-S09). Razorpay publishes no CSP list; these come from the
+ * checkout script URL in its integration guide (checkout.razorpay.com) and the hosts its checkout
+ * is observed to use (api.razorpay.com frame, cdn and static assets). [VERIFY in the 6d test-mode
+ * checkout session: any host the browser console reports as blocked is reviewed and added here.]
+ */
+export const RAZORPAY_CSP = {
+  frame: ['https://api.razorpay.com', 'https://checkout.razorpay.com'],
+  connect: ['https://api.razorpay.com', 'https://lumberjack.razorpay.com'],
+  img: ['https://cdn.razorpay.com', 'https://checkout-static-next.razorpay.com'],
+} as const;
+
+/**
+ * Per-request page CSP (SEC-003, 6d). Scripts run only with this request's nonce; with
+ * `'strict-dynamic'` a nonced script may load others (Next.js chunks, Razorpay's checkout.js),
+ * so no host list is needed for scripts. Inline styles stay allowed (theme tokens and style
+ * attributes); they cannot run code.
+ */
+export function pageCsp(opts: { nonce: string; dev: boolean; razorpay: boolean }): string {
+  const rz = opts.razorpay;
+  const list = (base: string[], extra: readonly string[]) =>
+    [...base, ...(rz ? extra : [])].join(' ');
+  return [
+    "default-src 'self'",
+    `script-src 'self' 'nonce-${opts.nonce}' 'strict-dynamic'${opts.dev ? " 'unsafe-eval'" : ''}`,
+    "style-src 'self' 'unsafe-inline'",
+    `img-src ${list(["'self'", 'blob:', 'data:'], RAZORPAY_CSP.img)}`,
+    "font-src 'self'",
+    `connect-src ${list(["'self'"], RAZORPAY_CSP.connect)}`,
+    `frame-src ${rz ? RAZORPAY_CSP.frame.join(' ') : "'none'"}`,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+    ...(opts.dev ? [] : ['upgrade-insecure-requests']),
+  ].join('; ');
+}

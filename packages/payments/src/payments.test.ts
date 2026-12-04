@@ -148,6 +148,48 @@ describe('Razorpay adapter (no network: fake fetch)', () => {
       currency: 'INR',
     });
   });
+
+  it('6d: refunds send our refund ID as X-Refund-Idempotency; 409 (in progress) is retryable', async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    let status = 200;
+    const fake = ((url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            id: 'rfnd_T1',
+            entity: 'refund',
+            payment_id: 'pay_T1',
+            amount: 500,
+            currency: 'INR',
+            status: 'pending',
+          }),
+          { status },
+        ),
+      );
+    }) as unknown as typeof fetch;
+    const rp = new RazorpayProvider({ keyId: 'rzp_test_abc', keySecret: 'sec', fetch: fake });
+    const ref = '6750f0c2a1b2c3d4e5f60718';
+    expect(
+      await rp.createRefund({ providerPaymentId: 'pay_T1', amountPaise: 500n, refundRef: ref }),
+    ).toMatchObject({ providerRefundId: 'rfnd_T1', amountPaise: 500n, status: 'pending' });
+    const h = calls[0]!.init.headers as Record<string, string>;
+    expect(h['X-Refund-Idempotency']).toBe(ref);
+    expect(JSON.parse(calls[0]!.init.body as string)).toEqual({
+      amount: 500,
+      speed: 'normal',
+      receipt: ref,
+      notes: { refund_ref: ref },
+    });
+    status = 409;
+    await expect(
+      rp.createRefund({ providerPaymentId: 'pay_T1', amountPaise: 500n, refundRef: ref }),
+    ).rejects.toMatchObject({ retryable: true });
+    await expect(
+      rp.createRefund({ providerPaymentId: 'pay_T1', amountPaise: 500n, refundRef: 'short' }),
+    ).rejects.toMatchObject({ retryable: false });
+    expect(calls).toHaveLength(2); // the invalid key never reached the provider
+  });
 });
 
 describe('mock provider scenarios', () => {

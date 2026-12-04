@@ -33,6 +33,7 @@ const refundEntity = z.object({
   payment_id: z.string().regex(/^[A-Za-z0-9_]{3,64}$/),
   amount: z.number().int().nonnegative(),
   status: z.enum(['pending', 'processed', 'failed']),
+  receipt: z.string().nullable().optional(),
 });
 
 export class RazorpayProvider implements PaymentsProvider {
@@ -60,12 +61,18 @@ export class RazorpayProvider implements PaymentsProvider {
     this.auth = `Basic ${Buffer.from(`${opts.keyId}:${opts.keySecret}`).toString('base64')}`;
   }
 
-  private async call(method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown> {
+  private async call(
+    method: 'GET' | 'POST',
+    path: string,
+    body?: unknown,
+    extraHeaders: Record<string, string> = {},
+  ): Promise<unknown> {
     let res: Response;
     try {
       res = await this.fetchFn(`${this.baseUrl}${path}`, {
         method,
         headers: {
+          ...extraHeaders,
           authorization: this.auth,
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         },
@@ -76,7 +83,8 @@ export class RazorpayProvider implements PaymentsProvider {
       throw new PaymentsProviderError(`Razorpay ${method} ${path.split('/')[1]} unreachable`, true);
     }
     if (!res.ok) {
-      const retryable = res.status >= 500 || res.status === 429;
+      // 409: an idempotent request with the same key is still being processed (retry later).
+      const retryable = res.status >= 500 || res.status === 429 || res.status === 409;
       // Error bodies are not logged or stored: they can echo request data.
       throw new PaymentsProviderError(
         `Razorpay ${method} ${path.split('/')[1]} failed (${res.status})`,
@@ -85,6 +93,39 @@ export class RazorpayProvider implements PaymentsProvider {
       );
     }
     return res.json();
+  }
+
+  /**
+   * Read-only credential check (6d): lists at most one order. Proves the key pair works in the
+   * expected mode without creating anything.
+   */
+  async ping(): Promise<{ ok: true }> {
+    z.object({ entity: z.literal('collection'), items: z.array(z.unknown()) }).parse(
+      await this.call('GET', '/orders?count=1'),
+    );
+    return { ok: true };
+  }
+
+  /** Order status as Razorpay reports it (6d reconciliation checks). */
+  async fetchOrder(providerOrderId: string) {
+    const r = z
+      .object({
+        id: z.string().regex(/^order_[A-Za-z0-9]+$/),
+        amount: z.number().int().nonnegative(),
+        amount_paid: z.number().int().nonnegative(),
+        currency: z.string().length(3),
+        receipt: z.string().nullable().optional(),
+        status: z.enum(['created', 'attempted', 'paid']),
+      })
+      .parse(await this.call('GET', `/orders/${encodeURIComponent(providerOrderId)}`));
+    return {
+      providerOrderId: r.id,
+      amountPaise: BigInt(r.amount),
+      amountPaidPaise: BigInt(r.amount_paid),
+      currency: r.currency,
+      receipt: r.receipt ?? null,
+      status: r.status,
+    };
   }
 
   async createOrder(input: {
@@ -133,12 +174,24 @@ export class RazorpayProvider implements PaymentsProvider {
     amountPaise: bigint;
     refundRef: string;
   }): Promise<ProviderRefund> {
+    // 6d (verified 04-12-2026, Razorpay "Create a Normal Refund"): `X-Refund-Idempotency` (10+
+    // letters, digits, - or _) makes a retry with the same body return the original refund
+    // instead of a duplicate-receipt error. Our refund ID is the key.
+    if (!/^[A-Za-z0-9_-]{10,64}$/.test(input.refundRef)) {
+      throw new PaymentsProviderError('refund reference is not a valid idempotency key', false);
+    }
     const r = refundEntity.parse(
-      await this.call('POST', `/payments/${encodeURIComponent(input.providerPaymentId)}/refund`, {
-        amount: Number(input.amountPaise),
-        receipt: input.refundRef,
-        notes: { refund_ref: input.refundRef },
-      }),
+      await this.call(
+        'POST',
+        `/payments/${encodeURIComponent(input.providerPaymentId)}/refund`,
+        {
+          amount: Number(input.amountPaise),
+          speed: 'normal',
+          receipt: input.refundRef,
+          notes: { refund_ref: input.refundRef },
+        },
+        { 'X-Refund-Idempotency': input.refundRef },
+      ),
     );
     return {
       providerRefundId: r.id,
@@ -146,6 +199,23 @@ export class RazorpayProvider implements PaymentsProvider {
       amountPaise: BigInt(r.amount),
       status: r.status,
       refundRef: input.refundRef,
+    };
+  }
+
+  /** `GET /v1/payments/:payment_id/refunds/:refund_id` (verified 04-12-2026). */
+  async fetchRefund(providerPaymentId: string, providerRefundId: string): Promise<ProviderRefund> {
+    const r = refundEntity.parse(
+      await this.call(
+        'GET',
+        `/payments/${encodeURIComponent(providerPaymentId)}/refunds/${encodeURIComponent(providerRefundId)}`,
+      ),
+    );
+    return {
+      providerRefundId: r.id,
+      providerPaymentId: r.payment_id,
+      amountPaise: BigInt(r.amount),
+      status: r.status,
+      ...(r.receipt ? { refundRef: r.receipt } : {}),
     };
   }
 

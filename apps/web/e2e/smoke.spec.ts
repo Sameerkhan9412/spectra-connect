@@ -49,3 +49,26 @@ test('health endpoints and security headers (NFR-018, SEC-003)', async ({ reques
   expect(h['content-security-policy']).toContain("frame-ancestors 'none'");
   expect(h['x-powered-by']).toBeUndefined();
 });
+
+test('6d: pages send a fresh nonce CSP and nothing is blocked by it (SEC-003)', async ({
+  page,
+}) => {
+  const violations: string[] = [];
+  page.on('console', (m) => {
+    if (/Content Security Policy|Refused to (load|execute|apply|frame|connect)/i.test(m.text()))
+      violations.push(m.text().slice(0, 200));
+  });
+  const policies: string[] = [];
+  for (const path of ['/', '/login', '/design']) {
+    const res = await page.goto(path);
+    const csp = (await res!.allHeaders())['content-security-policy'] ?? '';
+    expect(csp).toMatch(/script-src 'self' 'nonce-[A-Za-z0-9+/=]+' 'strict-dynamic'/);
+    policies.push(csp);
+  }
+  expect(new Set(policies).size).toBe(policies.length); // a new nonce per request
+  // Hydration works under the policy: the skip link is interactive.
+  await page.goto('/');
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('link', { name: 'Skip to main content' })).toBeFocused();
+  expect(violations).toEqual([]);
+});

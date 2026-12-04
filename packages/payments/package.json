@@ -9,9 +9,14 @@
   "scripts": {
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check:razorpay": "tsx src/scripts/check-razorpay.ts",
+    "test:razorpay": "node ../../scripts/test-razorpay.mjs"
   },
   "dependencies": {
     "zod": "^4.5.4"
+  },
+  "devDependencies": {
+    "tsx": "^4.20.0"
   }
 }

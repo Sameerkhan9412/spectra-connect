@@ -94,6 +94,11 @@ export interface PaymentsProvider {
     amountPaise: bigint;
     refundRef: string;
   }): Promise<ProviderRefund>;
+  /**
+   * Current state of one refund (6d): lets the refund sweeper finish refunds when no webhook can
+   * arrive (no public tunnel) or a webhook was lost.
+   */
+  fetchRefund(providerPaymentId: string, providerRefundId: string): Promise<ProviderRefund>;
   checkoutConfig(providerOrderId: string, amountPaise: bigint): CheckoutConfig;
 }
 
