@@ -1192,9 +1192,13 @@ describe('6a adjustment expiry (P6-6)', () => {
     expect((await adm.admin.Adjustment.findById(id).lean())!.status).toBe('expired');
     expect(await expireAdjustments(adm)).toBe(0); // idempotent
     await drain();
-    expect(mail.sent.filter((m) => m.kind === 'adjustment_expired').map((m) => m.to)).toEqual([
-      'adm1@example.test',
-    ]);
+    // 6a-B03: every active administrator who could act is told, the requester included.
+    expect(
+      mail.sent
+        .filter((m) => m.kind === 'adjustment_expired')
+        .map((m) => m.to)
+        .sort(),
+    ).toEqual(['adm1@example.test', 'adm2@example.test']);
     expect(
       await core.PlatformAuditLog.countDocuments({ action: 'wallet.adjustment_expired' }),
     ).toBe(1);
@@ -1240,6 +1244,66 @@ describe('6a adjustment expiry (P6-6)', () => {
     expect(
       await core.PlatformAuditLog.countDocuments({ action: 'wallet.adjustment_expired' }),
     ).toBe(1);
+  });
+
+  it('6a-B02: the in-transaction deadline guard decides when expiry passes after the pre-check', async () => {
+    const { org } = await readyOrg('e3');
+    const start = (await wallet(org)).available;
+    const before = new Date('2026-12-10T09:59:59Z');
+    const after = new Date('2026-12-10T10:00:01Z');
+    for (const approve of [true, false]) {
+      clock = new Date('2026-12-03T10:00:00Z');
+      const id = await pending(org);
+      clock = before;
+      let calls = 0;
+      // Calls 1-2 (re-auth check, pre-check) see the time before the deadline; later ones after.
+      const racing = { ...adm, now: () => (++calls <= 2 ? before : after) };
+      expect(
+        await code(
+          asAdmin(
+            () => decideAdjustment(racing, { adjustmentId: id, approve, reason: 'Checked late' }),
+            'adm2',
+          ),
+        ),
+      ).toBe('CONFLICT');
+      expect((await adm.admin.Adjustment.findById(id).lean())!.status).toBe('pending_approval');
+    }
+    expect((await wallet(org)).available).toBe(start);
+    const entries = await sys(org, () =>
+      billingModels.LedgerEntry.find({
+        organizationId: org,
+        type: trustedIn(['ADJUSTMENT_CREDIT', 'ADJUSTMENT_DEBIT']),
+      }).lean(),
+    );
+    expect(entries).toHaveLength(0);
+  });
+
+  it('6a-B01: a request from before expiry existed is decided normally inside its window', async () => {
+    const { org } = await readyOrg('e4');
+    const start = (await wallet(org)).available;
+    const id = await pending(org);
+    await adm.admin.Adjustment.updateOne({ _id: id }, { $unset: { expiresAt: '' } });
+    clock = new Date('2026-12-05T10:00:00Z');
+    expect(
+      await asAdmin(
+        () => decideAdjustment(adm, { adjustmentId: id, approve: true, reason: 'Checked' }),
+        'adm2',
+      ),
+    ).toEqual({ status: 'applied' });
+    expect((await wallet(org)).available).toBe(start + 2_000_000n);
+    // An old record past its backfilled deadline is still refused.
+    const id2 = await pending(org);
+    await adm.admin.Adjustment.updateOne({ _id: id2 }, { $unset: { expiresAt: '' } });
+    clock = new Date('2026-12-13T10:00:00Z');
+    expect(
+      await code(
+        asAdmin(
+          () => decideAdjustment(adm, { adjustmentId: id2, approve: true, reason: 'Checked' }),
+          'adm2',
+        ),
+      ),
+    ).toBe('CONFLICT');
+    expect((await adm.admin.Adjustment.findById(id2).lean())!.status).toBe('expired');
   });
 });
 
@@ -1385,13 +1449,26 @@ describe('6a owner two-factor recovery (AUTH-012, D-059)', () => {
     expect(await runWithContext(ctxFor('m3'), () => myOpenMfaRecovery(adm))).toMatchObject({
       status: 'scheduled',
     });
+    // 6a-S02: cancelling needs a recent re-authentication.
+    const stale = ctxFor('m3');
+    if (stale.actor.kind === 'user') delete stale.actor.reauthAt;
+    expect(await code(runWithContext(stale, () => cancelMyMfaRecovery(adm)))).toBe(
+      'REAUTH_REQUIRED',
+    );
     await runWithContext(ctxFor('m3'), () => cancelMyMfaRecovery(adm));
+    // The owner's page confirms the cancellation for a short while.
+    expect(await runWithContext(ctxFor('m3'), () => myOpenMfaRecovery(adm))).toMatchObject({
+      status: 'cancelled',
+    });
     clock = new Date('2026-12-05T10:00:00Z');
     await drain();
     expect(resets).toEqual([]);
     expect((await adm.admin.MfaRecovery.findById(r.id).lean())!.status).toBe('cancelled');
+    // 6a-S03: after the owner cancelled, a new request needs escalation.
+    expect(await code(request('m3@example.test', {}, 'adm2'))).toBe('RATE_LIMITED');
     // Pending without approval: expires after 24 h.
-    const r2 = await request('m3@example.test');
+    await owner('m3b');
+    const r2 = await request('m3b@example.test');
     clock = new Date('2026-12-06T10:00:01Z');
     expect(await expireMfaRecoveries(adm)).toBe(1);
     expect(await expireMfaRecoveries(adm)).toBe(0);
@@ -1412,5 +1489,83 @@ describe('6a owner two-factor recovery (AUTH-012, D-059)', () => {
     await request('m6@example.test');
     await owner('m7');
     expect(await code(request('m7@example.test'))).toBe('RATE_LIMITED');
+  });
+
+  it('6a-S01/S05: a cancel cannot slip between claim and reset; inactive approvers stop the reset', async () => {
+    const org = await owner('m8');
+    const r = await request('m8@example.test');
+    await asAdmin(
+      () => decideMfaRecovery(adm, { id: r.id, approve: true, reason: 'Second check done' }),
+      'adm2',
+    );
+    clock = new Date('2026-12-04T10:00:01Z');
+    // The owner tries to cancel while the reset is running: the claimed record is not open.
+    let cancelDuringReset = '';
+    const id0 = adm.identity!;
+    const reset = (u: string, rid: string) => id0.resetMfaForRecovery(u, rid);
+    adm.identity = { ...id0 };
+    adm.identity.resetMfaForRecovery = async (u, rid) => {
+      cancelDuringReset = await code(runWithContext(ctxFor('m8'), () => cancelMyMfaRecovery(adm)));
+      return reset(u, rid);
+    };
+    expect(await applyMfaRecovery(adm, r.id)).toBe('completed');
+    expect(cancelDuringReset).toBe('CONFLICT');
+    expect((await adm.admin.MfaRecovery.findById(r.id).lean())!.status).toBe('completed');
+    const actions = (
+      await sys(org, () =>
+        core.AuditLog.find({
+          organizationId: org,
+          target: { kind: 'mfa_recovery', id: r.id },
+        } as never)
+          .sort({ _id: 1 })
+          .lean(),
+      )
+    ).map((x) => x.action);
+    expect(actions).toEqual([
+      'mfa_recovery.requested',
+      'mfa_recovery.approved',
+      'mfa_recovery.completed',
+    ]);
+    adm.identity = id0;
+
+    // A cancel that lands first wins: the job then changes nothing.
+    clock = new Date('2026-12-03T10:00:00Z');
+    await owner('m9');
+    const r9 = await request('m9@example.test', {}, 'adm2');
+    await asAdmin(
+      () => decideMfaRecovery(adm, { id: r9.id, approve: true, reason: 'Second check done' }),
+      'adm1',
+    );
+    // 6a-S05: the approving admin is deactivated during the waiting period.
+    await adm.admin.PlatformAdmin.updateOne({ userId: 'adm1' }, { $set: { status: 'revoked' } });
+    clock = new Date('2026-12-04T10:00:01Z');
+    expect(await applyMfaRecovery(adm, r9.id)).toBe('cancelled');
+    expect(resets.filter((x) => x.startsWith('m9:'))).toEqual([]);
+    expect(await adm.admin.MfaRecovery.findById(r9.id).lean()).toMatchObject({
+      status: 'cancelled',
+      closeReason: 'An approving administrator is no longer active',
+    });
+    await adm.admin.PlatformAdmin.updateOne({ userId: 'adm1' }, { $set: { status: 'active' } });
+  });
+
+  it('6a-S04: every ineligible target gets the same answer; misses are audited and limited', async () => {
+    clock = new Date('2026-12-10T10:00:00Z');
+    users.set('adm1', { email: 'adm1@example.test', mfa: true });
+    await owner('n1');
+    users.get('n1')!.mfa = false;
+    const misses = ['adm1@example.test', 'adm2@example.test', 'n1@example.test', 'x@example.test'];
+    for (const e of misses) {
+      const err = await request(e).catch((x: unknown) => x as AppError);
+      expect(err).toMatchObject({ code: 'NOT_FOUND' });
+    }
+    expect(
+      await core.PlatformAuditLog.countDocuments({
+        action: 'mfa_recovery.lookup_failed',
+        'actor.id': 'adm1',
+        at: trusted({ $gte: new Date('2026-12-09T10:00:00Z') }),
+      } as never),
+    ).toBe(4);
+    expect(await code(request('y@example.test'))).toBe('NOT_FOUND'); // fifth miss
+    expect(await code(request('z@example.test'))).toBe('RATE_LIMITED'); // sixth: limit
   });
 });

@@ -26,7 +26,7 @@ Test levels: U unit · I integration · E e2e · S security · C concurrency · 
 | AUTH-009 | R1 | Must | — | SRS AUTH-009 AC | docs/specifications/<module>.md (Phase 2+) | T-AUTH-009 [I,S] | — | Specified |
 | AUTH-010 | R1 | Must | US-005, US-092 | SRS AUTH-010 AC | docs/specifications/<module>.md (Phase 2+) | T-AUTH-010 [I,S] | — | Specified |
 | AUTH-011 | R1 | Must | US-006 | SRS AUTH-011 AC | docs/specifications/<module>.md (Phase 2+) | T-AUTH-011 [I,S] | — | Specified |
-| AUTH-012 | R1 | Must | US-002 | SRS AUTH-012 AC | docs/specifications/<module>.md (Phase 2+) | T-AUTH-012 [I,S] | — | Specified |
+| AUTH-012 | R1 | Must | US-002 | SRS AUTH-012 AC | docs/specifications/<module>.md (Phase 2+) | T-AUTH-012 [I,S,E] | — | Specified |
 | AUTH-013 | R1 | Must | US-090 | SRS AUTH-013 AC | docs/specifications/<module>.md (Phase 2+) | T-AUTH-013 [S,D] | — | Specified |
 | AUTH-014 | R1 | Should | US-006 | SRS AUTH-014 AC | docs/specifications/<module>.md (Phase 2+) | T-AUTH-014 [I,S] | — | Specified |
 | TEN-001 | R1 | Must | US-001 | SRS TEN-001 AC | docs/specifications/<module>.md (Phase 2+) | T-TEN-001 [I,E] | — | Specified |

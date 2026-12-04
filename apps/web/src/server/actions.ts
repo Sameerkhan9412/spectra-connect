@@ -261,7 +261,11 @@ export async function completeMfaSetupAction(): Promise<ActionResult> {
     await queueAccountEmail(
       rt.notify.outbox,
       null,
-      { userId: session.userId, kind: 'mfa_enabled', dedupKey: `mfa-enabled:${session.sessionId}` },
+      {
+        userId: session.userId,
+        kind: 'mfa_enabled',
+        dedupKey: `mfa-enabled:${session.userId}:${Date.now()}`,
+      }, // 6a-S06: one per event
       new Date(),
     );
     return { ok: true };

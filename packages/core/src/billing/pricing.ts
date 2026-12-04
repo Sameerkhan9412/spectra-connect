@@ -219,7 +219,14 @@ export async function verifyPricingVersion(
       {
         action: 'pricing.version_verified',
         target: { kind: 'pricing_version', id: v._id.toString() },
-        diff: { belowCostRows: below.length },
+        // 6a-B05: a start date already passed takes effect at verification; the audit says so.
+        diff: {
+          belowCostRows: below.length,
+          effectiveFrom: v.effectiveFrom.toISOString(),
+          ...(v.effectiveFrom.getTime() < deps.now().getTime()
+            ? { effectiveFromPassed: true, activeFrom: deps.now().toISOString() }
+            : {}),
+        },
         ...(below.length > 0 ? { reason: args.belowCostReason!.trim() } : {}),
       },
       session,

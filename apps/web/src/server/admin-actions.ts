@@ -245,6 +245,11 @@ export async function createPricingAction(_p: ActionResult | null, fd: FormData)
     const refId = s(fd, 'scopeRef').trim();
     const markupType = s(fd, 'markupType');
     const markupValue = s(fd, 'markupValue').trim();
+    // 6a-B04: whole numbers only, and an explicit markup type (never a silent default).
+    if (markupType !== 'bps' && markupType !== 'fixed')
+      throw new AppError('VALIDATION_FAILED', 'Choose a markup type');
+    if (!/^[0-9]{1,7}$/.test(markupValue))
+      throw new AppError('VALIDATION_FAILED', 'Enter the markup as a whole number');
     const sourceUrl = s(fd, 'sourceUrl').trim();
     const retrievedAt = s(fd, 'retrievedAt').trim();
     const r = await admin((rt) =>

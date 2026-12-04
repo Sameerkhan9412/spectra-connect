@@ -38,19 +38,28 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     // Checks, lookup and audit run before the response starts; rows then stream (6a).
     const out = await runWithContext(r.ctx, () => campaignExportStream(rt.campaigns, id));
     const encoder = new TextEncoder();
+    const LF = String.fromCharCode(10);
+    let streamed = -1; // the header line is not a row
     const body = new ReadableStream<Uint8Array>({
       async pull(controller) {
         try {
           // Every pull runs in the request context, so the tenant guard still scopes each query.
           const next = await runWithContext(r.ctx, () => out.chunks.next());
-          if (next.done) controller.close();
-          else controller.enqueue(encoder.encode(next.value));
+          if (next.done) {
+            // 6a-B06: the audit holds the planned count; the log records what was delivered.
+            rt.log.info({ rowsPlanned: out.rows, rowsStreamed: streamed }, 'campaign export done');
+            controller.close();
+          } else {
+            streamed += next.value.split(LF).length - 1;
+            controller.enqueue(encoder.encode(next.value));
+          }
         } catch (err) {
-          rt.log.error({ err }, 'campaign export stream failed');
+          rt.log.error({ err, rowsStreamed: streamed }, 'campaign export stream failed');
           controller.error(new Error('export failed'));
         }
       },
       async cancel() {
+        rt.log.warn({ rowsPlanned: out.rows, rowsStreamed: streamed }, 'campaign export aborted');
         await out.chunks.return(undefined);
       },
     });

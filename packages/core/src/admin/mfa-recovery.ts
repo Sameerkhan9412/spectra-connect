@@ -4,6 +4,7 @@ import { Types, type ClientSession } from 'mongoose';
 import { z } from 'zod';
 import { recordAudit, type AuditEvent } from '../audit';
 import { adminTenantContext, assertPlatformAdmin, platformAudit } from '../billing/admin';
+import { REAUTH_WINDOW_MS } from '../authz/policy';
 import { currentContext, runWithContext, type RequestContext } from '../context';
 import { enqueue } from '../jobs/outbox';
 import { queueAccountEmail } from '../notifications/service';
@@ -32,7 +33,15 @@ export const MFA_RECOVERY_COOLDOWN_MS = 30 * 24 * 3600_000;
 /** Requests one admin may open per rolling 24 hours (abuse limit, PLACEHOLDER). */
 export const MFA_RECOVERY_REQUESTS_PER_ADMIN_PER_DAY = 3;
 
+/** Failed owner lookups one admin may make per rolling 24 hours (6a-S04, PLACEHOLDER). */
+export const MFA_RECOVERY_FAILED_LOOKUPS_PER_ADMIN_PER_DAY = 5;
+/** Requests for one person (any outcome) within the cooldown window before escalation (6a-S03). */
+export const MFA_RECOVERY_REQUESTS_PER_PERSON = 3;
+
 const DAY_MS = 24 * 3600_000;
+const OWNER_CANCELLED = 'Cancelled by the account owner';
+const NO_ELIGIBLE_OWNER =
+  'No eligible organization owner with this email. Members recover through their organization owner; administrators use the emergency procedure.';
 
 function parse<T>(schema: z.ZodType<T>, input: unknown): T {
   const r = schema.safeParse(input);
@@ -145,32 +154,43 @@ export async function requestMfaRecovery(deps: AdminDeps, input: unknown) {
     );
   }
 
+  const failed = await deps.core.PlatformAuditLog.countDocuments({
+    action: 'mfa_recovery.lookup_failed',
+    'actor.id': admin.userId,
+    at: trusted({ $gte: sinceDay }),
+  } as never);
+  if (failed >= MFA_RECOVERY_FAILED_LOOKUPS_PER_ADMIN_PER_DAY) {
+    await limitHit(
+      deps,
+      ctx,
+      'admin_lookups',
+      'Too many unmatched lookups today. Ask another administrator.',
+    );
+  }
+
   const user = await id.findUserByEmail(d.email);
-  // Same answer for unknown users and users who own nothing: recovery is for owners only.
+  // 6a-S04: one answer for every ineligible case (unknown, not an owner, self, platform admin,
+  // no two-factor), and each miss is audited with a masked address and counted.
   const owned = user ? await ownedOrganizations(deps, user.userId) : [];
-  if (!user || owned.length === 0) {
-    throw new AppError(
-      'NOT_FOUND',
-      'No organization owner with this email. Members recover through their organization owner.',
-    );
+  if (
+    !user ||
+    owned.length === 0 ||
+    user.userId === admin.userId ||
+    !user.mfaEnabled ||
+    (await isPlatformAdmin(deps, user.userId))
+  ) {
+    await platformAudit(deps.billing, ctx, {
+      action: 'mfa_recovery.lookup_failed',
+      target: { kind: 'mfa_recovery', id: 'none' },
+      diff: { email: maskEmail(d.email) },
+    });
+    throw new AppError('NOT_FOUND', NO_ELIGIBLE_OWNER);
   }
-  if (user.userId === admin.userId)
-    throw new AppError('FORBIDDEN', 'You cannot recover your own account');
-  if (await isPlatformAdmin(deps, user.userId)) {
-    throw new AppError(
-      'FORBIDDEN',
-      'Platform administrators are recovered only through the emergency procedure',
-    );
-  }
-  if (!user.mfaEnabled) {
-    throw new AppError('CONFLICT', 'This account has no two-factor authentication to reset');
-  }
+  const windowStart = new Date(now.getTime() - MFA_RECOVERY_COOLDOWN_MS);
   const recent = await deps.admin.MfaRecovery.exists({
     targetUserId: user.userId,
     status: 'completed',
-    completedAt: trusted({
-      $gte: new Date(now.getTime() - MFA_RECOVERY_COOLDOWN_MS),
-    }),
+    completedAt: trusted({ $gte: windowStart }),
   });
   if (recent) {
     await limitHit(
@@ -178,6 +198,27 @@ export async function requestMfaRecovery(deps: AdminDeps, input: unknown) {
       ctx,
       'target_cooldown',
       'This account was recovered recently. Escalate before another reset.',
+    );
+  }
+  // 6a-S03: per person, whatever the outcome; an owner's own cancellation needs escalation.
+  const history = await deps.admin.MfaRecovery.find(
+    { targetUserId: user.userId, requestedAt: trusted({ $gte: windowStart }) },
+    { closeReason: 1 },
+  ).lean();
+  if (history.some((h) => h.closeReason === OWNER_CANCELLED)) {
+    await limitHit(
+      deps,
+      ctx,
+      'target_owner_cancelled',
+      'The owner cancelled a recent reset. Escalate and contact the owner on a channel on file.',
+    );
+  }
+  if (history.length >= MFA_RECOVERY_REQUESTS_PER_PERSON) {
+    await limitHit(
+      deps,
+      ctx,
+      'target_requests',
+      'Too many recent requests for this person. Escalate.',
     );
   }
   const admins = await deps.admin.PlatformAdmin.countDocuments({ status: 'active' });
@@ -391,7 +432,23 @@ function signedInUser() {
 export async function myOpenMfaRecovery(deps: AdminDeps) {
   const { userId } = signedInUser();
   const r = await deps.admin.MfaRecovery.findOne({ activeKey: userId }).lean();
-  if (!r) return null;
+  if (!r) {
+    // A reset this person cancelled in the last 10 minutes: the page confirms it.
+    const mine = await deps.admin.MfaRecovery.exists({
+      targetUserId: userId,
+      status: 'cancelled',
+      closedBy: userId,
+      closedAt: trusted({ $gte: new Date(deps.now().getTime() - 10 * 60_000) }),
+    });
+    return mine
+      ? {
+          id: mine._id.toString(),
+          status: 'cancelled' as const,
+          requestedAt: null,
+          effectiveAt: null,
+        }
+      : null;
+  }
   return {
     id: r._id.toString(),
     status: r.status,
@@ -400,12 +457,19 @@ export async function myOpenMfaRecovery(deps: AdminDeps) {
   };
 }
 
-/** The owner stops a recovery they did not ask for (no admin involvement needed). */
+/**
+ * The owner stops a recovery they did not ask for (no admin involvement needed). 6a-S02: this
+ * needs re-authentication, so someone holding only a stolen signed-in device cannot block it.
+ */
 export async function cancelMyMfaRecovery(deps: AdminDeps) {
   const { ctx, userId } = signedInUser();
+  const reauthAt = ctx.actor.kind === 'user' ? ctx.actor.reauthAt : undefined;
+  if (!reauthAt || deps.now().getTime() - reauthAt.getTime() > REAUTH_WINDOW_MS) {
+    throw new AppError('REAUTH_REQUIRED', 'Please confirm your password and code to continue');
+  }
   const r = await deps.admin.MfaRecovery.findOne({ activeKey: userId }).lean();
   if (!r) throw new AppError('NOT_FOUND', 'No open recovery request');
-  await closeOpen(deps, ctx, r, userId, 'Cancelled by the account owner');
+  await closeOpen(deps, ctx, r, userId, OWNER_CANCELLED);
   deps.log?.warn({ recoveryId: r._id.toString() }, 'mfa recovery cancelled by its owner');
   return { status: 'cancelled' as const };
 }
@@ -445,26 +509,53 @@ export async function applyMfaRecovery(deps: AdminDeps, recoveryId: string) {
   if (!Types.ObjectId.isValid(recoveryId)) return 'invalid' as const;
   const now = deps.now();
   const r = await deps.admin.MfaRecovery.findById(recoveryId).lean();
-  if (!r || r.status !== 'scheduled') return 'skipped' as const;
+  if (!r || (r.status !== 'scheduled' && r.status !== 'applying')) return 'skipped' as const;
   if (!r.effectiveAt || r.effectiveAt.getTime() > now.getTime()) {
     throw new Error('recovery is not due yet'); // retried later by the outbox
   }
-  // Still an owner and not an admin at the moment of the reset.
   const ctx: RequestContext = {
     actor: { kind: 'system', job: 'membership-directory' },
     correlationId: `mfa-recovery:${recoveryId}`,
   };
-  const owned = await runWithContext(ctx, () => ownedOrganizations(deps, r.targetUserId));
-  if (owned.length === 0 || (await isPlatformAdmin(deps, r.targetUserId))) {
-    await runWithContext(ctx, () =>
-      closeOpen(deps, ctx, r, 'system', 'Target is no longer eligible'),
+  if (r.status === 'scheduled') {
+    // Still an owner, not an admin, and both approving admins still active (6a-S05).
+    const owned = await runWithContext(ctx, () => ownedOrganizations(deps, r.targetUserId));
+    const approversActive =
+      (await deps.admin.PlatformAdmin.countDocuments({
+        userId: trusted({ $in: [r.requestedBy, r.approvedBy ?? ''] }),
+        status: 'active',
+      } as never)) === 2;
+    if (owned.length === 0 || (await isPlatformAdmin(deps, r.targetUserId)) || !approversActive) {
+      try {
+        await runWithContext(ctx, () =>
+          closeOpen(
+            deps,
+            ctx,
+            r,
+            'system',
+            approversActive
+              ? 'Target is no longer eligible'
+              : 'An approving administrator is no longer active',
+          ),
+        );
+      } catch (err) {
+        if (!(err instanceof AppError && err.code === 'CONFLICT')) throw err;
+      }
+      return 'cancelled' as const;
+    }
+    // 6a-S01: claim the record before any side effect. A cancel that lands first wins (this
+    // update then matches nothing); once claimed, `closeOpen` can no longer match it.
+    const claim = await deps.admin.MfaRecovery.updateOne(
+      { _id: r._id, status: 'scheduled', effectiveAt: trusted({ $lte: now }) },
+      { $set: { status: 'applying' } },
     );
-    return 'cancelled' as const;
+    if (claim.modifiedCount !== 1) return 'skipped' as const;
   }
+  // Idempotent per recovery, so a retry of a claimed record after a crash is safe.
   await identity(deps).resetMfaForRecovery(r.targetUserId, recoveryId);
   await withTxn(deps.conn, async (session) => {
     const res = await deps.admin.MfaRecovery.updateOne(
-      { _id: r._id, status: 'scheduled' },
+      { _id: r._id, status: 'applying' },
       { $set: { status: 'completed', completedAt: now }, $unset: { activeKey: '' } },
       { session },
     );

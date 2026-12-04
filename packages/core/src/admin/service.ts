@@ -653,9 +653,19 @@ export async function decideAdjustment(
   const a = await deps.admin.Adjustment.findById(id).lean();
   if (!a || a.status !== 'pending_approval')
     throw new AppError('NOT_FOUND', 'Pending adjustment not found');
+  // 6a-B01: a request from before expiry existed gets its deadline first; it is refused only if
+  // that deadline has really passed (never a false "expired" that invites a duplicate request).
+  const expiredNow = async () => {
+    await expireAdjustments(deps, { only: a._id, triggeredBy: admin.userId });
+    const fresh = await deps.admin.Adjustment.findById(id).lean();
+    return !fresh || fresh.status === 'expired' || !fresh.expiresAt
+      ? true
+      : fresh.expiresAt.getTime() <= deps.now().getTime();
+  };
   if (!a.expiresAt || a.expiresAt.getTime() <= deps.now().getTime()) {
-    await expireAdjustments(deps, { only: a._id });
-    throw new AppError('CONFLICT', 'This adjustment request has expired. Submit a new one.');
+    if (await expiredNow()) {
+      throw new AppError('CONFLICT', 'This adjustment request has expired. Submit a new one.');
+    }
   }
   const own = a.requestedBy === admin.userId;
   if (input.approve) {
@@ -735,13 +745,17 @@ export async function listAdjustments(deps: AdminDeps) {
 /**
  * P6-6: pending adjustments expire undecided (background job, idempotent). The record and its
  * audit history stay; the status becomes `expired` with a platform audit entry, and the
- * requesting admin is emailed. A conditional update makes expiry and approval mutually exclusive.
+ * active administrators (the requester included while still an admin) are emailed. A conditional update makes expiry and approval mutually exclusive.
  */
 export async function expireAdjustments(
   deps: AdminDeps,
-  opts: { only?: Types.ObjectId; limit?: number } = {},
+  opts: { only?: Types.ObjectId; limit?: number; triggeredBy?: string } = {},
 ): Promise<number> {
   const now = deps.now();
+  // 6a-B03: the requester (if still an admin) and every other active admin who could approve.
+  const admins = (
+    await deps.admin.PlatformAdmin.find({ status: 'active' }, { userId: 1 }).lean()
+  ).map((x) => x.userId);
   // Records created before expiry existed get their deadline first (createdAt + period).
   const legacy = await deps.admin.Adjustment.find(
     { status: 'pending_approval', expiresAt: trusted({ $exists: false }) },
@@ -791,22 +805,28 @@ export async function expireAdjustments(
         {
           action: 'wallet.adjustment_expired',
           target: { kind: 'adjustment', id: a._id.toString() },
-          diff: { amountPaise: big(a.amountPaise).toString(), ticketRef: a.ticketRef },
+          diff: {
+            amountPaise: big(a.amountPaise).toString(),
+            ticketRef: a.ticketRef,
+            ...(opts.triggeredBy ? { triggeredBy: opts.triggeredBy } : {}),
+          },
           organizationId: a.organizationId,
         },
         session,
       );
-      await queueAccountEmail(
-        deps.outbox,
-        session,
-        {
-          userId: a.requestedBy,
-          kind: 'adjustment_expired',
-          data: { ticketRef: a.ticketRef, amountPaise: big(a.amountPaise).toString() },
-          dedupKey: `adjustment-expired:${a._id.toString()}`,
-        },
-        now,
-      );
+      for (const userId of admins) {
+        await queueAccountEmail(
+          deps.outbox,
+          session,
+          {
+            userId,
+            kind: 'adjustment_expired',
+            data: { ticketRef: a.ticketRef, amountPaise: big(a.amountPaise).toString() },
+            dedupKey: `adjustment-expired:${a._id.toString()}:${userId}`,
+          },
+          now,
+        );
+      }
       return true;
     });
     if (done) n += 1;

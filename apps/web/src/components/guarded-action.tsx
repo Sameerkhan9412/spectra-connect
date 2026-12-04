@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useEffect, useRef, useState } from 'react';
+import { useActionState, useEffect, useId, useRef, useState } from 'react';
 import { Alert, Button, Field } from '@/components/ui';
 import { reauthenticateAction, type ActionResult } from '@/server/actions';
 
@@ -15,6 +15,9 @@ export function ReauthDialog({
   onCancel: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  // Unique per dialog: a page with several guarded forms has several dialogs, and shared IDs
+  // would point the open dialog's labels at a hidden dialog's fields.
+  const uid = useId();
   const [state, action, pending] = useActionState(reauthenticateAction, null);
   useEffect(() => {
     if (open && !ref.current?.open) ref.current?.showModal();
@@ -27,10 +30,10 @@ export function ReauthDialog({
     <dialog
       ref={ref}
       onCancel={onCancel}
-      aria-labelledby="reauth-title"
+      aria-labelledby={`${uid}-title`}
       className="w-full max-w-sm rounded-2xl border border-border bg-surface p-6 text-foreground backdrop:bg-black/40"
     >
-      <h2 id="reauth-title" className="text-lg font-semibold">
+      <h2 id={`${uid}-title`} className="text-lg font-semibold">
         Confirm it&apos;s you
       </h2>
       <p className="mt-1 text-sm text-muted-foreground">
@@ -39,7 +42,7 @@ export function ReauthDialog({
       <form action={action} className="mt-4 space-y-3">
         {state && !state.ok && <Alert tone="danger">{state.message}</Alert>}
         <Field
-          id="reauth-password"
+          id={`${uid}-password`}
           name="password"
           type="password"
           label="Password"
@@ -47,7 +50,7 @@ export function ReauthDialog({
           required
         />
         <Field
-          id="reauth-code"
+          id={`${uid}-code`}
           name="code"
           label="Authenticator code"
           autoComplete="one-time-code"

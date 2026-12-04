@@ -32,7 +32,11 @@ export default async function SecurityPage() {
       </header>
       <main id="main" className="mx-auto w-full max-w-3xl space-y-6 px-4 py-8">
         <h1 className="text-2xl font-bold">Account security</h1>
-        {recovery && <RecoveryNotice status={recovery.status} effectiveAt={recovery.effectiveAt} />}
+        {/* Always mounted, so its confirmation survives the refresh that follows a cancel. */}
+        <RecoveryNotice
+          status={recovery?.status ?? null}
+          effectiveAt={recovery?.effectiveAt ?? null}
+        />
         <Card>
           <h2 className="font-semibold">Profile</h2>
           <p className="mt-2 text-sm">

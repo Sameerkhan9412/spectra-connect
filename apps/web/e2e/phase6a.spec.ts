@@ -78,15 +78,28 @@ test('notification centre: unread badge, list, open marks read, email sent', asy
   await page.setExtraHTTPHeaders({ 'x-forwarded-for': '198.51.100.101' });
   const owner = await readyOwner(page, 'Nina Notify');
   await queueLowBalance(owner.email);
+  await queueLowBalance(owner.email); // two notices: one opened, one left for "mark all"
   await lastEmailTo(owner.email, 'Wallet balance is low');
   await page.goto('/app');
   const bell = page.getByRole('link', { name: /Notifications, \d+ unread/ });
   await expect(bell).toBeVisible();
   await bell.click();
   await expect(page.getByRole('heading', { name: 'Notifications' })).toBeVisible();
-  await expect(page.getByText('Your available balance is ₹45.00.', { exact: false })).toBeVisible();
+  await expect(
+    page.getByText('Your available balance is ₹45.00.', { exact: false }).first(),
+  ).toBeVisible();
   await axeClean(page);
-  await page.getByRole('button', { name: /Wallet balance is low/ }).click();
+  // The worker delivers both notices; reload until the second is in.
+  await expect(async () => {
+    await page.reload();
+    await expect(page.getByRole('button', { name: /Wallet balance is low/ })).toHaveCount(2, {
+      timeout: 2_000,
+    });
+  }).toPass({ timeout: 60_000 });
+  await page
+    .getByRole('button', { name: /Wallet balance is low/ })
+    .first()
+    .click();
   await expect(page).toHaveURL(/\/app\/billing/);
   await page.goto('/app/notifications');
   await page.getByRole('button', { name: 'Mark all as read' }).click();
@@ -135,7 +148,8 @@ test('owner two-factor recovery: second admin approves; the owner sees it and ca
   await b.getByLabel('Reason', { exact: true }).last().fill('Checked the ticket evidence myself');
   await b.getByRole('button', { name: 'Record decision' }).click();
   await confirmReauth(b, adminB.secret);
-  await expect(b.getByText('Approved.', { exact: false })).toBeVisible();
+  // The decision form closes with the request; the list then shows when the reset takes effect.
+  await expect(b.getByText(/Takes effect/)).toBeVisible({ timeout: 15_000 });
   await lastEmailTo(owner.email, 'Two-factor reset approved');
 
   // The owner sees the open reset and cancels it.
@@ -143,6 +157,7 @@ test('owner two-factor recovery: second admin approves; the owner sees it and ca
   await expect(ownerPage.getByText('A two-factor reset is open for your account')).toBeVisible();
   await axeClean(ownerPage);
   await ownerPage.getByRole('button', { name: 'Cancel the reset' }).click();
+  await confirmReauth(ownerPage, owner.secret); // 6a-S02
   await expect(ownerPage.getByText('The reset request was cancelled.')).toBeVisible();
   await lastEmailTo(owner.email, 'Two-factor reset cancelled');
   await b.reload();

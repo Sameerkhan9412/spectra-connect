@@ -244,7 +244,9 @@ export async function sendNotificationEmail(
       organizationId,
       userId: n.userId,
       status: 'active',
-    });
+      // 6a-S08: still in a role that receives this kind of notice.
+      role: trusted({ $in: [...audienceOf(n.kind)] }),
+    } as never);
     let state: 'sent' | 'skipped' | 'failed' = 'skipped';
     if (member && deps.email) {
       const e = renderNoticeEmail(n, deps.email);
@@ -354,7 +356,9 @@ export async function markNotificationRead(
     { projection: { link: 1 } },
   ).lean();
   if (!n) throw new AppError('NOT_FOUND', 'Notification not found');
-  return { link: n.link.startsWith('/') && !n.link.startsWith('//') ? n.link : '/app' };
+  // 6a-S07: same-site paths only; a backslash can make a browser read the path as a host.
+  const safe = /^\/(?![/\\])[^\\]*$/.test(n.link);
+  return { link: safe ? n.link : '/app' };
 }
 
 export async function markAllNotificationsRead(deps: Pick<NotifyDeps, 'n' | 'now'>) {

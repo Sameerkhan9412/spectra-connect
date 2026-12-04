@@ -4,8 +4,8 @@
 |---|---|
 | Project | Spectra Connect (repo name `spectra-connect`, Spectra Technologies) |
 | Execution mode | Phase-wise (approval required at every gate) |
-| Current phase | 6 — Integrations: **plan awaiting approval** (`project-management/PHASE6_PLAN.md`). Phase 5 closed (D-052) |
-| Next step | Owner reviews the Phase 6 plan; on approval start 6a (offline, no accounts needed) |
+| Current phase | 6 — Integrations (plan approved with restrictions, D-053…D-063). **6a complete, awaiting approval before 6b** |
+| Next step | Owner reviews `project-management/PHASE6A_REPORT.md`; on approval start 6b (WhatsApp Cloud API adapter, mocked tests only) |
 | Last updated | 03-12-2026 |
 
 ## Stack baseline (D-020; final choices at Gate 2)
@@ -35,6 +35,10 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | `docs/reviews/PHASE5B_SECURITY_REVIEW.md` / `PHASE5C_SECURITY_REVIEW.md` / `PHASE5D_SECURITY_REVIEW.md` | 5b (R1–R12), 5c (C5c-01…12) and 5d (5d-01…15) security reviews |
 | `project-management/PHASE5D_REPORT.md` | 5d checkpoint report |
 | `project-management/PHASE6_PLAN.md` | Phase 6 (integrations) plan: increments, decisions, owner inputs |
+| `docs/decisions/PHASE6_DECISIONS.md` | Phase 6 decisions D-053…D-063 (P6-1…P6-7, services, credentials, testing) |
+| `project-management/PHASE6A_REPORT.md` / `docs/reviews/PHASE6A_REVIEWS.md` | 6a checkpoint report and review record (6a-S01…S10, 6a-B01…B08, 6a-E01…E02) |
+| `docs/runbooks/MFA_RECOVERY.md` | Owner two-factor recovery procedure and separate emergency procedure (provisional) |
+| `docs/architecture/PHASE6A_EVALUATIONS.md` | Email provider shortlist and malware scanner evaluation (research only) |
 | `project-management/PHASE5I_REPORT.md` / `docs/reviews/PHASE5I_REVIEWS.md` | 5i checkpoint report and review record |
 | `project-management/PHASE5H_REPORT.md` / `docs/reviews/PHASE5H_REVIEWS.md` | 5h checkpoint report and review record (5h-S01…S12, 5h-B01…B07) |
 | `project-management/PHASE5G_REPORT.md` / `docs/reviews/PHASE5G_REVIEWS.md` | 5g checkpoint report and review record (5g-S01…S11, 5g-B01…B10) |
@@ -72,7 +76,8 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | 03-12-2026 | Phase 5h | Authorized (D-050); completed (commits `bb758b3`, `912066c`); security review 12 and billing-integrity review 7 findings, fixed, accepted or deferred with reasons; **approved** with proposed defaults (D-051) |
 | 03-12-2026 | Phase 5i | Authorized (D-051); completed (commits `55c1ab5`, `59e36a0`); two security and two billing-integrity reviews, findings fixed, accepted or deferred with reasons; **approved** with proposed defaults (D-052) |
 | 03-12-2026 | Phase 5 | **Closed** (D-052) |
-| 03-12-2026 | Phase 6 | Planning authorized (D-052); plan `project-management/PHASE6_PLAN.md` **awaiting approval** |
+| 03-12-2026 | Phase 6 | Planning authorized (D-052); plan **approved with restrictions** (D-053…D-063): order 6a→6g, no tunnels or public endpoints, live calls only in 6g with approval, stop after each increment |
+| 03-12-2026 | Phase 6a | Started under D-053…D-063; completed (commit `f2cb989` and the fix commit); security and billing-integrity reviews, findings fixed or deferred with reasons; **awaiting approval** before 6b |
 
 ## Blocked / open
 - B2 / PG-1: partner-managed billing eligibility (production blocker)
@@ -91,7 +96,8 @@ Windows Server 2022 Eval, 16 GB RAM · Node 24.22.1, npm 12.2.1, corepack 0.36.0
 - Re-check of architecture fixes executed 02-12-2026 (15 fixed, 8 new findings → CR-004)
 - Independent UX review executed 02-12-2026 (16 findings, applied)
 - Independent architecture review executed 02-12-2026: verdict 'Ready for Gate 2 after fixes', 20 findings, all applied (`docs/reviews/PHASE2_ARCHITECTURE_REVIEW.md`)
+- Phase 6a (03-12-2026): `pnpm verify` PASS (291 tests), E2E 46 passed / 18 skipped (two full runs), `pnpm audit` clean, traceability 0 errors. All mocked/local; no real external service used
 - Phase 4: `pnpm verify` PASS (39 tests), E2E 10/10 PASS, audit clean; Atlas/Redis checks NOT EXECUTED (no credentials); CI NOT EXECUTED (no remote). Details: `project-management/PHASE4_REPORT.md`
 
 ## Next action
-User reviews `project-management/PHASE6_PLAN.md` (increments 6a–6g, decisions P6-1…P6-7, owner inputs) → on approval start 6a. Each live integration needs its own approval; account-dependent increments start only when the owner supplies credentials in `.env.local`.
+User reviews `project-management/PHASE6A_REPORT.md` → on approval start 6b (real WhatsApp Cloud API adapter, mocked integration tests, no account, no live calls, no tunnel). Each live integration needs its own approval; account-dependent increments start only when the owner supplies credentials in `.env.local`.

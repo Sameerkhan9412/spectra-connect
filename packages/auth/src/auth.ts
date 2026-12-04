@@ -85,10 +85,15 @@ export function createAuth(opts: CreateAuthOptions) {
     if (ctx.path === '/two-factor/disable' || ctx.path === '/two-factor/generate-backup-codes') {
       const userId = ctx.context.session?.user.id;
       if (userId && !(ctx.context.returned instanceof APIError) && opts.mailer.securityNotice) {
-        await opts.mailer.securityNotice(
-          userId,
-          ctx.path === '/two-factor/disable' ? 'mfa_disabled' : 'backup_codes_regenerated',
-        );
+        // 6a-S09: the change already happened; a failed notice is logged, never an error.
+        try {
+          await opts.mailer.securityNotice(
+            userId,
+            ctx.path === '/two-factor/disable' ? 'mfa_disabled' : 'backup_codes_regenerated',
+          );
+        } catch {
+          opts.log?.('warn', 'security notice could not be queued');
+        }
       }
       return;
     }

@@ -749,6 +749,15 @@ describe('pricing versions (BILL-022/023/025)', () => {
         })
       ).pricePaise,
     ).toBe(51n);
+    // 6a-B05: a start date already passed is recorded as such in the verification audit.
+    const audit = await core.PlatformAuditLog.findOne({
+      action: 'pricing.version_verified',
+      'target.id': o.id,
+    } as never).lean();
+    expect(audit?.diff).toMatchObject({
+      effectiveFrom: '2026-12-01T00:00:00.000Z',
+      effectiveFromPassed: true,
+    });
     // Immutable once verified: a verified version cannot be verified (changed) again.
     expect(await code(runWithContext(admin(), () => verifyPricingVersion(deps, { id })))).toBe(
       'NOT_FOUND',

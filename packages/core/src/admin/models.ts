@@ -98,6 +98,7 @@ export const STRONG_IDENTITY_CHECKS: ReadonlySet<IdentityCheck> = new Set([
 export const MFA_RECOVERY_STATUSES = [
   'pending_approval',
   'scheduled',
+  'applying',
   'completed',
   'rejected',
   'cancelled',

@@ -307,7 +307,8 @@ export async function campaignExportStream(deps: CampaignDeps, campaignId: strin
   await recordAuditOutsideTxn(deps, ctx!, {
     action: 'report.exported',
     target: { kind: 'campaign', id: c._id.toString() },
-    diff: { rows: total },
+    // 6a-B06: rows planned at the start; the route logs how many were actually streamed.
+    diff: { rowsPlanned: total },
   });
   const header = [
     'Recipient',

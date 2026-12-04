@@ -147,7 +147,10 @@ async function main(): Promise<void> {
   });
   // NOTIF-001/002 (ADR-007): the dev sink until a provider adapter exists (Phase 6f); config
   // forbids the sink outside development, so other modes fail closed here.
-  if (config.EMAIL !== 'sink') throw new Error('No email provider adapter is configured');
+  // 6a-B08: without an email adapter the worker still runs money and webhook jobs; email jobs
+  // fail and retry (then dead-letter) until the provider adapter is configured.
+  const sender = config.EMAIL === 'sink' ? createSinkSender(config.EMAIL_SINK_DIR) : null;
+  if (!sender) log.warn('no email provider adapter is configured; email jobs will retry');
   const identity = createIdentityAdmin(conn.db as never, now);
   const notify: NotifyDeps = {
     core,
@@ -155,11 +158,9 @@ async function main(): Promise<void> {
     outbox,
     now,
     directory: identity,
-    email: {
-      sender: createSinkSender(config.EMAIL_SINK_DIR),
-      brand: config.BRAND_NAME,
-      baseUrl: config.APP_BASE_URL,
-    },
+    ...(sender
+      ? { email: { sender, brand: config.BRAND_NAME, baseUrl: config.APP_BASE_URL } }
+      : {}),
     box,
     log,
   };
