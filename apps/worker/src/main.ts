@@ -1,5 +1,11 @@
 import { createServer } from 'node:http';
-import { billingSettings, ConfigError, loadServerConfig, type ServerConfig } from '@spectra/config';
+import {
+  billingSettings,
+  ConfigError,
+  loadServerConfig,
+  whatsappSettings,
+  type ServerConfig,
+} from '@spectra/config';
 import {
   createBillingDeps,
   createCampaignDeps,
@@ -124,7 +130,13 @@ async function main(): Promise<void> {
     wa,
     outbox,
     contacts,
-    provider: createWhatsAppProvider(config.WHATSAPP_PROVIDER),
+    provider: createWhatsAppProvider(config.WHATSAPP_PROVIDER, {
+      meta: {
+        ...whatsappSettings(config).meta,
+        // Never logs tokens or full numbers; fields are codes, trace IDs and masked numbers.
+        log: (level, msg, fields) => log[level](fields, msg),
+      },
+    }),
     providerName: config.WHATSAPP_PROVIDER,
     box,
     now,

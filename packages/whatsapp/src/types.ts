@@ -197,7 +197,33 @@ export interface WhatsAppProvider {
     media: { kind: MediaKind; mediaId: string; caption?: string; filename?: string },
     callbackData?: string,
   ): Promise<SendResult>;
+  /** WA-001: reply buttons or a list, inside the customer service window only (M1). */
+  sendInteractive(
+    acc: ProviderAccountRef,
+    to: string,
+    message: InteractiveMessage,
+    callbackData?: string,
+  ): Promise<SendResult>;
 }
+
+/** Interactive messages (6b). Limits are checked by the adapters (INTERACTIVE_LIMITS). */
+export type InteractiveMessage =
+  | {
+      type: 'buttons';
+      body: string;
+      header?: string;
+      footer?: string;
+      buttons: { id: string; title: string }[];
+    }
+  | {
+      type: 'list';
+      body: string;
+      header?: string;
+      footer?: string;
+      /** Label of the button that opens the list. */
+      button: string;
+      sections: { title?: string; rows: { id: string; title: string; description?: string }[] }[];
+    };
 
 export type MediaKind = 'image' | 'video' | 'audio' | 'document';
 

@@ -37,6 +37,7 @@ import { enqueue, PermanentJobError, type OutboxModel } from '../jobs/outbox';
 import type { CoreModels } from '../models';
 import type { WhatsAppModels } from '../whatsapp/models';
 import type { MediaAssetDoc, MediaCategory, MediaModels, MediaStatus } from './models';
+import { providerAccountRef } from '../whatsapp/account-ref';
 
 /**
  * Media pipeline (MEDIA-001…012, LLD §12, ADR-008):
@@ -971,11 +972,12 @@ export async function ingestInboundMedia(
       _id: number.accountId,
       organizationId: org,
     }).lean();
-    const accRef = {
-      provider: deps.providerName,
-      wabaId: acc?.wabaId ?? '',
-      phoneNumberId: number.phoneNumberId,
-    };
+    const accRef = providerAccountRef(
+      deps.billing?.box,
+      deps.providerName,
+      acc,
+      number.phoneNumberId,
+    );
     const cap = Math.min(KIND_MAX_BYTES.document, deps.storageMaxBytes);
     let file: { data: Buffer; mime: string };
     try {

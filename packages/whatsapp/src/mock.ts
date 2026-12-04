@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   ProviderMediaGoneError,
+  type InteractiveMessage,
   type MediaKind,
   type NumberHealth,
   type ProviderAccountRef,
@@ -175,6 +176,21 @@ export class MockWhatsAppProvider implements WhatsAppProvider {
   ): Promise<SendResult> {
     return Promise.resolve(
       this.send(to, `media:${media.kind}:${media.mediaId}:${callbackData ?? ''}`),
+    );
+  }
+
+  sendInteractive(
+    _acc: ProviderAccountRef,
+    to: string,
+    message: InteractiveMessage,
+    callbackData?: string,
+  ): Promise<SendResult> {
+    const ids =
+      message.type === 'buttons'
+        ? message.buttons.map((b) => b.id)
+        : message.sections.flatMap((x) => x.rows.map((r) => r.id));
+    return Promise.resolve(
+      this.send(to, `interactive:${message.type}:${ids.join('|')}:${callbackData ?? ''}`),
     );
   }
 

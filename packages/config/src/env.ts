@@ -36,6 +36,37 @@ const serverSchema = z
     EMAIL: z.enum(['sink', 'provider']).default('sink'),
 
     LIVE_SENDING_ENABLED: boolFromEnv,
+    /** Graph API version for the meta-cloud adapter (6b) [VERIFY 6g]. */
+    WHATSAPP_GRAPH_API_VERSION: z
+      .string()
+      .regex(/^v\d{1,2}\.\d$/, 'must look like v23.0')
+      .default('v23.0'),
+    /**
+     * Comma-separated E.164 numbers the meta-cloud adapter may message (D-069). Required outside
+     * production; in production, when set, it still restricts sends.
+     */
+    WHATSAPP_RECIPIENT_ALLOWLIST: z
+      .string()
+      .max(4000)
+      .optional()
+      .transform((v) =>
+        v === undefined || v.trim() === ''
+          ? undefined
+          : v
+              .split(',')
+              .map((n) => n.trim())
+              .filter(Boolean),
+      )
+      .pipe(
+        z
+          .array(
+            z.string().regex(/^\+[1-9]\d{7,14}$/, 'each entry must be E.164, e.g. +919876543210'),
+          )
+          .max(100)
+          .optional(),
+      ),
+    /** Per-request timeout for Graph API calls (ms). */
+    WHATSAPP_HTTP_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(15_000),
     LIVE_PAYMENTS_ENABLED: boolFromEnv,
     BILLING_ALLOW_SYNTHETIC_PRICING: boolFromEnv,
 
@@ -121,6 +152,18 @@ const serverSchema = z
         code: 'custom',
         path: ['WHATSAPP_PROVIDER'],
         message: 'meta-cloud requires LIVE_SENDING_ENABLED=true (approval-gated)',
+      });
+    }
+    // D-069: outside production, the real adapter may only message allow-listed numbers.
+    if (
+      cfg.WHATSAPP_PROVIDER === 'meta-cloud' &&
+      cfg.APP_ENV !== 'production' &&
+      !cfg.WHATSAPP_RECIPIENT_ALLOWLIST?.length
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['WHATSAPP_RECIPIENT_ALLOWLIST'],
+        message: 'meta-cloud outside production requires WHATSAPP_RECIPIENT_ALLOWLIST',
       });
     }
     if (cfg.LIVE_SENDING_ENABLED && cfg.WHATSAPP_PROVIDER !== 'meta-cloud') {
@@ -312,6 +355,18 @@ export function loadServerConfig(
     );
   }
   return Object.freeze(result.data);
+}
+
+/** WhatsApp adapter settings (6b): selection plus the meta-cloud options. */
+export function whatsappSettings(cfg: ServerConfig) {
+  return {
+    provider: cfg.WHATSAPP_PROVIDER,
+    meta: {
+      graphApiVersion: cfg.WHATSAPP_GRAPH_API_VERSION,
+      timeoutMs: cfg.WHATSAPP_HTTP_TIMEOUT_MS,
+      recipientAllowlist: cfg.WHATSAPP_RECIPIENT_ALLOWLIST ?? null,
+    },
+  };
 }
 
 /** Billing settings derived from validated configuration (shared by the web app and the worker). */

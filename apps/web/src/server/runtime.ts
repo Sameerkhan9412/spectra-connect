@@ -1,6 +1,6 @@
 import 'server-only';
 import { createAuth, createIdentityAdmin, type Auth } from '@spectra/auth';
-import { billingSettings, type ServerConfig } from '@spectra/config';
+import { billingSettings, whatsappSettings, type ServerConfig } from '@spectra/config';
 import {
   createBillingDeps,
   createCampaignDeps,
@@ -250,7 +250,13 @@ async function createRuntime(): Promise<Runtime> {
     wa: waModels,
     outbox,
     contacts,
-    provider: createWhatsAppProvider(config.WHATSAPP_PROVIDER),
+    provider: createWhatsAppProvider(config.WHATSAPP_PROVIDER, {
+      meta: {
+        ...whatsappSettings(config).meta,
+        // Never logs tokens or full numbers; fields are codes, trace IDs and masked numbers.
+        log: (level, msg, fields) => log[level](fields, msg),
+      },
+    }),
     providerName: config.WHATSAPP_PROVIDER,
     box,
     now: () => new Date(),

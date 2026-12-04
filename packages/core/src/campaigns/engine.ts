@@ -33,6 +33,7 @@ import {
   LATENESS_WINDOW_MS,
   requestLaunch,
 } from './service';
+import { providerAccountRef } from '../whatsapp/account-ref';
 
 /**
  * Campaign execution (CAM-005/006/007/008/014/017, LLD §8, BILLING_DESIGN §4–§5). All work runs in
@@ -733,7 +734,7 @@ async function sendOne(
   refs: {
     template: NonNullable<Awaited<ReturnType<typeof campaignRefs>>['template']>;
     number: NonNullable<Awaited<ReturnType<typeof campaignRefs>>['number']>;
-    acc: { wabaId: string; _id: Types.ObjectId };
+    acc: { wabaId: string; _id: Types.ObjectId; accessTokenEnc?: string };
     category: string;
   },
   ctx: RequestContext,
@@ -830,11 +831,12 @@ async function sendOne(
   }
   // TPL-005 / MEDIA-007 (5h): header media is uploaded (or taken from the cache) before the
   // attempt is persisted, so an upload failure never becomes an ambiguous send.
-  const accRef = {
-    provider: deps.providerName,
-    wabaId: refs.acc.wabaId,
-    phoneNumberId: refs.number.phoneNumberId,
-  };
+  const accRef = providerAccountRef(
+    deps.billing.box,
+    deps.providerName,
+    refs.acc,
+    refs.number.phoneNumberId,
+  );
   let header: { type: 'image' | 'video' | 'document'; mediaId: string } | undefined;
   const h = refs.template.definition.header;
   if (h && h.type !== 'text') {
@@ -904,13 +906,7 @@ async function sendOne(
   let result: SendResult;
   try {
     result = await deps.provider.sendTemplate(
-      // The meta-cloud adapter (not built; live sending is approval-gated) will also need the
-      // decrypted access token here (WA-005).
-      {
-        provider: deps.providerName,
-        wabaId: refs.acc.wabaId,
-        phoneNumberId: refs.number.phoneNumberId,
-      },
+      accRef, // WA-005: carries the decrypted access token for the meta-cloud adapter
       r.recipient.phoneE164,
       { name: refs.template.name, language: refs.template.language },
       r.variables,

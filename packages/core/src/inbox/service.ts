@@ -43,6 +43,7 @@ import { openCase } from '../billing/cases';
 import { ingestMetaWebhook } from '../whatsapp/webhooks';
 import type { WhatsAppDeps } from '../whatsapp/service';
 import type { ConversationDoc, InboxModels } from './models';
+import { providerAccountRef } from '../whatsapp/account-ref';
 
 /**
  * Shared inbox (INBOX-001…010, MSG-001/006/009, BILL-029, CRM-016). Threads are the messages of
@@ -1120,11 +1121,12 @@ export async function runSingleSend(
       organizationId: org,
     }).lean();
     const to = msg.recipient.phoneE164 ?? msg.recipient.bsuid ?? '';
-    const accRef = {
-      provider: deps.c.providerName,
-      wabaId: acc?.wabaId ?? '',
-      phoneNumberId: number.phoneNumberId,
-    };
+    const accRef = providerAccountRef(
+      deps.c.billing.box,
+      deps.c.providerName,
+      acc,
+      number.phoneNumberId,
+    );
     // 5h (MEDIA-007, TPL-005): media is uploaded to the provider before the send is claimed, so
     // an upload failure never turns into an ambiguous send.
     let mediaId: string | undefined;

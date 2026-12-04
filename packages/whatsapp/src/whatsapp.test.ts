@@ -260,7 +260,7 @@ describe('mock provider (WA-002)', () => {
     expect(p.wabaId).not.toBe(mockProvisionNumber('org-2').wabaId);
   });
 
-  it('refuses the live adapter until it is approved and built', () => {
-    expect(() => createWhatsAppProvider('meta-cloud')).toThrow(/approval-gated/);
+  it('the live adapter cannot be created without its options', () => {
+    expect(() => createWhatsAppProvider('meta-cloud')).toThrow(/needs its options/);
   });
 });

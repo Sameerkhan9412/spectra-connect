@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ConfigError, loadServerConfig } from './env';
+import { ConfigError, loadServerConfig, whatsappSettings } from './env';
 
 describe('loadServerConfig', () => {
   it('uses safe defaults: mock adapters, live modes off', () => {
@@ -21,8 +21,44 @@ describe('loadServerConfig', () => {
         RAZORPAY_KEY_ID: 'rzp_test_abc',
         RAZORPAY_KEY_SECRET: 'secret123',
         PAYMENTS_WEBHOOK_SECRET: 'w'.repeat(16),
+        WHATSAPP_RECIPIENT_ALLOWLIST: '+919876543210',
       }).WHATSAPP_PROVIDER,
     ).toBe('meta-cloud');
+  });
+
+  it('6b: meta-cloud outside production needs a recipient allowlist; settings are validated', () => {
+    const base = {
+      WHATSAPP_PROVIDER: 'meta-cloud',
+      LIVE_SENDING_ENABLED: 'true',
+      PAYMENTS_PROVIDER: 'razorpay-test',
+      RAZORPAY_KEY_ID: 'rzp_test_abc',
+      RAZORPAY_KEY_SECRET: 'secret123',
+      PAYMENTS_WEBHOOK_SECRET: 'w'.repeat(16),
+    };
+    expect(() => loadServerConfig(base)).toThrow(/WHATSAPP_RECIPIENT_ALLOWLIST/);
+    expect(() => loadServerConfig({ ...base, WHATSAPP_RECIPIENT_ALLOWLIST: '9876543210' })).toThrow(
+      /E.164/,
+    );
+    expect(() =>
+      loadServerConfig({
+        ...base,
+        WHATSAPP_RECIPIENT_ALLOWLIST: '+919876543210',
+        WHATSAPP_GRAPH_API_VERSION: 'latest',
+      }),
+    ).toThrow(/v23.0/);
+    const cfg = loadServerConfig({
+      ...base,
+      WHATSAPP_RECIPIENT_ALLOWLIST: ' +919876543210, +14155550100 ',
+    });
+    expect(whatsappSettings(cfg)).toEqual({
+      provider: 'meta-cloud',
+      meta: {
+        graphApiVersion: 'v23.0',
+        timeoutMs: 15000,
+        recipientAllowlist: ['+919876543210', '+14155550100'],
+      },
+    });
+    expect(whatsappSettings(loadServerConfig({})).meta.recipientAllowlist).toBeNull();
   });
 
   it('allows razorpay-live only in production with the flag (PLAT-004)', () => {
