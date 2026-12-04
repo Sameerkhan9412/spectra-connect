@@ -4,8 +4,8 @@
 |---|---|
 | Project | Spectra Connect (repo name `spectra-connect`, Spectra Technologies) |
 | Execution mode | Phase-wise (approval required at every gate) |
-| Current phase | 5 — Core features: increment **5i in progress** (admin + reporting) |
-| Next step | 5i checkpoint |
+| Current phase | 5 — Core features: increment **5i complete, awaiting approval** (admin + reporting; last Phase 5 increment) |
+| Next step | Close Phase 5 and plan Phase 6 (after 5i approval) |
 | Last updated | 03-12-2026 |
 
 ## Stack baseline (D-020; final choices at Gate 2)
@@ -34,6 +34,7 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | `project-management/PHASE5B_REPORT.md` / `PHASE5C_REPORT.md` | 5b and 5c checkpoint reports |
 | `docs/reviews/PHASE5B_SECURITY_REVIEW.md` / `PHASE5C_SECURITY_REVIEW.md` / `PHASE5D_SECURITY_REVIEW.md` | 5b (R1–R12), 5c (C5c-01…12) and 5d (5d-01…15) security reviews |
 | `project-management/PHASE5D_REPORT.md` | 5d checkpoint report |
+| `project-management/PHASE5I_REPORT.md` / `docs/reviews/PHASE5I_REVIEWS.md` | 5i checkpoint report and review record |
 | `project-management/PHASE5H_REPORT.md` / `docs/reviews/PHASE5H_REVIEWS.md` | 5h checkpoint report and review record (5h-S01…S12, 5h-B01…B07) |
 | `project-management/PHASE5G_REPORT.md` / `docs/reviews/PHASE5G_REVIEWS.md` | 5g checkpoint report and review record (5g-S01…S11, 5g-B01…B10) |
 | `project-management/PHASE5F_REPORT.md` / `docs/reviews/PHASE5F_REVIEWS.md` | 5f checkpoint report and review record (5f-S01…S12, 5f-B01…B13) |
@@ -68,7 +69,7 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | 03-12-2026 | Phase 5f | Authorized (D-048); completed (commits `4cc8ef1`, `dcf9f6a`, `a7a3055`); security review 12 and billing-integrity review 13 findings, all fixed, accepted or deferred with reasons; **approved** with proposed defaults (D-049) |
 | 03-12-2026 | Phase 5g | Authorized (D-049); completed (commits `cabbfd0`, `ec5ec2b`, `15be6fa`); security review 11 and billing-integrity review 10 findings, fixed or deferred with reasons; **approved** with proposed defaults (D-050) |
 | 03-12-2026 | Phase 5h | Authorized (D-050); completed (commits `bb758b3`, `912066c`); security review 12 and billing-integrity review 7 findings, fixed, accepted or deferred with reasons; **approved** with proposed defaults (D-051) |
-| 03-12-2026 | Phase 5i | Authorized (D-051); in progress |
+| 03-12-2026 | Phase 5i | Authorized (D-051); completed (commits `55c1ab5`, `59e36a0`); two security and two billing-integrity reviews, findings fixed, accepted or deferred with reasons; **awaiting approval** |
 
 ## Blocked / open
 - B2 / PG-1: partner-managed billing eligibility (production blocker)
@@ -90,4 +91,4 @@ Windows Server 2022 Eval, 16 GB RAM · Node 24.22.1, npm 12.2.1, corepack 0.36.0
 - Phase 4: `pnpm verify` PASS (39 tests), E2E 10/10 PASS, audit clean; Atlas/Redis checks NOT EXECUTED (no credentials); CI NOT EXECUTED (no remote). Details: `project-management/PHASE4_REPORT.md`
 
 ## Next action
-User reviews the 5h checkpoint (`project-management/PHASE5H_REPORT.md`, 5 proposed decisions) → on approval, 5i starts. Optional anytime: provide MONGODB_URI and REDIS_URL in `.env.local`.
+User reviews the 5i checkpoint (`project-management/PHASE5I_REPORT.md`, 5 proposed decisions) → on approval, Phase 5 closes and Phase 6 (integrations) is planned; each live integration needs its own approval. Optional anytime: provide MONGODB_URI and REDIS_URL in `.env.local`.

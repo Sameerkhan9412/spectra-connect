@@ -1,6 +1,6 @@
 # Risk Register
 
-Last updated: 03-12-2026 (5h media). Severity = likelihood × impact. Linked requirement and decision IDs refer to the SRS and PHASE0_DECISIONS.
+Last updated: 03-12-2026 (5i admin and reporting). Severity = likelihood × impact. Linked requirement and decision IDs refer to the SRS and PHASE0_DECISIONS.
 
 | ID | Risk | Likelihood | Impact | Severity | Mitigation | Linked | Owner | Status |
 |---|---|---|---|---|---|---|---|---|
@@ -35,4 +35,6 @@ Last updated: 03-12-2026 (5h media). Severity = likelihood × impact. Linked req
 | R30 | Campaign throughput and fairness limited without Redis: per-process rate limits, one settlement job per message, no portfolio/daily caps or circuit breaker yet | Certain (until REDIS_URL) | Slow large campaigns; possible provider throttling when live | Medium | Outbox stays the source of truth; BullMQ fan-out, shared token buckets and per-wallet settlement dedup when Upstash is provisioned (D-047); WA-011/SEC-012/FS-42 before live sending | CAM-007, NFR-007, WA-011 | Dev | Open |
 | R31 | Meta may omit `pricing` on `delivered` for free service replies, and BSUID field names are unverified | Medium | Lines held 30 days then released with a case; BSUID-only contacts mis-matched | Low–Medium | Unknown shapes kept and cased, never dropped; verify against Meta before live sending (PG-1) | BILL-029, CRM-016 | Dev | Open |
 | R32 | Media adapters unproven against real services: Cloudinary endpoints and overwrite behaviour, ClamAV stream limits, Meta media download/upload | Medium | Uploads or scans fail in staging; files stuck in quarantine | Medium | Mock-first with fail-closed defaults; verify Cloudinary [VERIFY] and ClamAV in staging before Gate 6; Meta media reviewed with the adapter | MEDIA-001…008 | Dev | Open |
+| R33 | Platform admin console is a high-value target (cross-tenant view, money adjustments, support access) | High | Tenant data exposure or wallet manipulation | Low | MFA without trusted devices, 30 min sessions, re-auth, dual approval with rolling totals, break-glass with owner email, both audit logs; separate admin origin before deployment | ADMIN-001…010 | Dev | Open |
+| R34 | Concurrent Claude sessions on the same repository (seen during the 5i reviews) | Medium | Conflicting edits or reviews of a moving tree | Medium | One working session per repository; reviewers review commits, not the working tree | — | Owner | Open |
 | R24 | Windows 260-character path limit breaks `pnpm --filter` (task-run-state files) in deeply nested checkouts | Medium | Commands fail in long paths (seen in the independent clone check) | Low | Keep checkouts at short paths; optionally enable Windows long paths (system setting, approval required); CI runs on Linux | — | Dev | Open |
