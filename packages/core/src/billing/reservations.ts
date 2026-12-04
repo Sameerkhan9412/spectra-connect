@@ -7,7 +7,7 @@ import {
   systemTenantContext,
   type RequestContext,
 } from '../context';
-import { openCase } from './cases';
+import { openCase, resolveEscalationInTxn } from './cases';
 import type { ReservationDoc } from './models';
 import { priceFromVersion, resolvePricingVersion } from './pricing';
 import { big, isLedgerReplay, loadWallet, postInTxn, type BillingDeps, moneyTxn } from './wallet';
@@ -132,7 +132,7 @@ export async function applyLineOutcomeInTxn(
   reservationId: Types.ObjectId,
   outcome: LineOutcome,
   /** 5e-B08: only act when the line's deadline (re-read in this transaction) is due. */
-  opts: { dueBy?: Date } = {},
+  opts: { dueBy?: Date; adminDecision?: boolean } = {},
 ): Promise<boolean> {
   const r = await loadReservation(deps, organizationId, reservationId, session);
   const line = r.line;
@@ -213,6 +213,14 @@ export async function applyLineOutcomeInTxn(
     { session },
   );
   if (res.modifiedCount !== 1) throw new AppError('CONFLICT', 'Reservation changed concurrently');
+  if (line.escalatedAt && outcome.kind !== 'pending_reconciliation' && !opts.adminDecision) {
+    await resolveEscalationInTxn(
+      deps,
+      session,
+      r._id,
+      outcome.kind === 'release' ? 'released' : 'settled',
+    );
+  }
   return true;
 }
 
@@ -323,8 +331,12 @@ export async function applyLineOutcome(
 }
 
 /**
- * Deadlines (hourly job): held lines past the delivery wait and pending-reconciliation lines
- * past the window are released with a reconciliation case (BILL-016).
+ * Deadlines (hourly job, BILL-016):
+ * - held lines past the delivery wait are released with a reconciliation case;
+ * - CR-009 (D-070): pending-reconciliation lines (unknown outcome) past the window are **not**
+ *   released. The funds stay held, the line is marked escalated and an `unknown_outcome_escalated`
+ *   case asks a platform admin to decide (release, or charge on provider evidence). A late status
+ *   webhook still settles or releases the line automatically.
  */
 export async function expireReservationLines(deps: BillingDeps, limit = 200) {
   const now = deps.now();
@@ -336,12 +348,14 @@ export async function expireReservationLines(deps: BillingDeps, limit = 200) {
         status: 'active',
         kind: 'single',
         'line.deadlineAt': trusted({ $lte: now }) as unknown as Date,
+        'line.escalatedAt': trusted({ $exists: false }) as unknown as Date,
       })
         .setOptions({ crossTenant: 'reservation deadlines' })
         .limit(limit)
         .lean(),
   );
   let released = 0;
+  let escalated = 0;
   for (const r of due) {
     const ctx = systemTenantContext('billing-deadlines', r.organizationId, correlationId);
     const done = await runWithContext(ctx, async () => {
@@ -349,31 +363,65 @@ export async function expireReservationLines(deps: BillingDeps, limit = 200) {
         return await moneyTxn(deps, async (session) => {
           const fresh = await deps.billing.Reservation.findOne(
             { _id: r._id, organizationId: r.organizationId },
-            { 'line.status': 1 },
+            { line: 1 },
             { session },
           ).lean();
-          const pending = fresh?.line?.status === 'pending_reconciliation';
+          const line = fresh?.line;
+          if (!line || line.escalatedAt || line.deadlineAt.getTime() > now.getTime()) return null;
+          // 6c-F4: a held line whose send may have reached Meta is uncertain, not expired.
+          if (
+            line.status === 'held' &&
+            r.ref.kind === 'message' &&
+            deps.markAttemptedUnknown &&
+            (await deps.markAttemptedUnknown(session, r.organizationId, r.ref.id))
+          ) {
+            await applyLineOutcomeInTxn(deps, session, ctx, r.organizationId, r._id, {
+              kind: 'pending_reconciliation',
+            });
+            line.status = 'pending_reconciliation';
+          }
+          if (line.status === 'pending_reconciliation') {
+            const u = await deps.billing.Reservation.updateOne(
+              {
+                _id: r._id,
+                organizationId: r.organizationId,
+                'line.status': 'pending_reconciliation',
+                'line.escalatedAt': trusted({ $exists: false }),
+              },
+              { $set: { 'line.escalatedAt': now } },
+              { session },
+            );
+            if (u.modifiedCount !== 1) return null;
+            await openCase(
+              deps,
+              {
+                kind: 'unknown_outcome_escalated',
+                dedupKey: `line_escalated:${r._id.toString()}`,
+                organizationId: r.organizationId,
+                refs: { reservationId: r._id.toString(), ref: `${r.ref.kind}:${r.ref.id}` },
+                openedBy: 'billing-deadlines',
+              },
+              session,
+            );
+            return 'escalated' as const;
+          }
           const ok = await applyLineOutcomeInTxn(
             deps,
             session,
             ctx,
             r.organizationId,
             r._id,
-            {
-              kind: 'release',
-              reason: pending ? 'reconciliation window expired' : 'delivery wait expired',
-            },
+            { kind: 'release', reason: 'delivery wait expired' },
             { dueBy: now },
           );
           if (ok && r.ref.kind === 'message' && deps.onLineExpired) {
-            // 5g-B06: the message follows its line (SM-002: unknown → failed_unreconciled).
-            await deps.onLineExpired(session, r.organizationId, r.ref.id, pending);
+            await deps.onLineExpired(session, r.organizationId, r.ref.id, false);
           }
           if (ok) {
             await openCase(
               deps,
               {
-                kind: pending ? 'unknown_outcome_expired' : 'delivery_wait_expired',
+                kind: 'delivery_wait_expired',
                 dedupKey: `line_expired:${r._id.toString()}`,
                 organizationId: r.organizationId,
                 refs: { reservationId: r._id.toString(), ref: `${r.ref.kind}:${r.ref.id}` },
@@ -382,14 +430,15 @@ export async function expireReservationLines(deps: BillingDeps, limit = 200) {
               session,
             );
           }
-          return ok;
+          return ok ? ('released' as const) : null;
         });
       } catch (err) {
-        if (isLedgerReplay(err)) return false;
+        if (isLedgerReplay(err)) return null;
         throw err;
       }
     });
-    if (done) released++;
+    if (done === 'released') released++;
+    if (done === 'escalated') escalated++;
   }
-  return { released };
+  return { released, escalated };
 }

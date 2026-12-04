@@ -18,6 +18,7 @@
     "deps:check": "depcruise apps packages --config .dependency-cruiser.cjs",
     "secrets:check": "secretlint \"**/*\"",
     "dev:secrets": "node scripts/dev-secrets.mjs",
+    "test:atlas": "node scripts/test-atlas.mjs",
     "verify": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm deps:check && pnpm secrets:check && pnpm test && pnpm build"
   },
   "devDependencies": {

@@ -1,6 +1,6 @@
 /** 5i integration tests: platform admin console services and tenant reports. Synthetic data only. */
 import { createDbConnection } from '@spectra/database';
-import { startTestReplSet } from '@spectra/database/testing';
+import { clearCollections, startTestReplSet } from '@spectra/database/testing';
 import { MockPaymentsProvider } from '@spectra/payments';
 import type { AppError } from '@spectra/shared-types';
 import {
@@ -42,7 +42,9 @@ import { createTemplate, submitTemplate } from '../whatsapp/templates';
 import { ingestMetaWebhook } from '../whatsapp/webhooks';
 import { createInboxDeps } from '../inbox/factory';
 import { openCase } from '../billing/cases';
+import { applyLineOutcome, expireReservationLines } from '../billing/reservations';
 import { createCampaign, launchCampaign } from '../campaigns/service';
+import { runCampaignMaintenance } from '../campaigns/engine';
 import { getCampaign } from '../campaigns/views';
 import { registerAdminModels } from './models';
 import {
@@ -78,6 +80,7 @@ import {
   readTenantContent,
   replayDeadJob,
   requestAdjustment,
+  resolveUnknownOutcome,
   revokeBreakGlassGrant,
   setFlag,
   setTenantStatus,
@@ -203,7 +206,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   clock = new Date('2026-12-03T10:00:00Z');
-  for (const c of Object.values(conn.collections)) await c.deleteMany({});
+  await clearCollections(conn);
   await seedSyntheticPricing(billing, {
     actor: { kind: 'system', job: 'seed' },
     correlationId: 't',
@@ -1639,4 +1642,278 @@ describe('6a owner two-factor recovery (AUTH-012, D-059)', () => {
     expect(await code(request('y@example.test'))).toBe('NOT_FOUND'); // fifth miss
     expect(await code(request('z@example.test'))).toBe('RATE_LIMITED'); // sixth: limit
   });
+});
+
+describe('6c uncertain sends: escalation and admin decision (CR-009, D-070)', () => {
+  /** Real replies whose sends ended with no provider answer (never dispatched in the test). */
+  async function uncertainReplies(
+    owner: string,
+    org: Types.ObjectId,
+    ids: { wabaId: string; phoneNumberId: string },
+    phones: string[],
+  ) {
+    for (const p of phones) await inbound(ids, p, 'hi'); // inbound drains the queue first
+    const out: { messageId: Types.ObjectId; reservationId: Types.ObjectId; pricePaise: bigint }[] =
+      [];
+    for (const p of phones) {
+      const conv = (await as(owner, org, () => listConversations(deps, {}))).conversations.find(
+        (c) => c.contactLabel.endsWith(p.slice(-4)),
+      )!;
+      const r = await as(owner, org, () =>
+        sendReply(deps, { conversationId: conv.id, text: 'Hello', clientRequestKey: key() }),
+      );
+      const messageId = new Types.ObjectId(r.messageId);
+      const m = (await sys(org, () =>
+        deps.c.campaigns.Message.findOne({ _id: messageId, organizationId: org }).lean(),
+      ))!;
+      // The provider call timed out: unknown outcome, line waits for reconciliation.
+      await deps.c.campaigns.Message.collection.updateOne(
+        { _id: messageId },
+        { $set: { status: 'unknown', 'dispatch.attemptAt': clock } },
+      );
+      const reservationId = m.billing!.reservationId!;
+      await runWithContext(systemTenantContext('test-send', org, 't'), () =>
+        applyLineOutcome(billing, org, reservationId, { kind: 'pending_reconciliation' }),
+      );
+      const res = await sys(org, () =>
+        billingModels().Reservation.findOne({ _id: reservationId, organizationId: org }).lean(),
+      );
+      out.push({ messageId, reservationId, pricePaise: big(res!.line!.amountPaise) });
+    }
+    await outbox.deleteMany({ type: trustedIn(['inbox.send', 'messages.send_single']) as never });
+    return out;
+  }
+  const billingModels = () => billing.billing;
+  const caseFor = async (reservationId: Types.ObjectId) =>
+    (await asAdmin(() => listCases(adm, { kind: 'unknown_outcome_escalated' }))).find(
+      (c) => c.refs.reservationId === reservationId.toString(),
+    );
+  const msgOf = (org: Types.ObjectId, id: Types.ObjectId) =>
+    sys(org, () => deps.c.campaigns.Message.findOne({ _id: id, organizationId: org }).lean());
+
+  it('the window ending never releases funds; an admin releases or charges once, audited', async () => {
+    const { org, ids } = await readyOrg('u1');
+    const start = await wallet(org);
+    const [a, b] = await uncertainReplies('u1', org, ids, ['919876543601', '919876543602']);
+    const held = await wallet(org);
+    expect(held.reserved).toBe(start.reserved + a!.pricePaise + b!.pricePaise);
+
+    // Not due yet: nothing happens. After the 72 h window: escalated, funds still held.
+    expect(await expireReservationLines(billing)).toEqual({ released: 0, escalated: 0 });
+    clock = new Date(clock.getTime() + 73 * 3600_000);
+    expect(await expireReservationLines(billing)).toEqual({ released: 0, escalated: 2 });
+    expect(await expireReservationLines(billing)).toEqual({ released: 0, escalated: 0 });
+    expect(await wallet(org)).toEqual(held);
+    const ca = (await caseFor(a!.reservationId))!;
+    const cb = (await caseFor(b!.reservationId))!;
+    expect(ca.status).toBe('open');
+
+    // 6c-F1: a note cannot close the case while the amount is held.
+    expect(
+      await code(
+        asAdmin(() => updateCase(adm, { caseId: ca.id, text: 'Looks fine to me', resolve: true })),
+      ),
+    ).toBe('CONFLICT');
+    // Validation and re-authentication.
+    expect(
+      await code(
+        asAdmin(() =>
+          resolveUnknownOutcome(adm, { caseId: ca.id, decision: 'release', reason: 'short' }),
+        ),
+      ),
+    ).toBe('VALIDATION_FAILED');
+    expect(
+      await code(
+        asAdmin(
+          () =>
+            resolveUnknownOutcome(adm, {
+              caseId: ca.id,
+              decision: 'release',
+              reason: 'No record in WhatsApp Manager for that day',
+            }),
+          'adm1',
+          { reauth: false },
+        ),
+      ),
+    ).toBe('REAUTH_REQUIRED');
+
+    // Release: the held amount returns to available; the message is "not confirmed".
+    await asAdmin(() =>
+      resolveUnknownOutcome(adm, {
+        caseId: ca.id,
+        decision: 'release',
+        reason: 'No record in WhatsApp Manager for that day',
+      }),
+    );
+    const afterRelease = await wallet(org);
+    expect(afterRelease.reserved).toBe(held.reserved - a!.pricePaise);
+    expect(afterRelease.available).toBe(held.available + a!.pricePaise);
+    const ma = (await msgOf(org, a!.messageId))!;
+    expect(ma.status).toBe('failed_unreconciled');
+    expect(ma.billing!.settlementState).toBe('released');
+    // Charge: settled at the snapshot price from the held amount (available unchanged).
+    await asAdmin(() =>
+      resolveUnknownOutcome(adm, {
+        caseId: cb.id,
+        decision: 'charge',
+        reason: 'Meta billing report lists the message as delivered',
+      }),
+    );
+    const afterCharge = await wallet(org);
+    expect(afterCharge.reserved).toBe(start.reserved);
+    expect(afterCharge.available).toBe(afterRelease.available);
+    const mb = (await msgOf(org, b!.messageId))!;
+    expect(mb.billing).toMatchObject({ settlementState: 'settled', billable: true });
+    expect(big(mb.billing!.chargedPaise)).toBe(b!.pricePaise);
+    // Each case is decided once.
+    expect(
+      await code(
+        asAdmin(() =>
+          resolveUnknownOutcome(adm, {
+            caseId: cb.id,
+            decision: 'release',
+            reason: 'Trying to decide a second time',
+          }),
+        ),
+      ),
+    ).toBe('CONFLICT');
+    // Two admins deciding at once: exactly one wins.
+    const resolved = await asAdmin(() =>
+      listCases(adm, { status: 'resolved', kind: 'unknown_outcome_escalated' }),
+    );
+    expect(resolved.map((c) => c.id)).toEqual(expect.arrayContaining([ca.id, cb.id]));
+    expect(
+      await core.PlatformAuditLog.countDocuments({
+        organizationId: org,
+        action: trusted({
+          $in: ['billing.unknown_outcome_released', 'billing.unknown_outcome_charged'],
+        }) as never,
+      }),
+    ).toBe(2);
+  });
+
+  it('simultaneous decisions on one case: exactly one applies', async () => {
+    const { org, ids } = await readyOrg('u4');
+    const [a] = await uncertainReplies('u4', org, ids, ['919876543611']);
+    const held = await wallet(org);
+    clock = new Date(clock.getTime() + 73 * 3600_000);
+    await expireReservationLines(billing);
+    const c = (await caseFor(a!.reservationId))!;
+    const results = await Promise.allSettled(
+      (['release', 'charge', 'release'] as const).map((decision) =>
+        asAdmin(() =>
+          resolveUnknownOutcome(adm, {
+            caseId: c.id,
+            decision,
+            reason: 'Concurrent decision test evidence',
+          }),
+        ),
+      ),
+    );
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const after = await wallet(org);
+    expect(after.reserved).toBe(held.reserved - a!.pricePaise);
+    expect(after.available + after.reserved).toBeLessThanOrEqual(held.available + held.reserved);
+  });
+
+  it('a late provider status still settles an escalated line and closes its case', async () => {
+    const { org, ids } = await readyOrg('u2');
+    const [r] = await uncertainReplies('u2', org, ids, ['919876543621']);
+    clock = new Date(clock.getTime() + 73 * 3600_000);
+    await expireReservationLines(billing);
+    const c = (await caseFor(r!.reservationId))!;
+    await runWithContext(systemTenantContext('webhook', org, 't'), () =>
+      applyLineOutcome(billing, org, r!.reservationId, {
+        kind: 'settle',
+        messageId: r!.messageId.toString(),
+      }),
+    );
+    const closed = (
+      await asAdmin(() => listCases(adm, { status: 'resolved', kind: 'unknown_outcome_escalated' }))
+    ).find((x) => x.id === c.id);
+    expect(closed?.notes[0]?.text).toMatch(/Closed automatically/);
+    expect(
+      await code(
+        asAdmin(() =>
+          resolveUnknownOutcome(adm, {
+            caseId: c.id,
+            decision: 'release',
+            reason: 'Evidence says it was not sent',
+          }),
+        ),
+      ),
+    ).toBe('CONFLICT');
+  });
+
+  it.each(['release', 'charge'] as const)(
+    'campaign lines: an unknown send is escalated at window end and decided by an admin (%s)',
+    async (decision) => {
+      const owner = decision === 'release' ? 'u3' : 'u5';
+      const { org, templateId } = await readyOrg(owner);
+      await optedIn(owner, org, '+919876540408'); // mock: ambiguous (timeout after send)
+      const numberId = await numberIdOf(org);
+      const { id: campaignId } = await as(owner, org, () =>
+        createCampaign(deps.c, {
+          name: 'Uncertain',
+          numberId,
+          templateId,
+          audience: { tags: ['vip'] },
+          variableMapping: [{ source: 'name', fallback: 'there' }],
+        }),
+      );
+      // Meta never answers: the mock's status webhooks are held back for 30 days, then dropped.
+      const saved = deps.c.mockStatusDelayMs;
+      deps.c.mockStatusDelayMs = 30 * 24 * 3600_000;
+      try {
+        await as(owner, org, () => launchCampaign(deps.c, campaignId, { mode: 'now' }));
+        await drain();
+      } finally {
+        if (saved === undefined) delete deps.c.mockStatusDelayMs;
+        else deps.c.mockStatusDelayMs = saved;
+      }
+      await outbox.deleteMany({ type: 'mock.meta_webhook' });
+      const rec = await sys(org, () =>
+        deps.c.campaigns.CampaignRecipient.findOne({ organizationId: org }).lean(),
+      );
+      expect(rec!.line.status).toBe('pending_reconciliation');
+      const held = await wallet(org);
+      clock = new Date(clock.getTime() + 73 * 3600_000);
+      await runCampaignMaintenance(deps.c);
+      await runCampaignMaintenance(deps.c);
+      const after = await sys(org, () =>
+        deps.c.campaigns.CampaignRecipient.findOne({ _id: rec!._id, organizationId: org }).lean(),
+      );
+      expect(after!.line.status).toBe('pending_reconciliation');
+      expect(after!.line.escalatedAt).toBeInstanceOf(Date);
+      expect(await wallet(org)).toEqual(held);
+      const cases = (
+        await asAdmin(() => listCases(adm, { kind: 'unknown_outcome_escalated' }))
+      ).filter((c) => c.refs.recipientId === rec!._id.toString());
+      expect(cases).toHaveLength(1);
+      expect((await as(owner, org, () => getCampaign(deps.c, campaignId))).status).not.toBe(
+        'financially_closed',
+      );
+      await asAdmin(() =>
+        resolveUnknownOutcome(adm, {
+          caseId: cases[0]!.id,
+          decision,
+          reason: 'Checked Meta records after a full search',
+        }),
+      );
+      const after2 = await wallet(org);
+      expect(after2.reserved).toBe(held.reserved - big(rec!.line.amountPaise));
+      expect(after2.available).toBe(
+        decision === 'release' ? held.available + big(rec!.line.amountPaise) : held.available,
+      );
+      const msg = await sys(org, () =>
+        deps.c.campaigns.Message.findOne({ _id: rec!.messageId!, organizationId: org }).lean(),
+      );
+      if (decision === 'release') expect(msg!.status).toBe('failed_unreconciled');
+      else expect(msg!.billing).toMatchObject({ settlementState: 'settled', billable: true });
+      await drain();
+      expect((await as(owner, org, () => getCampaign(deps.c, campaignId))).status).toBe(
+        'financially_closed',
+      );
+    },
+  );
 });

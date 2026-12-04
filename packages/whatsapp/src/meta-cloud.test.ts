@@ -476,7 +476,7 @@ describe('meta-cloud adapter: media (mocked HTTP)', () => {
   it('downloads via the media URL with the token, verifying host, size and checksum', async () => {
     const { p, calls } = harness([info(), new Response(file, { status: 200 })]);
     const r = await p.downloadMedia(acc, '777', 1024);
-    expect(r).toEqual({ data: file, mime: 'application/pdf' });
+    expect(r).toEqual({ data: file, mime: 'application/pdf', providerChecksum: 'verified' });
     expect(calls[0]!.url.toString()).toBe(
       'https://graph.facebook.com/v23.0/777?phone_number_id=106540352242922',
     );
@@ -524,6 +524,22 @@ describe('meta-cloud adapter: media (mocked HTTP)', () => {
       new Response(Buffer.from('other bytes!!!!!!'), { status: 200 }),
     ]);
     await expect(tampered.p.downloadMedia(acc, '777', 1024)).rejects.toThrow(/checksum/);
+  });
+
+  it('D-070: a missing checksum is reported as absent, never as verified', async () => {
+    const { p } = harness([
+      json(200, {
+        messaging_product: 'whatsapp',
+        url: 'https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=2',
+        mime_type: 'application/pdf',
+        file_size: file.length,
+        id: '778',
+      }),
+      new Response(file, { status: 200 }),
+    ]);
+    const r = await p.downloadMedia(acc, '778', 1024);
+    expect(r.providerChecksum).toBe('absent');
+    expect(r.data).toEqual(file);
   });
 });
 

@@ -65,6 +65,8 @@ The first two need nothing from you. The others start when you have supplied wha
 - **Live-mode guard:** the adapter refuses to start unless `WHATSAPP_PROVIDER=meta`, `LIVE_SENDING_ENABLED=true` and an allow-list of recipient numbers are all set. The allow-list check is new, for the sandbox phase.
 
 ### 6c: Cloud database and Redis (needs `MONGODB_URI`, `REDIS_URL`)
+
+> **Re-scoped 04-12-2026 (D-074, ADR-015): no Redis.** 6c verifies MongoDB Atlas only; the outbox is the job queue, and shared limits and realtime use MongoDB. The Upstash items below are cancelled and kept for the record.
 - **Atlas Free:**
   - run the integration suite and a smoke test against Atlas;
   - prove transactions and change streams there (D3/D4);

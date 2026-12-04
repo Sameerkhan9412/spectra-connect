@@ -1,6 +1,6 @@
 /** 5e integration tests: wallet, ledger, pricing, payments (mock), subscriptions, refunds, disputes. Synthetic data only. */
 import { createDbConnection } from '@spectra/database';
-import { startTestReplSet } from '@spectra/database/testing';
+import { clearCollections, startTestReplSet, testTimeout } from '@spectra/database/testing';
 import {
   MockPaymentsProvider,
   razorpayEventBody,
@@ -126,7 +126,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   clock = new Date('2026-12-03T10:00:00Z');
-  for (const c of Object.values(conn.collections)) await c.deleteMany({});
+  await clearCollections(conn);
 });
 
 const handlers = () => createJobHandlers({ wa: { contacts: {} } as never, tenancy, billing: deps });
@@ -471,56 +471,62 @@ describe('recharge (BILL-011/012, SM-005)', () => {
 });
 
 describe('outstanding rule, reservations and settlement (BR-001/029, BILL-013/014/016, SM-003)', () => {
-  it('50 parallel reservations never overdraw the wallet (BR-001)', async () => {
-    await seedPricing();
-    const org = await newOrg('own7');
-    // 5e-B13: ₹20 per message and ₹500 in the wallet → exactly 25 of the 50 parallel sends fit.
-    const { id } = await runWithContext(admin(), () =>
-      createPricingVersion(deps, {
-        scope: { kind: 'org', refId: org.toString() },
-        effectiveFrom: '2026-12-01T00:00:00Z',
-        rates: [
-          {
-            category: 'marketing',
-            market: 'IN',
-            sourceCurrency: 'INR',
-            sourceAmount: '20',
-            fxRate: '1',
-          },
-        ],
-        markup: { type: 'bps', bps: 0 },
-        synthetic: true,
-      }),
-    );
-    await runWithContext(admin(true, 'super-2'), () => verifyPricingVersion(deps, { id, ...NOW }));
-    await recharge('own7', org, 500);
-    const ctx = systemTenantContext('test-send', org, 't');
-    const before = await wallet(org);
-    const results = await Promise.allSettled(
-      Array.from({ length: 50 }, (_, i) =>
-        runWithContext(ctx, () =>
-          moneyTxn({ conn }, (s) =>
-            reserveSingleInTxn(deps, s, ctx, {
-              organizationId: org,
-              ref: { kind: 'test', id: String(i) },
+  it(
+    '50 parallel reservations never overdraw the wallet (BR-001)',
+    async () => {
+      await seedPricing();
+      const org = await newOrg('own7');
+      // 5e-B13: ₹20 per message and ₹500 in the wallet → exactly 25 of the 50 parallel sends fit.
+      const { id } = await runWithContext(admin(), () =>
+        createPricingVersion(deps, {
+          scope: { kind: 'org', refId: org.toString() },
+          effectiveFrom: '2026-12-01T00:00:00Z',
+          rates: [
+            {
               category: 'marketing',
               market: 'IN',
-              idempotencyKey: `p${i}`,
-            }),
+              sourceCurrency: 'INR',
+              sourceAmount: '20',
+              fxRate: '1',
+            },
+          ],
+          markup: { type: 'bps', bps: 0 },
+          synthetic: true,
+        }),
+      );
+      await runWithContext(admin(true, 'super-2'), () =>
+        verifyPricingVersion(deps, { id, ...NOW }),
+      );
+      await recharge('own7', org, 500);
+      const ctx = systemTenantContext('test-send', org, 't');
+      const before = await wallet(org);
+      const results = await Promise.allSettled(
+        Array.from({ length: 50 }, (_, i) =>
+          runWithContext(ctx, () =>
+            moneyTxn({ conn }, (s) =>
+              reserveSingleInTxn(deps, s, ctx, {
+                organizationId: org,
+                ref: { kind: 'test', id: String(i) },
+                category: 'marketing',
+                market: 'IN',
+                idempotencyKey: `p${i}`,
+              }),
+            ),
           ),
         ),
-      ),
-    );
-    const ok = results.filter((r) => r.status === 'fulfilled').length;
-    const after = await wallet(org);
-    expect(after.available >= 0n).toBe(true);
-    expect(BigInt(ok) * 2000n).toBe(before.available - after.available);
-    expect(ok).toBe(25);
-    expect(after.available).toBe(0n);
-    for (const r of results)
-      if (r.status === 'rejected') expect((r.reason as AppError).code).toBe('INSUFFICIENT_FUNDS');
-    expect(await reconcileWallet(deps, org, 't')).toEqual([]);
-  }, 60_000);
+      );
+      const ok = results.filter((r) => r.status === 'fulfilled').length;
+      const after = await wallet(org);
+      expect(after.available >= 0n).toBe(true);
+      expect(BigInt(ok) * 2000n).toBe(before.available - after.available);
+      expect(ok).toBe(25);
+      expect(after.available).toBe(0n);
+      for (const r of results)
+        if (r.status === 'rejected') expect((r.reason as AppError).code).toBe('INSUFFICIENT_FUNDS');
+      expect(await reconcileWallet(deps, org, 't')).toEqual([]);
+    },
+    testTimeout(60_000),
+  );
 
   it('release, settle (with provider category), late settle, reversal and the outstanding rule', async () => {
     await seedPricing();

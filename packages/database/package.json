@@ -12,7 +12,8 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "smoke:atlas": "tsx src/scripts/smoke-atlas.ts",
-    "dev:mongo": "tsx src/scripts/dev-mongo.ts"
+    "dev:mongo": "tsx src/scripts/dev-mongo.ts",
+    "latency": "tsx src/scripts/latency.ts"
   },
   "dependencies": {
     "mongoose": "^9.0.0"

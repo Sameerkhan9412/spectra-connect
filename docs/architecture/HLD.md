@@ -1,5 +1,7 @@
 # Spectra Connect — High-Level Design (HLD)
 
+> **Amended 04-12-2026 (D-074, ADR-015): no Redis in any environment.** The MongoDB outbox is the job queue, shared rate limits and stream caps are MongoDB documents with TTL expiry, and SSE streams poll MongoDB. Redis mentions below are historical and kept for traceability; the environment table reflects the change.
+
 | Field | Value |
 |---|---|
 | Version | 0.1 (Phase 2 draft for Gate 2) |
@@ -71,7 +73,7 @@ flowchart TB
   end
   SCAN[Scanner service<br/>ClamAV container, prod/staging]
   MDB[(MongoDB replica set<br/>Atlas)]
-  RDS[(Redis<br/>BullMQ, rate limits, pub/sub)]
+  RDS[(Superseded: Redis<br/>none since D-074, see ADR-015)]
   B --> UI & BFF & SSE
   API --> PUB
   ING --> MDB
@@ -176,10 +178,10 @@ docs/             requirements, architecture, decisions, reviews, testing
 
 | Environment | Web / worker | MongoDB | Redis | Media | WhatsApp | Payments | Email |
 |---|---|---|---|---|---|---|---|
-| Dev (this machine) | `pnpm dev` processes (no Docker) | Atlas M0 (replica set) | Cloud free tier (ADR-006) | Cloudinary free, dev folder prefix | Mock adapter | Razorpay test mode | Log/file sink |
-| CI | GitHub Actions runners | `mongodb-memory-server` replica set (in-memory, per job) | Redis service container on the Linux runner | Mock adapter | Mock | Mock | Sink |
-| Staging (later, approval needed) | Docker images on Linux host TBD | Atlas (tier TBD) | Managed Redis | Cloudinary (separate env) | Meta test number (approval) | Razorpay test | Provider test |
-| Production (later, PG-1…5) | Docker, ≥ 2 web + ≥ 2 worker replicas, scanner container | Atlas dedicated tier with backups (NFR-011) | Managed Redis, `noeviction`, persistence | Cloudinary paid tier + backup | Meta via partner path (PG-1) | Razorpay live (approval) | Provider |
+| Dev (this machine) | `pnpm dev` processes (no Docker) | Atlas M0 (replica set) | None (D-074) | Cloudinary free, dev folder prefix | Mock adapter | Razorpay test mode | Log/file sink |
+| CI | GitHub Actions runners | `mongodb-memory-server` replica set (in-memory, per job) | None (D-074) | Mock adapter | Mock | Mock | Sink |
+| Staging (later, approval needed) | Docker images on Linux host TBD | Atlas (tier TBD) | None (D-074) | Cloudinary (separate env) | Meta test number (approval) | Razorpay test | Provider test |
+| Production (later, PG-1…5) | Docker, ≥ 2 web + ≥ 2 worker replicas, scanner container | Atlas dedicated tier with backups (NFR-011) | None (D-074) | Cloudinary paid tier + backup | Meta via partner path (PG-1) | Razorpay live (approval) | Provider |
 
 Hosting choice and costs are deferred to Phase 9 (U-17); nothing is provisioned without approval.
 

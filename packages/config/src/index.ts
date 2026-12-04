@@ -3,6 +3,5 @@ export {
   ConfigError,
   billingSettings,
   whatsappSettings,
-  redisKeyPrefix,
   type ServerConfig,
 } from './env';

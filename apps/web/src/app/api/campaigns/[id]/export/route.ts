@@ -1,4 +1,4 @@
-import { campaignExportStream, runWithContext } from '@spectra/core';
+import { campaignExportStream, runWithContext, takeShared } from '@spectra/core';
 import { AppError } from '@spectra/shared-types';
 import { getRuntime } from '@/server/runtime';
 import { getRequestContext } from '@/server/session';
@@ -12,16 +12,20 @@ const STATUS: Partial<Record<string, number>> = {
   MFA_REQUIRED: 403,
 };
 
-/** 5i-S10: at most 10 exports per user per minute (per process until Redis rate limits). */
-const WINDOW_MS = 60_000;
-const LIMIT = 10;
-const recent = new Map<string, number[]>();
-function allow(userId: string, now: number) {
-  const list = (recent.get(userId) ?? []).filter((t) => now - t < WINDOW_MS);
-  if (list.length >= LIMIT) return false;
-  list.push(now);
-  recent.set(userId, list);
-  return true;
+/**
+ * 5i-S10 / SEC-004 (6c-S08): at most 10 exports per user per minute and 10 per organization per
+ * hour, shared by all web processes (MongoDB counters, ADR-015).
+ */
+async function allow(
+  rt: Awaited<ReturnType<typeof getRuntime>>,
+  userId: string,
+  orgId: string,
+  now: Date,
+) {
+  const user = await takeShared(rt.limits, `export:u:${userId}`, 10, 60_000, now);
+  if (!user.allowed) return false;
+  const org = await takeShared(rt.limits, `export:o:${orgId}`, 10, 3_600_000, now);
+  return org.allowed;
 }
 
 /** REPORT-002: campaign report CSV (permissioned, tenant-scoped, audited, injection-safe). */
@@ -29,11 +33,12 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   const r = await getRequestContext();
   if (r.kind === 'anonymous') return new Response('Sign in required', { status: 401 });
   if (r.kind !== 'ready') return new Response('Not found', { status: 404 });
-  if (!allow(r.session.userId, Date.now())) {
-    return new Response('Too many exports. Try again in a minute.', { status: 429 });
+  const rt = await getRuntime();
+  const orgId = r.ctx.tenant?.organizationId.toString() ?? 'none';
+  if (!(await allow(rt, r.session.userId, orgId, new Date()))) {
+    return new Response('Too many exports. Try again later.', { status: 429 });
   }
   const { id } = await params;
-  const rt = await getRuntime();
   try {
     // Checks, lookup and audit run before the response starts; rows then stream (6a).
     const out = await runWithContext(r.ctx, () => campaignExportStream(rt.campaigns, id));

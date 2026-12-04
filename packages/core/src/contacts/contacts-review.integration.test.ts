@@ -1,6 +1,6 @@
 /** Regression tests for the independent 5c review (C5c-01…12). Synthetic data only. */
 import { createDbConnection } from '@spectra/database';
-import { startTestReplSet } from '@spectra/database/testing';
+import { clearCollections, startTestReplSet } from '@spectra/database/testing';
 import type { AppError } from '@spectra/shared-types';
 import { Types, type Connection } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -59,7 +59,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  for (const c of Object.values(conn.collections)) await c.deleteMany({});
+  await clearCollections(conn);
 });
 
 const ctxFor = (userId: string, tenant?: RequestContext['tenant']): RequestContext => ({

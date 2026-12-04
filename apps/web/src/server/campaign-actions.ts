@@ -11,13 +11,13 @@ import {
   resumeCampaign,
   runWithContext,
   submitForApproval,
+  takeShared,
   updateCampaign,
   type CampaignView,
   type Estimate,
 } from '@spectra/core';
 import { AppError } from '@spectra/shared-types';
 import { redirect } from 'next/navigation';
-import { createFixedWindowLimiter } from '@/lib/ip-rate-limit';
 import { getRuntime } from './runtime';
 import { getRequestContext } from './session';
 
@@ -55,11 +55,11 @@ const id = (v: unknown) => (typeof v === 'string' ? v : '');
 
 /**
  * 5f-S03: audience evaluation is expensive (up to 100,000 contacts); at most 10 estimates or
- * launches per user per minute in this process (shared limits arrive with Redis).
+ * launches per user per minute, shared by all web processes (6c, MongoDB counter, D-074).
  */
-const heavy = createFixedWindowLimiter(10, 60_000);
-function takeHeavy(userId: string) {
-  if (!heavy.take(userId)) {
+async function takeHeavy(rt: Awaited<ReturnType<typeof getRuntime>>, userId: string) {
+  const r = await takeShared(rt.limits, `heavy:${userId}`, 10, 60_000, new Date());
+  if (!r.allowed) {
     throw new AppError('RATE_LIMITED', 'Too many checks in a short time. Try again in a minute.');
   }
 }
@@ -87,7 +87,7 @@ export async function saveCampaignAction(campaignId: string, input: unknown) {
 export async function estimateAction(campaignId: string): Promise<Result<Estimate>> {
   return attempt(async () => {
     const { r, rt } = await ready();
-    takeHeavy(userOf(r.ctx));
+    await takeHeavy(rt, userOf(r.ctx));
     return runWithContext(r.ctx, () => estimateCampaign(rt.campaigns, id(campaignId)));
   });
 }
@@ -102,7 +102,7 @@ export async function campaignViewAction(campaignId: string): Promise<Result<Cam
 export async function launchAction(campaignId: string, mode: 'now' | 'schedule', at?: string) {
   return attempt(async () => {
     const { r, rt } = await ready();
-    takeHeavy(userOf(r.ctx));
+    await takeHeavy(rt, userOf(r.ctx));
     return runWithContext(r.ctx, () =>
       launchCampaign(rt.campaigns, id(campaignId), {
         mode: mode === 'schedule' ? 'schedule' : 'now',

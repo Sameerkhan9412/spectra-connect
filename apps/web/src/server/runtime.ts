@@ -7,6 +7,8 @@ import {
   createInboxDeps,
   registerAdminModels,
   registerNotificationModels,
+  registerRateLimitModels,
+  type RateLimitModels,
   queueAccountEmail,
   queueSealedEmail,
   type AdminDeps,
@@ -65,6 +67,8 @@ export interface Runtime {
   inbox: InboxDeps;
   media: MediaDeps;
   admin: AdminDeps;
+  /** Shared limits for all web processes (6c, D-074). */
+  limits: RateLimitModels;
   /** Mock storage (development and test only) for the mock upload route; null otherwise. */
   mockMedia: ReturnType<typeof createMediaAdapters>['mock'];
   /** GET handshake token for the webhook endpoint (WA-006). */
@@ -299,6 +303,7 @@ async function createRuntime(): Promise<Runtime> {
     storageMaxBytes: adapters.storageMaxBytes,
     log,
   });
+  const limits = registerRateLimitModels(conn);
   if (config.APP_ENV !== 'production') await conn.syncIndexes();
   await db.collection('session_state').createIndex({ sessionId: 1 }, { unique: true });
   // Development fixtures: the provisional R1 plan and clearly synthetic message prices (only
@@ -333,6 +338,7 @@ async function createRuntime(): Promise<Runtime> {
     media,
     mockMedia: adapters.mock,
     admin,
+    limits,
     webhookVerifyToken: secret(config, 'META_WEBHOOK_VERIFY_TOKEN'),
   };
 }

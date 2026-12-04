@@ -109,6 +109,8 @@ export interface RecipientLine {
   deadlineAt?: Date;
   settledPaise?: bigint;
   closedAt?: Date;
+  /** CR-009 (D-070): reconciliation window ended with no status; funds stay held for an admin decision. */
+  escalatedAt?: Date;
 }
 
 export interface CampaignRecipientDoc {
@@ -351,6 +353,7 @@ function recipientSchema() {
         deadlineAt: { type: Date },
         settledPaise: { type: Schema.Types.BigInt },
         closedAt: { type: Date },
+        escalatedAt: { type: Date },
       },
       version: { type: Number, required: true, default: 0 },
     },

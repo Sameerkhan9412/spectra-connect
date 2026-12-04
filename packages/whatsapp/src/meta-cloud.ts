@@ -5,6 +5,7 @@ import {
   ProviderMediaGoneError,
   TEMPLATE_CATEGORIES,
   type ButtonDef,
+  type DownloadedMedia,
   type ErrorClass,
   type InteractiveMessage,
   type MediaKind,
@@ -480,7 +481,7 @@ export class MetaCloudProvider implements WhatsAppProvider {
     acc: ProviderAccountRef,
     mediaId: string,
     maxBytes: number,
-  ): Promise<{ data: Buffer; mime: string }> {
+  ): Promise<DownloadedMedia> {
     const { token, phone } = this.creds(acc, 'download');
     if (!MEDIA_ID.test(mediaId)) throw new ProviderMediaGoneError();
     // The download URL expires after 5 minutes; on 404 fetch a fresh one once (M16).
@@ -512,9 +513,12 @@ export class MetaCloudProvider implements WhatsAppProvider {
       if (Number.isFinite(declared) && declared > maxBytes) throw new Error('media too large');
       const got = await this.fetchMedia(m.url, token, maxBytes);
       if (got === 'not_found') continue;
+      let providerChecksum: 'verified' | 'absent' = 'verified';
       if (typeof m.sha256 !== 'string' || m.sha256.length === 0) {
-        // 6b-S04: accepted (the file is still scanned and sniffed) but visible [VERIFY 6g].
+        // 6b-S04 / D-070: accepted for quarantine and scanning, never as proof of integrity; the
+        // stored file records the missing checksum [VERIFY 6g].
         this.log('warn', 'media without checksum', { op: 'download' });
+        providerChecksum = 'absent';
       } else {
         const hex = createHash('sha256').update(got).digest('hex');
         const b64 = createHash('sha256').update(got).digest('base64');
@@ -527,7 +531,7 @@ export class MetaCloudProvider implements WhatsAppProvider {
         /^[a-z]+\/[a-z0-9.+-]+$/.test(m.mime_type.split(';')[0]!.trim())
           ? m.mime_type.split(';')[0]!.trim()
           : 'application/octet-stream';
-      return { data: got, mime };
+      return { data: got, mime, providerChecksum };
     }
     throw new ProviderMediaGoneError();
   }

@@ -10,7 +10,6 @@
     "typecheck": "tsc -p tsconfig.json",
     "build": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "redis:check": "tsx src/scripts/redis-check.ts",
     "admin:grant": "tsx src/scripts/grant-admin.ts"
   },
   "dependencies": {
@@ -22,8 +21,6 @@
     "@spectra/logger": "workspace:*",
     "@spectra/payments": "workspace:*",
     "@spectra/whatsapp": "workspace:*",
-    "bullmq": "^6.0.0",
-    "ioredis": "^5.6.0",
     "mongoose": "^9.0.0"
   },
   "devDependencies": {

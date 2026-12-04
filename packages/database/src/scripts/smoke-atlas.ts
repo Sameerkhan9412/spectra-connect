@@ -91,24 +91,39 @@ async function main(): Promise<void> {
       `${roleText}${broad.length ? ' (broader than one database; accepted risk D-075)' : ''}`,
     );
 
-    // 3. A write to another database must be refused (Unauthorized, code 13)
-    const other = conn.useDb(`${t.dbName}_privcheck`, { useCache: false }).db;
-    try {
-      await other?.collection('probe').insertOne({ synthetic: true });
-      await other?.dropCollection('probe').catch(() => undefined);
+    // 3. A write to another database must be refused (Unauthorized, code 13).
+    // 6c-S04: skipped when the roles already show cross-database rights (nothing to learn, and
+    // nothing written elsewhere). Otherwise the probe uses a unique, newly created collection in
+    // a unique database name and removes only that collection.
+    if (roles.some((r) => /AnyDatabase$|^atlasAdmin$|^root$/.test(r.role))) {
       record(
         'least privilege (other database)',
         'warn',
-        'write to another database was allowed (probe removed; accepted risk D-075)',
+        'not probed: the roles already allow other databases (accepted risk D-075)',
       );
-    } catch (err) {
-      record(
-        'least privilege (other database)',
-        codeOf(err) === 13,
-        codeOf(err) === 13
-          ? 'refused (Unauthorized)'
-          : `unexpected error code ${codeOf(err) ?? '?'}`,
-      );
+    } else {
+      const probeDb = `spectra_privcheck_${stamp}`;
+      const probe = `probe_${stamp}`;
+      const other = conn.useDb(probeDb, { useCache: false }).db;
+      try {
+        const existing = await other?.listCollections({ name: probe }).toArray();
+        if (existing?.length) throw new Error('probe collection unexpectedly exists');
+        await other?.collection(probe).insertOne({ synthetic: true });
+        await other?.dropCollection(probe).catch(() => undefined);
+        record(
+          'least privilege (other database)',
+          'warn',
+          'write to another database was allowed (probe removed; accepted risk D-075)',
+        );
+      } catch (err) {
+        record(
+          'least privilege (other database)',
+          codeOf(err) === 13,
+          codeOf(err) === 13
+            ? 'refused (Unauthorized)'
+            : `unexpected error code ${codeOf(err) ?? '?'}`,
+        );
+      }
     }
 
     // 4. Transactions: commit and rollback

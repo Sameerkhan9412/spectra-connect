@@ -1,6 +1,6 @@
 /** 5f integration tests: campaigns end to end on the mock provider and mock payments. Synthetic data only. */
 import { createDbConnection } from '@spectra/database';
-import { startTestReplSet } from '@spectra/database/testing';
+import { clearCollections, startTestReplSet, testTimeout } from '@spectra/database/testing';
 import { MockPaymentsProvider } from '@spectra/payments';
 import type { AppError } from '@spectra/shared-types';
 import {
@@ -146,7 +146,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   clock = new Date('2026-12-03T10:00:00Z');
-  for (const c of Object.values(conn.collections)) await c.deleteMany({});
+  await clearCollections(conn);
   await seedSyntheticPricing(billing, {
     actor: { kind: 'system', job: 'seed' },
     correlationId: 't',
@@ -432,60 +432,64 @@ describe('campaign lifecycle (CAM-001…010, BILL-013/014, MSG-002)', () => {
     expect(await code(as('o2', unpaid.org, () => getCampaign(deps, c.id)))).toBe('NOT_FOUND');
   });
 
-  it('pause stops sending, resume continues; cancel releases every unsent line (CAM-008, BILL-015)', async () => {
-    const { org, numberId, templateId } = await readyOrg('o5', { rupees: 500 });
-    for (let i = 0; i < 60; i++)
-      await contact('o5', org, `+9198765${String(10000 + i)}`, {
-        name: `C${i}`,
-        scopes: ['utility'],
-      });
-    deps.batchSize = 20;
-    const a = await as('o5', org, () =>
-      createCampaign(deps, {
-        name: 'pausable',
-        numberId,
-        templateId,
-        audience: { tags: ['vip'] },
-        variableMapping: mapping,
-      }),
-    );
-    await as('o5', org, () => launchCampaign(deps, a.id, { mode: 'now' }));
-    await runOne(); // launch job only
-    expect((await as('o5', org, () => getCampaign(deps, a.id))).status).toBe('running');
-    await as('o5', org, () => pauseCampaign(deps, a.id));
-    await drain();
-    let v = await as('o5', org, () => getCampaign(deps, a.id));
-    expect(v).toMatchObject({ status: 'paused', pauseReason: 'paused_by_user' });
-    expect(v.report.states.queued).toBe(60);
-    await as('o5', org, () => resumeCampaign(deps, a.id));
-    await drain();
-    v = await as('o5', org, () => getCampaign(deps, a.id));
-    expect(v.status).toBe('financially_closed');
-    // +91 98765 10026 ends in 0026: the mock's undeliverable scenario.
-    expect(v.report.states).toMatchObject({ delivered: 59, failed: 1 });
+  it(
+    'pause stops sending, resume continues; cancel releases every unsent line (CAM-008, BILL-015)',
+    async () => {
+      const { org, numberId, templateId } = await readyOrg('o5', { rupees: 500 });
+      for (let i = 0; i < 60; i++)
+        await contact('o5', org, `+9198765${String(10000 + i)}`, {
+          name: `C${i}`,
+          scopes: ['utility'],
+        });
+      deps.batchSize = 20;
+      const a = await as('o5', org, () =>
+        createCampaign(deps, {
+          name: 'pausable',
+          numberId,
+          templateId,
+          audience: { tags: ['vip'] },
+          variableMapping: mapping,
+        }),
+      );
+      await as('o5', org, () => launchCampaign(deps, a.id, { mode: 'now' }));
+      await runOne(); // launch job only
+      expect((await as('o5', org, () => getCampaign(deps, a.id))).status).toBe('running');
+      await as('o5', org, () => pauseCampaign(deps, a.id));
+      await drain();
+      let v = await as('o5', org, () => getCampaign(deps, a.id));
+      expect(v).toMatchObject({ status: 'paused', pauseReason: 'paused_by_user' });
+      expect(v.report.states.queued).toBe(60);
+      await as('o5', org, () => resumeCampaign(deps, a.id));
+      await drain();
+      v = await as('o5', org, () => getCampaign(deps, a.id));
+      expect(v.status).toBe('financially_closed');
+      // +91 98765 10026 ends in 0026: the mock's undeliverable scenario.
+      expect(v.report.states).toMatchObject({ delivered: 59, failed: 1 });
 
-    const b = await as('o5', org, () =>
-      createCampaign(deps, {
-        name: 'cancel me',
-        numberId,
-        templateId,
-        audience: { tags: ['vip'] },
-        variableMapping: mapping,
-      }),
-    );
-    const before = await wallet(org);
-    await as('o5', org, () => launchCampaign(deps, b.id, { mode: 'now' }));
-    await runOne();
-    expect((await wallet(org)).reserved).toBe(1200n);
-    await as('o5', org, () => cancelCampaign(deps, b.id));
-    await drain();
-    v = await as('o5', org, () => getCampaign(deps, b.id));
-    expect(v.status).toBe('financially_closed');
-    expect(v.report.states.excluded).toBe(60);
-    expect(await wallet(org)).toMatchObject({ available: before.available, reserved: 0n });
-    expect(await reconcileWallet(billing, org, 't')).toEqual([]);
-    deps.batchSize = 50;
-  }, 120_000);
+      const b = await as('o5', org, () =>
+        createCampaign(deps, {
+          name: 'cancel me',
+          numberId,
+          templateId,
+          audience: { tags: ['vip'] },
+          variableMapping: mapping,
+        }),
+      );
+      const before = await wallet(org);
+      await as('o5', org, () => launchCampaign(deps, b.id, { mode: 'now' }));
+      await runOne();
+      expect((await wallet(org)).reserved).toBe(1200n);
+      await as('o5', org, () => cancelCampaign(deps, b.id));
+      await drain();
+      v = await as('o5', org, () => getCampaign(deps, b.id));
+      expect(v.status).toBe('financially_closed');
+      expect(v.report.states.excluded).toBe(60);
+      expect(await wallet(org)).toMatchObject({ available: before.available, reserved: 0n });
+      expect(await reconcileWallet(billing, org, 't')).toEqual([]);
+      deps.batchSize = 50;
+    },
+    testTimeout(120_000),
+  );
 
   it('scheduled start at its time, missed start after the lateness window (CAM-011, SM-001)', async () => {
     const { org, numberId, templateId } = await readyOrg('o6', { rupees: 500 });
@@ -646,56 +650,62 @@ describe('campaign lifecycle (CAM-001…010, BILL-013/014, MSG-002)', () => {
     expect((await as('o6p', org, () => getCampaign(deps, c.id))).status).not.toBe('paused');
   });
 
-  it('template category change pauses the campaign; resume re-prices and re-checks consent (TPL-008)', async () => {
-    const { org, numberId, templateId, ids } = await readyOrg('o7', { rupees: 500 });
-    for (let i = 0; i < 30; i++) {
-      await contact('o7', org, `+9198765${String(20000 + i)}`, {
-        name: `C${i}`,
-        scopes: i < 10 ? ['utility', 'marketing'] : ['utility'],
-      });
-    }
-    deps.batchSize = 10;
-    const c = await as('o7', org, () =>
-      createCampaign(deps, {
-        name: 'reclassified',
-        numberId,
-        templateId,
-        audience: { tags: ['vip'] },
-        variableMapping: mapping,
-      }),
-    );
-    await as('o7', org, () => launchCampaign(deps, c.id, { mode: 'now' }));
-    await runOne(); // launch
-    expect((await wallet(org)).reserved).toBe(600n); // 30 × 20 paise
-    const tpl = await runWithContext(systemTenantContext('t', org, 't'), () =>
-      wa.Template.findOne({ organizationId: org }).lean(),
-    );
-    const body = Buffer.from(
-      JSON.stringify(
-        metaTemplateCategoryPayload({
-          wabaId: ids.wabaId,
-          providerTemplateId: tpl!.providerTemplateId!,
-          previous: 'utility',
-          next: 'marketing',
+  it(
+    'template category change pauses the campaign; resume re-prices and re-checks consent (TPL-008)',
+    async () => {
+      const { org, numberId, templateId, ids } = await readyOrg('o7', { rupees: 500 });
+      for (let i = 0; i < 30; i++) {
+        await contact('o7', org, `+9198765${String(20000 + i)}`, {
+          name: `C${i}`,
+          scopes: i < 10 ? ['utility', 'marketing'] : ['utility'],
+        });
+      }
+      deps.batchSize = 10;
+      const c = await as('o7', org, () =>
+        createCampaign(deps, {
+          name: 'reclassified',
+          numberId,
+          templateId,
+          audience: { tags: ['vip'] },
+          variableMapping: mapping,
         }),
-      ),
-    );
-    const ing = await ingestMetaWebhook(waDeps, body, signMetaBody(body, APP_SECRET));
-    // Process the category change before the first batch runs.
-    await processWebhookEvent(waDeps, (ing as { eventId: string }).eventId);
-    await drain();
-    let v = await as('o7', org, () => getCampaign(deps, c.id));
-    expect(v).toMatchObject({ status: 'paused', pauseReason: 'template_category_changed' });
-    expect(await as('o7', org, () => resumeCampaign(deps, c.id))).toEqual({ status: 'repricing' });
-    await drain();
-    v = await as('o7', org, () => getCampaign(deps, c.id));
-    expect(v.status).toBe('financially_closed');
-    // Only the 10 contacts with marketing consent were sent to, at the marketing price (100 paise).
-    expect(v.report.states).toMatchObject({ delivered: 10, excluded: 20 });
-    expect(await wallet(org)).toMatchObject({ available: 50_000n - 1000n, reserved: 0n });
-    expect(await reconcileWallet(billing, org, 't')).toEqual([]);
-    deps.batchSize = 50;
-  }, 120_000);
+      );
+      await as('o7', org, () => launchCampaign(deps, c.id, { mode: 'now' }));
+      await runOne(); // launch
+      expect((await wallet(org)).reserved).toBe(600n); // 30 × 20 paise
+      const tpl = await runWithContext(systemTenantContext('t', org, 't'), () =>
+        wa.Template.findOne({ organizationId: org }).lean(),
+      );
+      const body = Buffer.from(
+        JSON.stringify(
+          metaTemplateCategoryPayload({
+            wabaId: ids.wabaId,
+            providerTemplateId: tpl!.providerTemplateId!,
+            previous: 'utility',
+            next: 'marketing',
+          }),
+        ),
+      );
+      const ing = await ingestMetaWebhook(waDeps, body, signMetaBody(body, APP_SECRET));
+      // Process the category change before the first batch runs.
+      await processWebhookEvent(waDeps, (ing as { eventId: string }).eventId);
+      await drain();
+      let v = await as('o7', org, () => getCampaign(deps, c.id));
+      expect(v).toMatchObject({ status: 'paused', pauseReason: 'template_category_changed' });
+      expect(await as('o7', org, () => resumeCampaign(deps, c.id))).toEqual({
+        status: 'repricing',
+      });
+      await drain();
+      v = await as('o7', org, () => getCampaign(deps, c.id));
+      expect(v.status).toBe('financially_closed');
+      // Only the 10 contacts with marketing consent were sent to, at the marketing price (100 paise).
+      expect(v.report.states).toMatchObject({ delivered: 10, excluded: 20 });
+      expect(await wallet(org)).toMatchObject({ available: 50_000n - 1000n, reserved: 0n });
+      expect(await reconcileWallet(billing, org, 't')).toEqual([]);
+      deps.batchSize = 50;
+    },
+    testTimeout(120_000),
+  );
 
   it("a status webhook for another organization's message is parked, never applied (WA-008)", async () => {
     const a = await readyOrg('o8', { rupees: 500 });

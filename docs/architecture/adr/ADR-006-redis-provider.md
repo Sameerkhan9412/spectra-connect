@@ -1,5 +1,7 @@
 # ADR-006: Redis provider for development
 
+> **Superseded (04-12-2026, D-074):** Redis is not used in any environment. See ADR-015.
+
 **Status:** Accepted (Gate 2, D-030: option 1) · **Date:** 02-12-2026 · **Requirements:** NFR-013, SEC-006, D-012; PROVIDER_FACTS Q1–Q3
 
 ## Context

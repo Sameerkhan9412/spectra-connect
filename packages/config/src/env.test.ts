@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ConfigError, loadServerConfig, redisKeyPrefix, whatsappSettings } from './env';
+import { ConfigError, loadServerConfig, whatsappSettings } from './env';
 
 describe('loadServerConfig', () => {
   it('uses safe defaults: mock adapters, live modes off', () => {
@@ -95,6 +95,20 @@ describe('loadServerConfig', () => {
     }
   });
 
+  it('6c-S02: application processes never point at a spectra_test database', () => {
+    const uri = (db: string) => ['mongodb+srv', '//cluster0.example.net/' + db].join(':');
+    expect(() => loadServerConfig({ MONGODB_URI: uri('spectra_test') })).toThrow(ConfigError);
+    expect(() =>
+      loadServerConfig({ MONGODB_URI: uri('spectra_test_x'), APP_ENV: 'staging' }),
+    ).toThrow(ConfigError);
+    expect(loadServerConfig({ MONGODB_URI: uri('spectra-saas') }).MONGODB_URI).toBe(
+      uri('spectra-saas'),
+    );
+    expect(
+      loadServerConfig({ MONGODB_URI: uri('spectra_test'), APP_ENV: 'test' }).MONGODB_URI,
+    ).toBe(uri('spectra_test'));
+  });
+
   it('rejects non-boolean flag values', () => {
     expect(() => loadServerConfig({ LIVE_SENDING_ENABLED: 'yes' })).toThrow(ConfigError);
   });
@@ -173,18 +187,5 @@ describe('loadServerConfig', () => {
 
   it('requires APP_ENV when NODE_ENV=production (5b R11)', () => {
     expect(() => loadServerConfig({ NODE_ENV: 'production' })).toThrow(/APP_ENV/);
-  });
-
-  it('D-073: Redis key prefix defaults per environment and must match APP_ENV', () => {
-    expect(redisKeyPrefix(loadServerConfig({}))).toBe('spectra-dev');
-    expect(redisKeyPrefix(loadServerConfig({ APP_ENV: 'test' }))).toBe('spectra-test');
-    expect(redisKeyPrefix(loadServerConfig({ REDIS_KEY_PREFIX: 'spectra-dev-alice' }))).toBe(
-      'spectra-dev-alice',
-    );
-    expect(() => loadServerConfig({ REDIS_KEY_PREFIX: 'spectra-test' })).toThrow(/spectra-dev/);
-    expect(() => loadServerConfig({ APP_ENV: 'test', REDIS_KEY_PREFIX: 'spectra-dev' })).toThrow(
-      ConfigError,
-    );
-    expect(() => loadServerConfig({ REDIS_KEY_PREFIX: 'bull' })).toThrow(ConfigError);
   });
 });

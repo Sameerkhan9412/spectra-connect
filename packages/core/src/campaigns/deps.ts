@@ -5,6 +5,7 @@ import type { ContactsDeps } from '../contacts/service';
 import type { OutboxModel } from '../jobs/outbox';
 import type { CoreModels } from '../models';
 import type { WhatsAppModels } from '../whatsapp/models';
+import type { RateLimitModels } from '../ratelimit/shared';
 import type { CampaignModels } from './models';
 
 export interface CampaignDeps {
@@ -18,6 +19,11 @@ export interface CampaignDeps {
   provider: WhatsAppProvider;
   providerName: 'mock' | 'meta-cloud';
   now: () => Date;
+  /**
+   * Shared limits (6c, D-074): the per-number send rate (WA-011) holds across all workers.
+   * Without it the rate is enforced per process only.
+   */
+  limits?: RateLimitModels;
   log?: BillingDeps['log'];
   /** Batch size of the runner (LLD §8, default 50). */
   batchSize?: number;

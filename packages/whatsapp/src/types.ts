@@ -190,7 +190,7 @@ export interface WhatsAppProvider {
     acc: ProviderAccountRef,
     mediaId: string,
     maxBytes: number,
-  ): Promise<{ data: Buffer; mime: string }>;
+  ): Promise<DownloadedMedia>;
   sendMedia(
     acc: ProviderAccountRef,
     to: string,
@@ -233,4 +233,16 @@ export class ProviderMediaGoneError extends Error {
     super('provider media is no longer available');
     this.name = 'ProviderMediaGoneError';
   }
+}
+
+/**
+ * A downloaded media file (MEDIA-008). `providerChecksum` says whether the provider supplied a
+ * checksum that matched the bytes (`verified`) or supplied none (`absent`, D-070: never proof of
+ * integrity; the file is quarantined, scanned and type-checked either way). Omitted by adapters
+ * whose provider has no checksum (mock).
+ */
+export interface DownloadedMedia {
+  data: Buffer;
+  mime: string;
+  providerChecksum?: 'verified' | 'absent';
 }

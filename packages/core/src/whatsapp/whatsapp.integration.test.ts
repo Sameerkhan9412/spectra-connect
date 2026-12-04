@@ -1,6 +1,6 @@
 /** 5d integration tests: WhatsApp mapping, webhooks, templates, outbox, queued import/export. Synthetic data only. */
 import { createDbConnection } from '@spectra/database';
-import { startTestReplSet } from '@spectra/database/testing';
+import { clearCollections, startTestReplSet } from '@spectra/database/testing';
 import type { AppError } from '@spectra/shared-types';
 import {
   metaInboundTextPayload,
@@ -109,7 +109,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   clock = new Date('2026-12-03T10:00:00Z');
-  for (const c of Object.values(conn.collections)) await c.deleteMany({});
+  await clearCollections(conn);
 });
 
 const handlers = () => createJobHandlers({ wa: deps, tenancy });

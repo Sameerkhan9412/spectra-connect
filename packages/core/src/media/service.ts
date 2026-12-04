@@ -979,7 +979,7 @@ export async function ingestInboundMedia(
       number.phoneNumberId,
     );
     const cap = Math.min(KIND_MAX_BYTES.document, deps.storageMaxBytes);
-    let file: { data: Buffer; mime: string };
+    let file: { data: Buffer; mime: string; providerChecksum?: 'verified' | 'absent' };
     try {
       file = await deps.provider.downloadMedia(accRef, msg.mediaId, cap);
     } catch (err) {
@@ -1030,7 +1030,13 @@ export async function ingestInboundMedia(
           uploadedBy: 'system:inbound',
           scan: { attempts: 0, nextAt: deps.now(), since: deps.now() },
           providerMedia: [],
-          source: { providerMediaId: msg.mediaId, messageId: msg._id, contactId: msg.contactId },
+          source: {
+            providerMediaId: msg.mediaId,
+            messageId: msg._id,
+            contactId: msg.contactId,
+            // D-070: recorded for audit only; the file is quarantined and scanned regardless.
+            ...(file.providerChecksum ? { providerChecksum: file.providerChecksum } : {}),
+          },
         })
       ).toObject();
     } catch (err) {

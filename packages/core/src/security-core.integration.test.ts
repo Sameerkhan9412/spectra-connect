@@ -1,5 +1,5 @@
 import { createDbConnection } from '@spectra/database';
-import { startTestReplSet } from '@spectra/database/testing';
+import { clearCollections, startTestReplSet } from '@spectra/database/testing';
 import type { AppError } from '@spectra/shared-types';
 import { Types, type Connection } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -51,7 +51,7 @@ afterAll(async () => {
 beforeEach(async () => {
   clock = new Date('2026-12-03T10:00:00Z');
   revoked.length = 0;
-  for (const m of Object.values(conn.collections)) await m.deleteMany({});
+  await clearCollections(conn);
 });
 
 const userCtx = (

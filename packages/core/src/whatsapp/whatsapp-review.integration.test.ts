@@ -1,6 +1,6 @@
 /** Regression tests for the independent 5d review (5d-01…14). Synthetic data only. */
 import { createDbConnection } from '@spectra/database';
-import { startTestReplSet } from '@spectra/database/testing';
+import { clearCollections, startTestReplSet } from '@spectra/database/testing';
 import {
   metaInboundTextPayload,
   MockWhatsAppProvider,
@@ -79,7 +79,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   clock = new Date('2026-12-03T10:00:00Z');
-  for (const c of Object.values(conn.collections)) await c.deleteMany({});
+  await clearCollections(conn);
 });
 
 async function drain() {

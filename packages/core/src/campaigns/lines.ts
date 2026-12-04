@@ -1,5 +1,6 @@
 import { Types, type ClientSession } from 'mongoose';
 import { AppError } from '@spectra/shared-types';
+import { resolveEscalationInTxn } from '../billing/cases';
 import { priceFromVersion } from '../billing/pricing';
 import { big, loadWallet, postItemsInTxn, type PostItem } from '../billing/wallet';
 import type { RequestContext } from '../context';
@@ -19,6 +20,8 @@ export interface LineClose {
   /** For settle: the message ID (key `settle:{messageId}`) and the provider category (BR-025). */
   messageId?: string;
   providerCategory?: string;
+  /** CR-009: closed by an admin decision (the decision resolves its own case). */
+  adminDecision?: boolean;
 }
 
 /** Closes lines (release or settle) and updates recipient lines, reservation counters and wallet. */
@@ -122,6 +125,14 @@ export async function closeLinesInTxn(
       { session },
     );
     if (res.modifiedCount !== 1) throw new AppError('CONFLICT', 'Recipient changed concurrently');
+    if (line.escalatedAt && !late && !c.adminDecision) {
+      await resolveEscalationInTxn(
+        deps.billing,
+        session,
+        r._id,
+        c.kind === 'release' ? 'released' : 'settled',
+      );
+    }
     closed++;
   }
   if (items.length) {

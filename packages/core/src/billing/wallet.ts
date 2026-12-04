@@ -60,6 +60,16 @@ export interface BillingDeps {
     messageId: string,
     wasUnknown: boolean,
   ) => Promise<void>;
+  /**
+   * 6c-F4 (D-070): called inside the expiry transaction for a held single-send line. Returns true
+   * (and marks the message `unknown`) when the send may have reached the provider, so the line is
+   * escalated instead of released.
+   */
+  markAttemptedUnknown?: (
+    session: ClientSession,
+    organizationId: Types.ObjectId,
+    messageId: string,
+  ) => Promise<boolean>;
   log?: {
     warn(obj: object, msg: string): void;
     info(obj: object, msg: string): void;

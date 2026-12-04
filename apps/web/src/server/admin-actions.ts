@@ -14,6 +14,7 @@ import {
   readTenantContent,
   replayDeadJob,
   requestAdjustment,
+  resolveUnknownOutcome,
   revokeBreakGlassGrant,
   runWithContext,
   setFlag,
@@ -132,6 +133,22 @@ export async function caseAction(_p: ActionResult | null, fd: FormData) {
       }),
     );
     return s(fd, 'resolve') === 'true' ? 'Case resolved.' : 'Note added.';
+  }, '/admin/cases');
+}
+
+/** CR-009 (D-070): an admin's evidence-based decision on an escalated unknown outcome. */
+export async function unknownOutcomeAction(_p: ActionResult | null, fd: FormData) {
+  return run(async () => {
+    const r = await admin((rt) =>
+      resolveUnknownOutcome(rt.admin, {
+        caseId: s(fd, 'caseId'),
+        decision: s(fd, 'decision'),
+        reason: s(fd, 'reason'),
+      }),
+    );
+    return r.decision === 'charge'
+      ? 'Charged at the snapshot price. Case resolved.'
+      : 'Held amount released. Case resolved.';
   }, '/admin/cases');
 }
 

@@ -1,6 +1,6 @@
 /** 5h integration tests: media uploads, scanning, delivery, inbound media, attachments, template header media. Synthetic data only. */
 import { createDbConnection } from '@spectra/database';
-import { startTestReplSet } from '@spectra/database/testing';
+import { clearCollections, startTestReplSet } from '@spectra/database/testing';
 import { MockPaymentsProvider } from '@spectra/payments';
 import type { AppError } from '@spectra/shared-types';
 import {
@@ -165,7 +165,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   clock = new Date('2026-12-03T10:00:00Z');
-  for (const c of Object.values(conn.collections)) await c.deleteMany({});
+  await clearCollections(conn);
   await seedSyntheticPricing(billing, {
     actor: { kind: 'system', job: 'seed' },
     correlationId: 't',
@@ -495,6 +495,54 @@ describe('media pipeline (MEDIA-001…012)', () => {
     expect(
       left.every((a) => a.status === 'deleted' && a.storageDeleted && a.originalName === 'file'),
     ).toBe(true);
+  });
+
+  it('D-070: media without a provider checksum is recorded as such and still quarantined first', async () => {
+    const { org, ids } = await readyOrg('m4c');
+    const provider = waDeps.provider;
+    const original = provider.downloadMedia.bind(provider);
+    const statuses: string[] = [];
+    provider.downloadMedia = async (...args) => ({
+      ...(await original(...args)),
+      providerChecksum: 'absent' as const,
+    });
+    try {
+      const p = metaInboundMediaPayload({
+        wabaId: ids.wabaId,
+        phoneNumberId: ids.phoneNumberId,
+        from: '919876543271',
+        id: 'wamid.C1',
+        mediaId: 'media.photo2',
+        kind: 'image',
+        caption: 'no checksum',
+        at: clock,
+      });
+      const b = Buffer.from(JSON.stringify(p));
+      await ingestMetaWebhook(waDeps, b, signMetaBody(b, APP_SECRET));
+      // Run only the download step first: the stored file must be quarantined, not available.
+      for (let i = 0; i < 60; i++) {
+        const a = await sys(org, () =>
+          media.media.MediaAsset.findOne({ organizationId: org, category: 'inbound' }).lean(),
+        );
+        if (a) {
+          statuses.push(a.status);
+          break;
+        }
+        const r = await runDueEvents(outbox, handlers(), () => clock, { limit: 1 });
+        if (r.ran === 0) break;
+      }
+      await drain();
+    } finally {
+      provider.downloadMedia = original;
+    }
+    expect(statuses[0]).toBe('quarantined');
+    const a = await sys(org, () =>
+      media.media.MediaAsset.findOne({ organizationId: org, category: 'inbound' }).lean(),
+    );
+    expect(a?.source?.providerChecksum).toBe('absent');
+    // Available only because the scan and content check passed, not because of the checksum.
+    expect(a?.status).toBe('available');
+    expect(a?.scan?.verdict).toBe('clean');
   });
 
   it('attachments are sent only once scanned and charged like replies; template header media is required, cached and protected', async () => {

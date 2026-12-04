@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   ProviderMediaGoneError,
+  type DownloadedMedia,
   type InteractiveMessage,
   type MediaKind,
   type NumberHealth,
@@ -155,7 +156,7 @@ export class MockWhatsAppProvider implements WhatsAppProvider {
     _acc: ProviderAccountRef,
     mediaId: string,
     maxBytes: number,
-  ): Promise<{ data: Buffer; mime: string }> {
+  ): Promise<DownloadedMedia> {
     const id = mediaId.toLowerCase();
     if (id.includes('gone')) return Promise.reject(new ProviderMediaGoneError());
     let out: { data: Buffer; mime: string };

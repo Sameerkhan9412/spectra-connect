@@ -134,6 +134,8 @@ export interface ReservationLine {
   deadlineAt: Date;
   settledPaise?: StoredMoney;
   messageId?: string;
+  /** CR-009 (D-070): reconciliation window ended with no status; funds stay held for an admin decision. */
+  escalatedAt?: Date;
 }
 export interface ReservationDoc {
   _id: Types.ObjectId;
@@ -520,6 +522,7 @@ function reservationSchema() {
             deadlineAt: { type: Date, required: true },
             settledPaise: { type: Schema.Types.BigInt },
             messageId: { type: String },
+            escalatedAt: { type: Date },
           },
           { _id: false, strict: 'throw' },
         ),

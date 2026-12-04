@@ -1,5 +1,7 @@
 # ADR-013: Transactional outbox in MongoDB with BullMQ delivery
 
+> **Amended (04-12-2026, D-074):** BullMQ delivery is superseded; the MongoDB outbox is itself the job queue. See ADR-015.
+
 **Status:** Accepted (Gate 2, D-031) · **Date:** 02-12-2026 · **Requirements:** MSG-004/005, NFR-013/014/015, FS-31/48/50/51
 
 ## Context

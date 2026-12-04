@@ -49,7 +49,13 @@ export interface MediaAssetDoc {
   /** Provider media IDs per number, valid 30 days (cached with a safety margin, MEDIA-007). */
   providerMedia: { numberId: Types.ObjectId; mediaId: string; expiresAt: Date }[];
   /** Inbound media (MEDIA-008): one asset per provider media ID. */
-  source?: { providerMediaId: string; messageId: Types.ObjectId; contactId?: Types.ObjectId };
+  source?: {
+    providerMediaId: string;
+    messageId: Types.ObjectId;
+    contactId?: Types.ObjectId;
+    /** D-070: whether the provider's checksum matched (`verified`) or was missing (`absent`). */
+    providerChecksum?: 'verified' | 'absent';
+  };
   /** Storage object removed (deletion is retried until it succeeds). */
   storageDeleted?: boolean;
   deletedAt?: Date;
@@ -108,6 +114,7 @@ function assetSchema() {
             providerMediaId: { type: String, required: true, maxlength: 128 },
             messageId: { type: Schema.Types.ObjectId, required: true },
             contactId: { type: Schema.Types.ObjectId },
+            providerChecksum: { type: String, enum: ['verified', 'absent'] },
           },
           { _id: false },
         ),

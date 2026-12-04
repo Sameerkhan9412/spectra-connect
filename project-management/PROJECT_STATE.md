@@ -4,8 +4,8 @@
 |---|---|
 | Project | Spectra Connect (repo name `spectra-connect`, Spectra Technologies) |
 | Execution mode | Phase-wise (approval required at every gate) |
-| Current phase | 6 — Integrations (D-053…D-063). 6a approved (D-064); 6b approved (D-070). **6c in progress (D-071, D-074 MongoDB only, D-075): Atlas checks pass; implementation and real-database testing under way** |
-| Next step | Owner follows `docs/runbooks/DEV_INFRASTRUCTURE_SETUP.md` and runs the two connection checks; then 6c integration work continues |
+| Current phase | 6 — Integrations (D-053…D-063). 6a approved (D-064); 6b approved (D-070). **6c complete (D-071, D-074 MongoDB only, D-075): awaiting owner approval before 6d** |
+| Next step | Owner reviews `project-management/PHASE6C_REPORT.md` and decides: approve 6c / authorize 6d; 6c-S09 (ticket reference or second approver for charge decisions); customer notice for held funds |
 | Last updated | 04-12-2026 |
 
 ## Stack baseline (D-020; final choices at Gate 2)
@@ -39,7 +39,10 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | `project-management/PHASE6_PLAN.md` | Phase 6 (integrations) plan: increments, decisions, owner inputs |
 | `docs/decisions/PHASE6_DECISIONS.md` | Phase 6 decisions D-053…D-063 (P6-1…P6-7, services, credentials, testing) |
 | `project-management/PHASE6A_REPORT.md` / `docs/reviews/PHASE6A_REVIEWS.md` | 6a checkpoint report and review record (6a-S01…S10, 6a-B01…B08, 6a-E01…E02) |
-| `docs/runbooks/DEV_INFRASTRUCTURE_SETUP.md` | 6c owner guide: Atlas M0 (non-AWS) and Upstash Redis setup, restricted users, network access, env files, connection checks |
+| `docs/runbooks/DEV_INFRASTRUCTURE_SETUP.md` | 6c owner guide: Atlas M0 (non-AWS) setup, network access, env files, connection checks (Redis sections cancelled by D-074) |
+| `docs/runbooks/UNCERTAIN_SENDS.md` | Uncertain message outcomes: escalation and admin release/charge procedure (D-070, CR-009) |
+| `docs/architecture/adr/ADR-015-mongodb-only-queues-and-limits.md` | MongoDB-only jobs, shared limits and realtime (D-074) |
+| `docs/reviews/PHASE6C_REVIEWS.md`, `project-management/PHASE6C_REPORT.md` | 6c review record and completion report |
 | `docs/runbooks/MFA_RECOVERY.md` | Owner two-factor recovery procedure and separate emergency procedure (provisional) |
 | `docs/architecture/PHASE6A_EVALUATIONS.md` | Email provider shortlist and malware scanner evaluation (research only) |
 | `project-management/PHASE5I_REPORT.md` / `docs/reviews/PHASE5I_REVIEWS.md` | 5i checkpoint report and review record |
@@ -87,6 +90,7 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | 04-12-2026 | 6c Redis provider | **Upstash approved** (D-073) subject to TLS and BullMQ checks; Google Cloud only; eviction off; separate dev/test key prefixes; no FLUSHALL/FLUSHDB; quotas monitored; workers stopped after tests; MongoDB authoritative. Waiting for owner-entered credentials and check output |
 | 04-12-2026 | Redis dropped | **No Redis anywhere** (D-074): MongoDB-only queues, rate limits and realtime; 6c re-scoped. Owner being guided through Atlas setup |
 | 04-12-2026 | Atlas connection | Owner's own connection string accepted (D-075, R48). Atlas M0 on GCP Mumbai, MongoDB 8.0. Both connection checks PASS (TLS, replica set, transactions, unique index, validation); least privilege WARN (accepted). 6c implementation started |
+| 04-12-2026 | Phase 6c | Completed: Atlas as the real database, MongoDB-only queues and shared limits (ADR-015), uncertain-send escalation and admin decisions (CR-009), media checksum record. Atlas run 200 passed / 0 failed / 1 skipped (outage test); local `pnpm verify` 346 passed; E2E 46/18 skipped; audit clean. Security and billing-integrity reviews: 1 High and 6 Medium fixed; R49, R50 added. **Awaiting approval** before 6d |
 
 ## Blocked / open
 - B2 / PG-1: partner-managed billing eligibility (production blocker)
@@ -105,9 +109,10 @@ Windows Server 2022 Eval, 16 GB RAM · Node 24.22.1, npm 12.2.1, corepack 0.36.0
 - Re-check of architecture fixes executed 02-12-2026 (15 fixed, 8 new findings → CR-004)
 - Independent UX review executed 02-12-2026 (16 findings, applied)
 - Independent architecture review executed 02-12-2026: verdict 'Ready for Gate 2 after fixes', 20 findings, all applied (`docs/reviews/PHASE2_ARCHITECTURE_REVIEW.md`)
+- Phase 6c (04-12-2026): `pnpm test:atlas` on the real Atlas M0 cluster: database 13, core 173 (+1 skipped: outage test, not run on the shared cluster), auth 14, all passed. `pnpm verify` PASS (346 tests), E2E 46 passed / 18 skipped, `pnpm audit` clean, traceability 284 requirements 0 errors. Atlas checks PASS (latency median 22 ms). See `project-management/PHASE6C_REPORT.md`
 - Phase 6b (04-12-2026): `pnpm verify` PASS (318 tests), E2E and audit: see `project-management/PHASE6B_REPORT.md`, traceability 284 requirements 0 errors. **Mocked HTTP only**; no request reached Meta
 - Phase 6a (03-12-2026): `pnpm verify` PASS (291 tests), E2E 46 passed / 18 skipped (two full runs), `pnpm audit` clean, traceability 0 errors. All mocked/local; no real external service used
 - Phase 4: `pnpm verify` PASS (39 tests), E2E 10/10 PASS, audit clean; Atlas/Redis checks NOT EXECUTED (no credentials); CI NOT EXECUTED (no remote). Details: `project-management/PHASE4_REPORT.md`
 
 ## Next action
-6c (D-071): the owner creates the free Atlas and Upstash resources and enters credentials in `.env.local` / `.env.integration.local` following `docs/runbooks/DEV_INFRASTRUCTURE_SETUP.md` (no credentials in the conversation). Then: connection checks, real-database and real-Redis integration suites, BullMQ outbox fan-out and Redis rate limits, reviews, report. Stop after 6c for approval. Live Meta verification remains 6g (separate approval).
+6c is complete and awaits owner approval (`project-management/PHASE6C_REPORT.md`). Do not start 6d without approval. Open owner questions: 6c-S09 (charge decisions: ticket reference or second approver), customer notice for held funds. Live Meta verification remains 6g (separate approval).

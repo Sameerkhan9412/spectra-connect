@@ -21,6 +21,7 @@ import { enqueue, PermanentJobError } from '../jobs/outbox';
 import { queueNotice } from '../notifications/service';
 import { exclusionFor, suppressedHashes } from './audience';
 import type { CampaignDeps } from './deps';
+import { paceShared } from '../ratelimit/shared';
 import { closeLinesInTxn, markPendingReconciliationInTxn, type LineClose } from './lines';
 import type { CampaignDoc, CampaignRecipientDoc, ExclusionReason, MessageDoc } from './models';
 import {
@@ -593,8 +594,12 @@ export async function runBatch(
     );
     const exclusions: { r: CampaignRecipientDoc; reason: ExclusionReason }[] = [];
     let lastStatusCheck = Date.now();
-    const minIntervalMs = 1000 / Math.max(1, number.throughputLimitMps); // WA-011 per-number rate (per process until Redis)
+    // WA-011 per-number rate: spaced within this process, and capped per second across all
+    // workers by a shared MongoDB counter (6c, D-074). Wall-clock time: limits are real time.
+    const minIntervalMs = 1000 / Math.max(1, number.throughputLimitMps);
+    const paceKey = `num:${number._id.toString()}`;
     let attempted = 0;
+    const batchStarted = Date.now();
     for (const r of claimed) {
       // CAM-008: a pause or cancel takes effect within the batch.
       if (Date.now() - lastStatusCheck > 2000) {
@@ -629,6 +634,28 @@ export async function runBatch(
       if (reason) {
         exclusions.push({ r, reason });
         continue;
+      }
+      if (deps.limits) {
+        const ok = await paceShared(
+          deps.limits,
+          paceKey,
+          number.throughputLimitMps,
+          () => new Date(),
+          (ms) => new Promise((res) => setTimeout(res, ms)),
+        );
+        // Budget not available within 30 s: stop this batch; its unsent rows go back to pending.
+        if (!ok) break;
+        // 6c-F7: after a wait, a pause or cancel made meanwhile wins, and the batch stays well
+        // inside its dispatch lease (unsent rows go back to pending below).
+        if (Date.now() - lastStatusCheck > 2000) {
+          lastStatusCheck = Date.now();
+          const s = await deps.campaigns.Campaign.findOne(
+            { _id: c._id, organizationId: c.organizationId },
+            { status: 1 },
+          ).lean();
+          if (s?.status !== 'running') break;
+        }
+        if (Date.now() - batchStarted > LEASE_MS / 2) break;
       }
       attempted++;
       const outcome = await sendOne(deps, c, r, lease, { template, number, acc, category }, ctx);
@@ -825,6 +852,40 @@ async function sendOne(
             { recipient: r, kind: 'release' },
           ]);
         }
+      });
+      return;
+    }
+    if (msg.status === 'queued' && !msg.providerMessageId) {
+      // 6c-F4 (MSG-005, D-070): attempted without a provider answer (a runner crashed after the
+      // call): the outcome is unknown. Never resend; the line waits for reconciliation.
+      await moneyTxn(deps.billing, async (session) => {
+        const moved = await deps.campaigns.CampaignRecipient.updateOne(
+          { _id: r._id, organizationId: org, dispatchLeaseId: lease },
+          {
+            $set: { state: 'submitted', messageId: msg._id },
+            $unset: { dispatchLeaseId: '', dispatchLeaseUntil: '' },
+            $inc: { version: 1 },
+          },
+          { session },
+        );
+        if (moved.modifiedCount !== 1) return;
+        await deps.campaigns.Message.updateOne(
+          { _id: msg._id, organizationId: org, status: 'queued' },
+          {
+            $set: { status: 'unknown' },
+            $push: { statusHistory: { status: 'unknown', at: now } },
+            $inc: { version: 1 },
+          },
+          { session },
+        );
+        await markPendingReconciliationInTxn(
+          deps,
+          session,
+          org,
+          c.reservationId!,
+          r,
+          new Date(now.getTime() + RECONCILIATION_WINDOW_MS),
+        );
       });
       return;
     }
@@ -1322,6 +1383,20 @@ export async function applyMessageStatusInTxn(
   } else if (next === 'failed' && bill.settlementState === 'none') {
     set['billing.settlementState'] = 'released';
     lineAction = 'release';
+  } else if (next === 'failed' && bill.settlementState === 'settled' && msg.status !== 'failed') {
+    // 6c-F2: Meta reports a failure for a message already charged (for example an admin charged
+    // an uncertain send on evidence). Never reversed automatically: a case asks for review.
+    await openCase(
+      deps.billing,
+      {
+        kind: 'failed_after_charge',
+        dedupKey: `failed_after_charge:${msg._id.toString()}`,
+        organizationId: org,
+        refs: { messageId: msg._id.toString() },
+        openedBy: 'billing-settlement',
+      },
+      session,
+    );
   }
   const updated = await deps.campaigns.Message.updateOne(
     { _id: msg._id, organizationId: org, version: msg.version },
@@ -1989,6 +2064,7 @@ export async function runCampaignMaintenance(deps: CampaignDeps) {
     deps.campaigns.CampaignRecipient.find({
       'line.status': trusted({ $in: ['held', 'pending_reconciliation'] }) as unknown as 'held',
       'line.deadlineAt': trusted({ $lte: now }),
+      'line.escalatedAt': trusted({ $exists: false }),
     })
       .setOptions({ crossTenant: 'line deadlines' })
       .limit(200)
@@ -2004,7 +2080,9 @@ export async function runCampaignMaintenance(deps: CampaignDeps) {
           { reservationId: 1 },
         ).lean();
         if (!c?.reservationId) return;
+        let outcome: 'released' | 'escalated' | null = null;
         await moneyTxn(deps.billing, async (session) => {
+          outcome = null;
           const fresh = await deps.campaigns.CampaignRecipient.findOne(
             { _id: r._id, organizationId: r.organizationId },
             null,
@@ -2017,24 +2095,81 @@ export async function runCampaignMaintenance(deps: CampaignDeps) {
             !['held', 'pending_reconciliation'].includes(fresh.line.status)
           )
             return;
-          const unknown = fresh.line.status === 'pending_reconciliation';
+          if (fresh.line.escalatedAt) return;
+          const msg = fresh.messageId
+            ? await deps.campaigns.Message.findOne(
+                { _id: fresh.messageId, organizationId: r.organizationId },
+                { status: 1, dispatch: 1, billing: 1 },
+                { session },
+              ).lean()
+            : null;
+          // 6c-F3: provider evidence already arrived (settlement queued): settlePending closes it.
+          if (msg?.billing?.settlementState === 'pending') return;
+          // 6c-F4 (D-070): a held line whose send may have reached Meta is uncertain, not expired.
+          const attempted =
+            !!msg &&
+            (msg.status === 'unknown' || (msg.status === 'queued' && !!msg.dispatch?.attemptAt));
+          if (fresh.line.status === 'held' && attempted) {
+            await markPendingReconciliationInTxn(
+              deps,
+              session,
+              r.organizationId,
+              c.reservationId!,
+              fresh,
+              now,
+            );
+            if (msg.status === 'queued') {
+              await deps.campaigns.Message.updateOne(
+                { _id: msg._id, organizationId: r.organizationId, status: 'queued' },
+                {
+                  $set: { status: 'unknown' },
+                  $push: { statusHistory: { status: 'unknown', at: now } },
+                  $inc: { version: 1 },
+                },
+                { session },
+              );
+            }
+          }
+          if (fresh.line.status === 'pending_reconciliation' || attempted) {
+            // CR-009 (D-070): an unknown outcome is never released because time passed. The
+            // funds stay held; a platform admin decides (release, or charge on evidence).
+            const u = await deps.campaigns.CampaignRecipient.updateOne(
+              {
+                _id: r._id,
+                organizationId: r.organizationId,
+                'line.status': 'pending_reconciliation',
+                'line.escalatedAt': trusted({ $exists: false }),
+              },
+              { $set: { 'line.escalatedAt': now } },
+              { session },
+            );
+            if (u.modifiedCount !== 1) return;
+            await openCase(
+              deps.billing,
+              {
+                kind: 'unknown_outcome_escalated',
+                dedupKey: `line_escalated:${r._id.toString()}`,
+                organizationId: r.organizationId,
+                refs: {
+                  recipientId: r._id.toString(),
+                  campaignId: r.campaignId.toString(),
+                  reservationId: c.reservationId!.toString(),
+                  ...(fresh.messageId ? { messageId: fresh.messageId.toString() } : {}),
+                },
+                openedBy: 'billing-deadlines',
+              },
+              session,
+            );
+            outcome = 'escalated';
+            return;
+          }
           await closeLinesInTxn(deps, session, ctx, r.organizationId, c.reservationId!, [
             { recipient: fresh, kind: 'release' },
           ]);
-          if (unknown && fresh.messageId) {
-            await deps.campaigns.Message.updateOne(
-              { _id: fresh.messageId, organizationId: r.organizationId, status: 'unknown' },
-              {
-                $set: { status: 'failed_unreconciled' },
-                $push: { statusHistory: { status: 'failed_unreconciled', at: now } },
-              },
-              { session },
-            );
-          }
           await openCase(
             deps.billing,
             {
-              kind: unknown ? 'unknown_outcome_expired' : 'delivery_wait_expired',
+              kind: 'delivery_wait_expired',
               dedupKey: `line_expired:${r._id.toString()}`,
               organizationId: r.organizationId,
               refs: { recipientId: r._id.toString(), campaignId: r.campaignId.toString() },
@@ -2042,9 +2177,12 @@ export async function runCampaignMaintenance(deps: CampaignDeps) {
             },
             session,
           );
+          outcome = 'released';
         });
-        out.released++;
-        await maybeFinanciallyClose(deps, r.organizationId, r.campaignId);
+        if (outcome === 'released') {
+          out.released++;
+          await maybeFinanciallyClose(deps, r.organizationId, r.campaignId);
+        }
       }),
     );
   }

@@ -8,7 +8,8 @@ const downloadDir = fileURLToPath(
 export default defineConfig({
   test: {
     env: { MONGOMS_DOWNLOAD_DIR: downloadDir },
-    testTimeout: 60_000,
+    // Atlas mode (6c): network round trips and free-tier throttling need longer limits.
+    testTimeout: process.env.SPECTRA_TEST_DB === 'atlas' ? 600_000 : 60_000,
     hookTimeout: 120_000,
     fileParallelism: false,
   },

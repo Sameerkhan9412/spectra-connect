@@ -1,6 +1,6 @@
 /** 5g integration tests: inbound messages, conversations, replies, templates, assignment, realtime. Synthetic data only. */
 import { createDbConnection } from '@spectra/database';
-import { startTestReplSet } from '@spectra/database/testing';
+import { clearCollections, startTestReplSet } from '@spectra/database/testing';
 import { MockPaymentsProvider } from '@spectra/payments';
 import type { AppError } from '@spectra/shared-types';
 import {
@@ -145,7 +145,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   clock = new Date('2026-12-03T10:00:00Z');
-  for (const c of Object.values(conn.collections)) await c.deleteMany({});
+  await clearCollections(conn);
   await seedSyntheticPricing(billing, {
     actor: { kind: 'system', job: 'seed' },
     correlationId: 't',
@@ -598,7 +598,7 @@ describe('5g review regressions', () => {
     ).toBe(1);
   });
 
-  it('5g-B05/B06: throttled sends release before dead-lettering; expired unknown sends end as not confirmed', async () => {
+  it('5g-B05/B06: throttled sends release before dead-lettering; expired unknown sends are escalated, funds held (CR-009)', async () => {
     const { org, ids } = await readyOrg('r2');
     await inbound(ids, '919876540429', 'hi'); // throttling scenario
     const id = (await as('r2', org, () => listConversations(deps, {}))).conversations[0]!.id;
@@ -642,15 +642,90 @@ describe('5g review regressions', () => {
         },
       },
     );
-    await expireReservationLines(billing);
+    const before = await wallet(org);
+    // CR-009 (D-070): the window ending never releases the funds; the line is escalated.
+    expect(await expireReservationLines(billing)).toEqual({ released: 0, escalated: 1 });
+    expect(await expireReservationLines(billing)).toEqual({ released: 0, escalated: 0 }); // once
     const m3 = (await sysq(org, () =>
       deps.c.campaigns.Message.findOne({
         _id: new Types.ObjectId(sent.messageId),
         organizationId: org,
       }).lean(),
     ))!;
-    expect(m3.status).toBe('failed_unreconciled');
-    expect(m3.billing!.settlementState).toBe('released');
+    expect(m3.status).toBe('unknown');
+    expect((await wallet(org)).reserved).toBe(before.reserved);
+    const line = await sysq(org, () =>
+      billingModels.Reservation.findOne({
+        _id: m2.billing!.reservationId!,
+        organizationId: org,
+      }).lean(),
+    );
+    expect(line?.line?.status).toBe('pending_reconciliation');
+    expect(line?.line?.escalatedAt).toBeInstanceOf(Date);
+    const cases = await billingModels.ReconciliationCase.collection
+      .find({ kind: 'unknown_outcome_escalated', organizationId: org })
+      .toArray();
+    expect(cases).toHaveLength(1);
+    expect(cases[0]?.status).toBe('open');
+
+    // 6c-F4: a held line whose send was attempted (no provider answer) is escalated, not
+    // released; one never attempted is released as before.
+    // Inbound first (it drains the queue); the replies below are never dispatched.
+    await inbound(ids, '919876543251', 'hi');
+    await inbound(ids, '919876543252', 'hi');
+    const sendTo = async (phone: string) => {
+      const cid = (await as('r2', org, () => listConversations(deps, {}))).conversations.find((c) =>
+        c.contactLabel.endsWith(phone.slice(-4)),
+      )!.id;
+      const r = await as('r2', org, () =>
+        sendReply(deps, { conversationId: cid, text: 'Hello', clientRequestKey: key() }),
+      );
+      return (await sysq(org, () =>
+        deps.c.campaigns.Message.findOne({
+          _id: new Types.ObjectId(r.messageId),
+          organizationId: org,
+        }).lean(),
+      ))!;
+    };
+    const tried = await sendTo('919876543251');
+    const never = await sendTo('919876543252');
+    // Both lines held and due; only `tried` reached the provider call.
+    for (const [m, attempted] of [
+      [tried, true],
+      [never, false],
+    ] as const) {
+      await deps.c.campaigns.Message.collection.updateOne(
+        { _id: m._id },
+        attempted
+          ? { $set: { status: 'queued', 'dispatch.attemptAt': clock } }
+          : { $set: { status: 'queued' }, $unset: { 'dispatch.attemptAt': '' } },
+      );
+      const line = await sysq(org, () =>
+        billingModels.Reservation.findOne({
+          _id: m.billing!.reservationId!,
+          organizationId: org,
+        }).lean(),
+      );
+      expect(line?.line?.status).toBe('held');
+      await billingModels.Reservation.collection.updateOne(
+        { _id: m.billing!.reservationId! },
+        { $set: { 'line.deadlineAt': new Date(clock.getTime() - 1000) } },
+      );
+    }
+    expect(await expireReservationLines(billing)).toEqual({ released: 1, escalated: 1 });
+    const t2 = (await sysq(org, () =>
+      deps.c.campaigns.Message.findOne({ _id: tried._id, organizationId: org }).lean(),
+    ))!;
+    expect(t2.status).toBe('unknown');
+    const tl = await sysq(org, () =>
+      billingModels.Reservation.findOne({
+        _id: tried.billing!.reservationId!,
+        organizationId: org,
+      }).lean(),
+    );
+    expect(tl?.line?.status).toBe('pending_reconciliation');
+    expect(tl?.line?.escalatedAt).toBeInstanceOf(Date);
+    expect(tl?.pendingReconciliationPaise).toBe(tl?.line?.amountPaise);
   });
 
   it('5g-S01: erasure removes inbox texts, notes, previews and the WhatsApp user ID', async () => {

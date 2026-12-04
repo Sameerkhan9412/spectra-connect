@@ -3,7 +3,7 @@
  * Synthetic data only.
  */
 import { createDbConnection } from '@spectra/database';
-import { startTestReplSet } from '@spectra/database/testing';
+import { clearCollections, startTestReplSet } from '@spectra/database/testing';
 import type { AppError } from '@spectra/shared-types';
 import { Types, type Connection } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -51,7 +51,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   onCrossTenantAccess(observer);
-  for (const c of Object.values(conn.collections)) await c.deleteMany({});
+  await clearCollections(conn);
 });
 
 const ctxFor = (

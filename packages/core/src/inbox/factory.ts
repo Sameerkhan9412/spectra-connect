@@ -33,6 +33,26 @@ export function createInboxDeps(
       { session },
     );
   };
+  c.billing.markAttemptedUnknown = async (session, org, messageId) => {
+    if (!Types.ObjectId.isValid(messageId)) return false;
+    const id = new Types.ObjectId(messageId);
+    const m = await c.campaigns.Message.findOne({ _id: id, organizationId: org }, null, {
+      session,
+    }).lean();
+    if (!m || (m.billing?.settlementState ?? 'none') !== 'none') return false;
+    if (m.status === 'unknown') return true;
+    if (m.status !== 'queued' || !m.dispatch?.attemptAt) return false;
+    const u = await c.campaigns.Message.updateOne(
+      { _id: id, organizationId: org, status: 'queued' },
+      {
+        $set: { status: 'unknown' },
+        $push: { statusHistory: { status: 'unknown', at: c.now() } },
+        $inc: { version: 1 },
+      },
+      { session },
+    );
+    return u.modifiedCount === 1;
+  };
   c.billing.onLineExpired = async (session, org, messageId, wasUnknown) => {
     if (!Types.ObjectId.isValid(messageId)) return;
     const id = new Types.ObjectId(messageId);

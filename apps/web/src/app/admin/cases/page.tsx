@@ -1,6 +1,6 @@
 import { listCases } from '@spectra/core';
-import { Card } from '@/components/ui';
-import { caseAction } from '@/server/admin-actions';
+import { Card, Select } from '@/components/ui';
+import { caseAction, unknownOutcomeAction } from '@/server/admin-actions';
 import { AdminForm, TextArea } from '../admin-form';
 import { adminRead, when } from '../data';
 
@@ -49,6 +49,26 @@ export default async function CasesPage({
               ))}
             </ul>
           )}
+          {c.status === 'open' && c.kind === 'unknown_outcome_escalated' && (
+            <div className="mt-3 rounded border border-border p-3">
+              <p className="text-sm">
+                Uncertain send: the amount is still held. Decide only on evidence from Meta&apos;s
+                records (runbook: Uncertain message outcomes). Never re-send from here.
+              </p>
+              <AdminForm
+                action={unknownOutcomeAction}
+                submitLabel="Record decision"
+                label={`Decide uncertain send ${c.id}`}
+              >
+                <input type="hidden" name="caseId" value={c.id} />
+                <Select id={`ud-${c.id}`} name="decision" label="Decision">
+                  <option value="release">Release the held amount (not sent or not billed)</option>
+                  <option value="charge">Charge (Meta shows delivered or billed)</option>
+                </Select>
+                <TextArea id={`ue-${c.id}`} name="reason" label="Evidence" required />
+              </AdminForm>
+            </div>
+          )}
           {c.status === 'open' && (
             <div className="mt-3 grid gap-4 md:grid-cols-2">
               <AdminForm
@@ -60,15 +80,17 @@ export default async function CasesPage({
                 <input type="hidden" name="caseId" value={c.id} />
                 <TextArea id={`n-${c.id}`} name="text" label="Note" required />
               </AdminForm>
-              <AdminForm
-                action={caseAction}
-                submitLabel="Resolve case"
-                label={`Resolve case ${c.id}`}
-              >
-                <input type="hidden" name="caseId" value={c.id} />
-                <input type="hidden" name="resolve" value="true" />
-                <TextArea id={`r-${c.id}`} name="text" label="How it was resolved" required />
-              </AdminForm>
+              {c.kind !== 'unknown_outcome_escalated' && (
+                <AdminForm
+                  action={caseAction}
+                  submitLabel="Resolve case"
+                  label={`Resolve case ${c.id}`}
+                >
+                  <input type="hidden" name="caseId" value={c.id} />
+                  <input type="hidden" name="resolve" value="true" />
+                  <TextArea id={`r-${c.id}`} name="text" label="How it was resolved" required />
+                </AdminForm>
+              )}
             </div>
           )}
         </Card>

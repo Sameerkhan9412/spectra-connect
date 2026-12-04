@@ -1,4 +1,4 @@
-import { startTestReplSet } from '@spectra/database/testing';
+import { startTestReplSet, testDbName } from '@spectra/database/testing';
 import { MongoClient, ObjectId, type Db } from 'mongodb';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createIdentityAdmin, markMfaReenrolled, mfaReenrolmentRequired } from './identity';
@@ -14,7 +14,7 @@ beforeAll(async () => {
   stop = rs.stop;
   client = new MongoClient(rs.uri);
   await client.connect();
-  db = client.db('auth_6a');
+  db = client.db(testDbName('auth_6a'));
 });
 
 afterAll(async () => {

@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { startTestReplSet } from '@spectra/database/testing';
+import { startTestReplSet, testDbName } from '@spectra/database/testing';
 import { MongoClient, ObjectId, type Db } from 'mongodb';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createAuth, type Auth } from './auth';
@@ -19,7 +19,7 @@ beforeAll(async () => {
   stop = rs.stop;
   client = new MongoClient(rs.uri);
   await client.connect();
-  db = client.db('auth_spike');
+  db = client.db(testDbName('auth_spike'));
   auth = createAuth({
     db,
     client,

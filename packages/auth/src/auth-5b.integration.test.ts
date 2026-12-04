@@ -1,4 +1,4 @@
-import { startTestReplSet } from '@spectra/database/testing';
+import { startTestReplSet, testDbName } from '@spectra/database/testing';
 import { APIError } from 'better-auth/api';
 import { MongoClient, type Db } from 'mongodb';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -25,7 +25,7 @@ beforeAll(async () => {
   stop = rs.stop;
   client = new MongoClient(rs.uri);
   await client.connect();
-  db = client.db('auth_5b');
+  db = client.db(testDbName('auth_5b'));
   auth = createAuth({
     db,
     client,

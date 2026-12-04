@@ -4,6 +4,7 @@ import type { BillingDeps } from '../billing/wallet';
 import type { CampaignDeps } from './deps';
 import { applyMessageStatusInTxn, pauseCampaignsForTemplateInTxn } from './engine';
 import { registerCampaignModels } from './models';
+import { registerRateLimitModels } from '../ratelimit/shared';
 import { signMetaBody } from '@spectra/whatsapp';
 
 /**
@@ -22,6 +23,7 @@ export function createCampaignDeps(wa: WhatsAppDeps, billing: BillingDeps): Camp
     provider: wa.provider,
     providerName: wa.providerName,
     now: wa.now,
+    limits: registerRateLimitModels(wa.conn),
     ...(billing.log ? { log: billing.log } : {}),
   };
   wa.hooks = {

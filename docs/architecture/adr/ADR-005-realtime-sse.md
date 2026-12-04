@@ -1,5 +1,7 @@
 # ADR-005: Realtime via Server-Sent Events + Redis pub/sub
 
+> **Amended (04-12-2026, D-074):** Redis pub/sub is superseded; SSE streams poll MongoDB. See ADR-015.
+
 **Status:** Accepted (Gate 2, D-031) · **Date:** 02-12-2026 · **Requirements:** INBOX-002, NFR-005, AUTH-007, U-15, A-12
 
 ## Context
