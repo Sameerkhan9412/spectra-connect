@@ -64,6 +64,13 @@ export function createAuth(opts: CreateAuthOptions) {
       if (state.delayMs > 0) await sleep(state.delayMs);
       return;
     }
+    if (ctx.path.startsWith('/two-factor/verify')) {
+      // 5i-S01: no "trusted device" cookies. Every sign-in proves the second factor, so a
+      // two-factor session is always backed by a code from this sign-in (admins rely on this).
+      return {
+        context: { body: { ...(ctx.body as Record<string, unknown>), trustDevice: false } },
+      };
+    }
     if (ctx.path === '/change-password') {
       // AUTH-007 / 5a F11: every password change revokes the user's other sessions.
       return {

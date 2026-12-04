@@ -18,6 +18,12 @@ const periodInput = z.strictObject({
   days: z.union([z.literal(7), z.literal(30), z.literal(90)]).default(30),
 });
 
+function parsePeriod(input: unknown) {
+  const r = periodInput.safeParse(input);
+  if (!r.success) throw new AppError('VALIDATION_FAILED', 'Choose 7, 30 or 90 days'); // 5i-S16
+  return r.data;
+}
+
 /** Status buckets shown to users. */
 const BUCKET: Record<string, string> = {
   queued: 'pending',
@@ -47,7 +53,7 @@ export async function overviewReport(deps: CampaignDeps, input: unknown = {}) {
   const { tenant } = assertCan(ctx, 'reports.view', {
     constraints: { inbox_metrics_only: () => true },
   });
-  const d = periodInput.parse(input);
+  const d = parsePeriod(input);
   const org = tenant.organizationId;
   const metricsOnly = tenant.role === 'support_agent';
   const rows = await deps.campaigns.Message.aggregate<{ _id: string; n: number; spend: unknown }>([
@@ -55,6 +61,8 @@ export async function overviewReport(deps: CampaignDeps, input: unknown = {}) {
       $match: {
         organizationId: org,
         direction: 'out',
+        // 5i-S08: support agents see conversation messages only (no campaign metrics).
+        ...(metricsOnly ? { 'origin.kind': trusted({ $in: ['inbox', 'single'] }) } : {}),
         createdAt: trusted({ $gte: since(deps, d.days) }),
       },
     },
@@ -64,7 +72,11 @@ export async function overviewReport(deps: CampaignDeps, input: unknown = {}) {
         n: { $sum: 1 },
         spend: {
           $sum: {
-            $cond: [{ $eq: ['$billing.settlementState', 'settled'] }, '$billing.pricePaise', 0],
+            $cond: [
+              { $eq: ['$billing.settlementState', 'settled'] },
+              { $ifNull: ['$billing.chargedPaise', 0] },
+              0,
+            ],
           },
         },
       },
@@ -105,7 +117,7 @@ export async function overviewReport(deps: CampaignDeps, input: unknown = {}) {
     sent: Object.values(counts).reduce((a, n) => a + n, 0),
     counts,
     received,
-    activeCampaigns,
+    activeCampaigns: metricsOnly ? null : activeCampaigns,
     money: metricsOnly
       ? null
       : {
@@ -125,7 +137,7 @@ export async function usageReport(deps: CampaignDeps, input: unknown = {}) {
   });
   if (tenant.role === 'support_agent')
     throw new AppError('FORBIDDEN', 'You do not have permission to do this');
-  const d = periodInput.parse(input);
+  const d = parsePeriod(input);
   const org = tenant.organizationId;
   const timezone = await orgTimezone(deps, org);
   const rows = await deps.campaigns.Message.aggregate<{
@@ -152,12 +164,20 @@ export async function usageReport(deps: CampaignDeps, input: unknown = {}) {
         messages: { $sum: 1 },
         settled: {
           $sum: {
-            $cond: [{ $eq: ['$billing.settlementState', 'settled'] }, '$billing.pricePaise', 0],
+            $cond: [
+              { $eq: ['$billing.settlementState', 'settled'] },
+              { $ifNull: ['$billing.chargedPaise', 0] },
+              0,
+            ],
           },
         },
         reserved: {
           $sum: {
-            $cond: [{ $eq: ['$billing.settlementState', 'none'] }, '$billing.pricePaise', 0],
+            $cond: [
+              { $in: ['$billing.settlementState', ['none', 'pending']] },
+              '$billing.pricePaise',
+              0,
+            ],
           },
         },
         released: { $sum: { $cond: [{ $eq: ['$billing.settlementState', 'released'] }, 1, 0] } },
@@ -203,9 +223,23 @@ export async function usageReport(deps: CampaignDeps, input: unknown = {}) {
 /** CSV cell, safe against formula injection (OWASP): risky leading characters are neutralised. */
 export function csvCell(v: string | number | null | undefined): string {
   let s = v === null || v === undefined ? '' : String(v);
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  // 5i-S09: the first visible character decides (leading spaces and control characters are
+  // skipped); full-width variants count too, and a leading control character is neutralised.
+  let i = 0;
+  while (i < s.length && (s.charCodeAt(i) <= 0x20 || /\s/.test(s.charAt(i)))) i++;
+  if (RISKY_LEAD.includes(s.charAt(i)) || (s.length > 0 && s.charCodeAt(0) < 0x20)) s = `'${s}`;
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
+
+/** Characters that make spreadsheet apps treat a cell as a formula (ASCII and full-width). */
+const RISKY_LEAD = [
+  '=',
+  '+',
+  '-',
+  '@',
+  '|',
+  ...String.fromCharCode(0xff1d, 0xff0b, 0xff0d, 0xff20),
+];
 
 function fmt(d: Date | undefined, timezone: string) {
   if (!d) return '';
@@ -225,8 +259,11 @@ function fmt(d: Date | undefined, timezone: string) {
 /** Lets spreadsheet apps detect UTF-8 (names in Indian scripts). */
 const UTF8_BOM = String.fromCharCode(0xfeff);
 
+/** 5i-S11: never more than the last 4 digits (plus a country prefix on long numbers). */
 const maskPhone = (p: string) =>
-  p.length > 6 ? `${p.slice(0, 3)}${'•'.repeat(p.length - 7)}${p.slice(-4)}` : p;
+  p.length >= 11
+    ? `${p.slice(0, 3)}${'•'.repeat(p.length - 7)}${p.slice(-4)}`
+    : `${'•'.repeat(Math.max(0, p.length - 4))}${p.slice(-4)}`;
 const rupees = (paise: bigint) => {
   const r = paise / 100n;
   const f = (paise % 100n).toString().padStart(2, '0');
@@ -305,7 +342,9 @@ export async function campaignExport(deps: CampaignDeps, campaignId: string) {
           status,
           r.exclusionReason ?? '',
           m?.error?.code ?? '',
-          m?.billing?.settlementState === 'settled' ? rupees(big(m.billing.pricePaise)) : '0.00',
+          m?.billing?.settlementState === 'settled'
+            ? rupees(big(m.billing.chargedPaise ?? 0n))
+            : '0.00',
           fmt(at('sent') ?? at('submitted'), timezone),
           fmt(at('delivered'), timezone),
         ]

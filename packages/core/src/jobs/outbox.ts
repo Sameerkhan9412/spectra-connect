@@ -19,6 +19,12 @@ export interface OutboxEventDoc {
   availableAt: Date;
   leaseUntil?: Date;
   attempts: number;
+  /**
+   * 5i-B01: operator replays of a dead event. Attempts are never reset, so handlers that guard on
+   * `attempts > 1` (an earlier try may have reached the provider) stay safe; each replay grants
+   * another `maxAttempts` tries.
+   */
+  replays?: number;
   lastError?: string;
   doneAt?: Date;
   createdAt: Date;
@@ -37,6 +43,7 @@ function outboxSchema() {
       availableAt: { type: Date, required: true },
       leaseUntil: { type: Date },
       attempts: { type: Number, required: true, default: 0 },
+      replays: { type: Number },
       lastError: { type: String, maxlength: 500 },
       doneAt: { type: Date },
     },
@@ -189,7 +196,8 @@ export async function runDueEvents(
     } catch (err) {
       clearInterval(heartbeat);
       failed++;
-      const dead = err instanceof PermanentJobError || ev.attempts >= maxAttempts;
+      const dead =
+        err instanceof PermanentJobError || ev.attempts >= maxAttempts * (1 + (ev.replays ?? 0));
       const message = safeErrorText(err);
       const backoff = Math.min(300_000, 1000 * 2 ** ev.attempts);
       await outbox.updateOne(

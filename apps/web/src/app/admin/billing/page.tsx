@@ -90,8 +90,23 @@ export default async function AdminBillingPage() {
                   <TextArea id={`ar-${a.id}`} name="reason" label="Reason" required />
                 </AdminForm>
               )}
-              {a.status === 'pending_approval' && !a.canDecide && (
-                <p className="text-xs text-muted-foreground">Waiting for another administrator.</p>
+              {a.canCancel && (
+                <AdminForm
+                  action={decideAdjustmentAction}
+                  submitLabel="Withdraw request"
+                  variant="secondary"
+                  label={`Withdraw adjustment ${a.id}`}
+                >
+                  <p className="text-xs text-muted-foreground">
+                    Waiting for another administrator.
+                  </p>
+                  <input type="hidden" name="adjustmentId" value={a.id} />
+                  <input type="hidden" name="decision" value="reject" />
+                  <TextArea id={`aw-${a.id}`} name="reason" label="Why withdraw" required />
+                </AdminForm>
+              )}
+              {a.decisionReason && (
+                <p className="text-xs text-muted-foreground">Decision reason: {a.decisionReason}</p>
               )}
             </li>
           ))}

@@ -197,6 +197,7 @@ export async function applyLineOutcomeInTxn(
       set['line.status'] = 'settled';
       set['line.settledPaise'] = p;
       set['line.messageId'] = outcome.messageId;
+      await deps.onLineSettled?.(session, organizationId, outcome.messageId, p);
       if (category !== line.category) set['line.category'] = category;
       set.settledLinePaise = big(r.settledLinePaise) + amount;
       set.returnedPaise = big(r.returnedPaise) + (amount > p ? amount - p : 0n);
@@ -268,6 +269,7 @@ export async function lateSettleInTxn(
     { $set: { 'line.settledPaise': p, 'line.messageId': messageId, version: r.version + 1 } },
     { session },
   );
+  await deps.onLineSettled?.(session, organizationId, messageId, p);
   return true;
 }
 

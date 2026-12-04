@@ -164,6 +164,8 @@ export interface MessageBilling {
   billable?: boolean;
   providerCategory?: string;
   settlementState: 'none' | 'pending' | 'settled' | 'released';
+  /** 5i-B04: the amount actually charged (BR-025 may differ from the reserved price). */
+  chargedPaise?: bigint;
   /** Single sends (inbox, MSG-009): their own reservation (BILL-029). */
   reservationId?: Types.ObjectId;
 }
@@ -428,6 +430,7 @@ function messageSchema() {
             pricePaise: { type: Schema.Types.BigInt, required: true },
             billable: { type: Boolean },
             providerCategory: { type: String },
+            chargedPaise: { type: Schema.Types.BigInt },
             settlementState: {
               type: String,
               enum: ['none', 'pending', 'settled', 'released'],

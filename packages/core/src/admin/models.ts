@@ -35,7 +35,8 @@ export interface FeatureFlagDoc {
   updatedAt: Date;
 }
 
-export const BREAK_GLASS_SCOPES = ['contacts', 'messages', 'media'] as const;
+/** Media is not offered until it has a reader (5i-S09). */
+export const BREAK_GLASS_SCOPES = ['contacts', 'messages'] as const;
 export type BreakGlassScope = (typeof BREAK_GLASS_SCOPES)[number];
 
 export interface BreakGlassGrantDoc {
@@ -57,9 +58,13 @@ export interface AdjustmentDoc {
   amountPaise: bigint;
   reason: string;
   ticketRef: string;
-  status: 'pending_approval' | 'applied' | 'rejected';
+  status: 'pending_approval' | 'applied' | 'rejected' | 'cancelled';
   requestedBy: string;
+  /** 5i-B03: one adjustment per submitted form (retries and second tabs post once). */
+  clientRequestKey?: string;
   decidedBy?: string;
+  /** The approver's or rejecter's reason (5i-B08). */
+  decisionReason?: string;
   /** Applied above the dual-approval threshold while only one admin existed (U-06), flagged. */
   singleApprover?: boolean;
   createdAt: Date;
@@ -136,11 +141,13 @@ export function registerAdminModels(conn: Connection): AdminModels {
           ticketRef: { type: String, required: true, maxlength: 80 },
           status: {
             type: String,
-            enum: ['pending_approval', 'applied', 'rejected'],
+            enum: ['pending_approval', 'applied', 'rejected', 'cancelled'],
             required: true,
           },
           requestedBy: { type: String, required: true },
+          clientRequestKey: { type: String, maxlength: 64 },
           decidedBy: { type: String },
+          decisionReason: { type: String, maxlength: 500 },
           singleApprover: { type: Boolean },
           createdAt: { type: Date, required: true },
           decidedAt: { type: Date },
@@ -149,6 +156,10 @@ export function registerAdminModels(conn: Connection): AdminModels {
       );
       s.index({ status: 1, createdAt: -1 });
       s.index({ organizationId: 1, createdAt: -1 });
+      s.index(
+        { requestedBy: 1, clientRequestKey: 1 },
+        { unique: true, partialFilterExpression: { clientRequestKey: { $type: 'string' } } },
+      );
       return s;
     }),
   };

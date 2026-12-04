@@ -69,7 +69,7 @@ export default async function OverviewPage({
       {o ? (
         <>
           <p className="text-sm text-muted-foreground">
-            {nf.format(o.sent)} messages sent in the last {o.days} days · times in {o.timezone}
+            {nf.format(o.sent)} messages attempted in the last {o.days} days · times in {o.timezone}
           </p>
           <ul className="grid gap-3 sm:grid-cols-3" aria-label="Message outcomes">
             {tiles.map((t) => (
@@ -105,10 +105,12 @@ export default async function OverviewPage({
                 </Card>
               </>
             )}
-            <Card>
-              <p className="text-sm text-muted-foreground">Active campaigns</p>
-              <p className="text-2xl font-semibold">{o.activeCampaigns}</p>
-            </Card>
+            {o.activeCampaigns !== null && (
+              <Card>
+                <p className="text-sm text-muted-foreground">Active campaigns</p>
+                <p className="text-2xl font-semibold">{o.activeCampaigns}</p>
+              </Card>
+            )}
           </div>
           {o.money && (
             <p className="text-sm">

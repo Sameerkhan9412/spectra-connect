@@ -3,12 +3,14 @@
  * to become an admin. The person must already have an account; they must also turn on
  * two-factor authentication before the admin area opens.
  *
- *   pnpm --filter @spectra/worker admin:grant -- someone@example.com
- *   pnpm --filter @spectra/worker admin:grant -- someone@example.com --revoke
+ *   pnpm --filter @spectra/worker admin:grant -- someone@example.com --reason "Support lead"
+ *   pnpm --filter @spectra/worker admin:grant -- someone@example.com --revoke --reason "Left"
+ *
+ * The account's email must be verified. Revoking also ends the person's open support grants.
  *
  * Uses MONGODB_URI from the environment (git-ignored .env.local). Prints no secrets.
  */
-import { grantPlatformAdmin, registerAdminModels } from '@spectra/core';
+import { registerAdminModels } from '@spectra/core';
 import { createDbConnection } from '@spectra/database';
 import { loadLocalEnv } from '../../../../scripts/load-local-env.mjs';
 
@@ -17,8 +19,12 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2).filter((a) => a !== '--');
   const email = args.find((a) => a.includes('@'))?.toLowerCase();
   const revoke = args.includes('--revoke');
-  if (!email) {
-    process.stdout.write('Usage: admin:grant -- <email> [--revoke]\n');
+  const ri = args.indexOf('--reason');
+  const reason = ri >= 0 ? (args[ri + 1] ?? '').trim() : '';
+  if (!email || reason.length < 5) {
+    process.stdout.write(
+      'Usage: admin:grant -- <email> --reason "<why, 5+ characters>" [--revoke]\n',
+    );
     process.exitCode = 2;
     return;
   }
@@ -30,37 +36,64 @@ async function main(): Promise<void> {
   }
   const conn = await createDbConnection(uri, { autoIndex: true, appName: 'spectra-admin-grant' });
   try {
-    const user = await conn.db!.collection('user').findOne({ email }, { projection: { _id: 1 } });
+    const user = await conn
+      .db!.collection('user')
+      .findOne({ email }, { projection: { _id: 1, emailVerified: 1 } });
     if (!user) {
       process.stdout.write('No account with that email. The person must sign up first.\n');
+      process.exitCode = 1;
+      return;
+    }
+    if (!revoke && user.emailVerified !== true) {
+      process.stdout.write('The account email is not verified yet.\n');
       process.exitCode = 1;
       return;
     }
     const admin = registerAdminModels(conn);
     await admin.PlatformAdmin.syncIndexes();
     const actor = `cli:${process.env.USERNAME ?? process.env.USER ?? 'operator'}`;
+    const userId = user._id.toString();
+    let changed = true;
     if (revoke) {
-      await admin.PlatformAdmin.updateOne(
-        { userId: user._id.toString() },
+      const r = await admin.PlatformAdmin.updateOne(
+        { userId, status: 'active' },
         { $set: { status: 'revoked', revokedAt: new Date() } },
       );
-      process.stdout.write('Platform admin rights revoked.\n');
+      changed = r.modifiedCount === 1;
+      if (changed) {
+        await admin.BreakGlassGrant.updateMany(
+          { adminUserId: userId, revokedAt: { $exists: false } } as never,
+          { $set: { revokedAt: new Date() } },
+        );
+      }
+      process.stdout.write(
+        changed
+          ? 'Platform admin rights revoked.\n'
+          : 'That person is not an active platform admin.\n',
+      );
     } else {
-      await grantPlatformAdmin(
-        { admin, now: () => new Date() },
-        { userId: user._id.toString(), email, grantedBy: actor },
+      await admin.PlatformAdmin.updateOne(
+        { userId },
+        {
+          $set: { email, status: 'active', grantedBy: actor, grantedAt: new Date() },
+          $unset: { revokedAt: 1 },
+        },
+        { upsert: true },
       );
       process.stdout.write(
         'Platform admin rights granted. Two-factor authentication is required.\n',
       );
     }
-    await conn.db!.collection('platform_audit_logs').insertOne({
-      actor: { type: 'system', id: actor },
-      action: revoke ? 'admin.revoked' : 'admin.granted',
-      target: { kind: 'user', id: user._id.toString() },
-      correlationId: `cli:${Date.now()}`,
-      at: new Date(),
-    });
+    if (changed) {
+      await conn.db!.collection('platform_audit_logs').insertOne({
+        actor: { type: 'system', id: actor },
+        action: revoke ? 'admin.revoked' : 'admin.granted',
+        target: { kind: 'user', id: userId },
+        reason,
+        correlationId: `cli:${Date.now()}`,
+        at: new Date(),
+      });
+    }
   } finally {
     await conn.close();
   }

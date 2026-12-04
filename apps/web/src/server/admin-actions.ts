@@ -26,7 +26,8 @@ import { getAdminContext } from './session';
  */
 async function admin<T>(fn: (rt: Awaited<ReturnType<typeof getRuntime>>) => Promise<T>) {
   const r = await getAdminContext();
-  if (r.kind !== 'ready') throw new AppError('FORBIDDEN', 'Platform administrators only');
+  // 5i-S14: anyone who is not a signed-in platform admin sees "not found".
+  if (r.kind !== 'ready') throw new AppError('NOT_FOUND', 'Not found');
   const rt = await getRuntime();
   return runWithContext(r.ctx, () => fn(rt));
 }
@@ -72,8 +73,10 @@ export async function adjustmentAction(_p: ActionResult | null, fd: FormData) {
         amountPaise: s(fd, 'amountPaise'),
         reason: s(fd, 'reason'),
         ticketRef: s(fd, 'ticketRef'),
+        clientRequestKey: s(fd, 'clientRequestKey'),
       }),
     );
+    if (r.duplicate) return 'This adjustment was already submitted.';
     return r.status === 'applied'
       ? r.singleApprover
         ? 'Applied. Flagged: above the dual-approval limit with only one administrator.'
@@ -91,7 +94,11 @@ export async function decideAdjustmentAction(_p: ActionResult | null, fd: FormDa
         reason: s(fd, 'reason'),
       }),
     );
-    return r.status === 'applied' ? 'Approved and applied.' : 'Rejected.';
+    return r.status === 'applied'
+      ? 'Approved and applied.'
+      : r.status === 'cancelled'
+        ? 'Request withdrawn.'
+        : 'Rejected.';
   }, '/admin/billing');
 }
 
@@ -170,7 +177,13 @@ export async function replayAction(_p: ActionResult | null, fd: FormData) {
 
 export async function verifyPricingAction(_p: ActionResult | null, fd: FormData) {
   return run(async () => {
-    await admin((rt) => verifyPricingVersion(rt.billing, { id: s(fd, 'id') }));
+    const belowCostReason = s(fd, 'belowCostReason').trim();
+    await admin((rt) =>
+      verifyPricingVersion(rt.billing, {
+        id: s(fd, 'id'),
+        ...(belowCostReason ? { belowCostReason } : {}),
+      }),
+    );
     return 'Verified.';
   }, '/admin/pricing');
 }

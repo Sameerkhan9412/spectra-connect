@@ -11,6 +11,13 @@ const SUSPENDED_EXTRA = new Set<string>([
   'subscription.pay',
   'reports.export',
   'org.data_export',
+  // Safety, privacy and billing duties continue while suspended (5i review; CONFIRM WITH CLIENT).
+  'members.manage',
+  'contacts.record_opt_out',
+  'contacts.erase',
+  'org.delete',
+  'subscription.cancel',
+  'wallet.low_balance_threshold',
 ]);
 function SUSPENDED_ALLOWED(action: Action): boolean {
   return action.endsWith('.view') || SUSPENDED_EXTRA.has(action);

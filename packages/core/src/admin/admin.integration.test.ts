@@ -48,7 +48,6 @@ import { registerAdminModels } from './models';
 import {
   createBreakGlassGrant,
   decideAdjustment,
-  grantPlatformAdmin,
   listCases,
   listTenants,
   opsOverview,
@@ -63,6 +62,8 @@ import {
   type AdminDeps,
 } from './service';
 import { campaignExport, csvCell, overviewReport, usageReport } from '../reports/service';
+import { listAdjustments } from './service';
+import { big } from '../billing/wallet';
 import { listConversations, sendReply, type InboxDeps } from '../inbox/service';
 
 let stop: () => Promise<void>;
@@ -152,10 +153,6 @@ beforeAll(async () => {
     outbox,
     now: () => clock,
     dualApprovalPaise: 1_000_000n,
-    notifyOwners: (org, subject) => {
-      notices.push({ org: org.toString(), subject });
-      return Promise.resolve();
-    },
   };
   await conn.syncIndexes();
   onCrossTenantAccess(() => undefined);
@@ -176,7 +173,17 @@ beforeEach(async () => {
 });
 
 const handlers = () =>
-  createJobHandlers({ wa: waDeps, tenancy, billing, campaigns: deps.c, inbox: deps });
+  createJobHandlers({
+    wa: waDeps,
+    tenancy,
+    billing,
+    campaigns: deps.c,
+    inbox: deps,
+    notifyOwners: (org, subject) => {
+      notices.push({ org: org.toString(), subject });
+      return Promise.resolve();
+    },
+  });
 async function drain(max = 60) {
   for (let i = 0; i < max; i++) {
     const r = await runDueEvents(outbox, handlers(), () => clock);
@@ -283,6 +290,18 @@ async function inbound(
   await ingestMetaWebhook(waDeps, body, signMetaBody(body, APP_SECRET));
   await drain();
   return payload;
+}
+
+/** Stands in for the admin:grant command-line script. */
+async function grantPlatformAdmin(
+  d: AdminDeps,
+  a: { userId: string; email: string; grantedBy: string },
+) {
+  await d.admin.PlatformAdmin.updateOne(
+    { userId: a.userId },
+    { $set: { email: a.email, status: 'active', grantedBy: a.grantedBy, grantedAt: clock } },
+    { upsert: true },
+  );
 }
 
 const adminCtx = (
@@ -411,6 +430,7 @@ describe('platform admin (ADMIN-001…010)', () => {
         ),
       ),
     ).toBe('ok');
+    await drain();
     expect(notices).toEqual([
       { org: org.toString(), subject: 'Your organization has been suspended' },
     ]);
@@ -627,6 +647,7 @@ describe('platform admin (ADMIN-001…010)', () => {
         minutes: 30,
       }),
     );
+    await drain();
     expect(notices).toEqual([
       { org: org.toString(), subject: 'Platform support accessed your organization' },
     ]);
@@ -745,3 +766,226 @@ describe('reports (REPORT-001…005)', () => {
 function trustedIn(v: string[]) {
   return trusted({ $in: v }) as unknown as 'ADJUSTMENT_CREDIT';
 }
+
+describe('5i review regressions', () => {
+  beforeEach(async () => {
+    notices.length = 0;
+    await grantPlatformAdmin(adm, { userId: 'adm1', email: 'adm1@example.test', grantedBy: 'cli' });
+    await grantPlatformAdmin(adm, { userId: 'adm2', email: 'adm2@example.test', grantedBy: 'cli' });
+  });
+
+  it('5i-B01: a replayed dead job keeps its attempt count (refund guard stays effective)', async () => {
+    const [dead] = await outbox.create([
+      {
+        type: 'test.flaky',
+        payload: {},
+        dedupKey: 'dead:r1',
+        status: 'dead',
+        availableAt: clock,
+        attempts: 8,
+      },
+    ]);
+    await asAdmin(() =>
+      replayDeadJob(adm, { eventId: dead!._id.toString(), reason: 'Provider outage over' }),
+    );
+    const seen: number[] = [];
+    const flaky = {
+      'test.flaky': (_p: unknown, ev: { attempts: number }) => {
+        seen.push(ev.attempts);
+        return Promise.reject(new Error('still failing'));
+      },
+    };
+    await runDueEvents(outbox, flaky, () => clock);
+    expect(seen).toEqual([9]); // never 1: handlers know earlier tries ran
+    const after = (await outbox.findById(dead!._id).lean())!;
+    expect(after).toMatchObject({ status: 'pending', replays: 1 }); // a replay grants new tries
+  });
+
+  it('5i-B02/B03/B06/B07: adjustments are atomic, idempotent, cannot be split past dual approval, and decisions are race-safe', async () => {
+    const { org } = await readyOrg('x1');
+    const req = (amountPaise: string, clientRequestKey?: string) =>
+      asAdmin(() =>
+        requestAdjustment(adm, {
+          organizationId: org.toString(),
+          direction: 'credit',
+          amountPaise,
+          reason: 'Goodwill credit',
+          ticketRef: 'SUP-7',
+          ...(clientRequestKey ? { clientRequestKey } : {}),
+        }),
+      );
+    const k = key();
+    const first = await req('600000', k);
+    expect(first).toMatchObject({ status: 'applied', duplicate: false });
+    expect(await req('600000', k)).toMatchObject({ id: first.id, duplicate: true }); // resubmitted form
+    const split = await req('600000'); // 24 h total ₹12,000 > ₹10,000 with two admins
+    expect(split.status).toBe('pending_approval');
+    expect((await wallet(org)).available).toBe(50_000n + 600_000n);
+    // The requester may withdraw (not approve) their own request.
+    expect(
+      await asAdmin(() =>
+        decideAdjustment(adm, { adjustmentId: split.id, approve: false, reason: 'Entered twice' }),
+      ),
+    ).toEqual({ status: 'cancelled' });
+    expect(
+      await code(
+        asAdmin(
+          () => decideAdjustment(adm, { adjustmentId: split.id, approve: false, reason: 'Again' }),
+          'adm2',
+        ),
+      ),
+    ).toBe('NOT_FOUND');
+    // A request from an admin who has since been revoked cannot be approved.
+    const p2 = await req('900000');
+    await adm.admin.PlatformAdmin.updateOne({ userId: 'adm1' }, { $set: { status: 'revoked' } });
+    expect(
+      await code(
+        asAdmin(
+          () => decideAdjustment(adm, { adjustmentId: p2.id, approve: true, reason: 'Checked' }),
+          'adm2',
+        ),
+      ),
+    ).toBe('CONFLICT');
+    expect(
+      await asAdmin(
+        () =>
+          decideAdjustment(adm, { adjustmentId: p2.id, approve: false, reason: 'Requester left' }),
+        'adm2',
+      ),
+    ).toEqual({ status: 'rejected' });
+    await adm.admin.PlatformAdmin.updateOne({ userId: 'adm1' }, { $set: { status: 'active' } });
+    // An organization without a wallet: nothing is left behind for a later approval.
+    const { organizationId: bare } = await runWithContext(ctxFor('x1b'), () =>
+      createOrganization(tenancy, { name: 'No wallet', contactEmail: 'x1b@example.test' }),
+    );
+    expect(
+      await code(
+        asAdmin(() =>
+          requestAdjustment(adm, {
+            organizationId: bare.toString(),
+            direction: 'credit',
+            amountPaise: '100',
+            reason: 'Goodwill credit',
+            ticketRef: 'SUP-8',
+          }),
+        ),
+      ),
+    ).toBe('NOT_FOUND');
+    expect(await adm.admin.Adjustment.countDocuments({ organizationId: bare })).toBe(0);
+    // Caps.
+    expect(await code(req('100000001'))).toBe('VALIDATION_FAILED');
+    const rows = await asAdmin(() => listAdjustments(adm));
+    expect(rows.find((r) => r.id === split.id)).toMatchObject({
+      status: 'cancelled',
+      decisionReason: 'Entered twice',
+    });
+  });
+
+  it('5i-S01/S06/S09: deletion requests are never cancelled by admins; org flags normalized; content reads visible to the org', async () => {
+    const { org, ids } = await readyOrg('x2');
+    await core.Organization.collection.updateOne(
+      { _id: org },
+      { $set: { status: 'pending_deletion' } },
+    );
+    expect(
+      await code(
+        asAdmin(() =>
+          setTenantStatus(adm, {
+            organizationId: org.toString(),
+            status: 'active',
+            reason: 'Customer asked by phone',
+          }),
+        ),
+      ),
+    ).toBe('INVALID_TRANSITION');
+    await core.Organization.collection.updateOne({ _id: org }, { $set: { status: 'active' } });
+    expect(
+      await code(
+        asAdmin(() =>
+          setFlag(adm, {
+            key: 'campaigns',
+            scope: 'org',
+            refId: 'not-an-id-12',
+            enabled: false,
+            reason: 'Abuse report',
+          }),
+        ),
+      ),
+    ).toBe('VALIDATION_FAILED');
+    await asAdmin(() =>
+      setFlag(adm, {
+        key: 'inbox_replies',
+        scope: 'org',
+        refId: org.toString().toUpperCase(),
+        enabled: false,
+        reason: 'Abuse report',
+      }),
+    );
+    await inbound(ids, '919876543351', 'hello');
+    const conv = (await as('x2', org, () => listConversations(deps, {}))).conversations[0]!;
+    expect(
+      await code(
+        as('x2', org, () =>
+          sendReply(deps, { conversationId: conv.id, text: 'Hi', clientRequestKey: key() }),
+        ),
+      ),
+    ).toBe('FORBIDDEN');
+    expect(
+      await code(
+        asAdmin(() =>
+          readTenantContent(adm, { organizationId: org.toString(), scope: 'media' as never }),
+        ),
+      ),
+    ).toBe('VALIDATION_FAILED');
+    await asAdmin(() =>
+      createBreakGlassGrant(adm, {
+        organizationId: org.toString(),
+        scope: 'contacts',
+        reason: 'Customer asked for help',
+        ticketRef: 'SUP-11',
+      }),
+    );
+    await asAdmin(() =>
+      readTenantContent(adm, { organizationId: org.toString(), scope: 'contacts' }),
+    );
+    expect(
+      await sys(org, () =>
+        core.AuditLog.countDocuments({ organizationId: org, action: 'support.content_read' }),
+      ),
+    ).toBe(1);
+  });
+
+  it('5i-B04/S08/S09/S11: reports use the amount actually charged; agents see inbox metrics only; CSV and masking hardened', async () => {
+    const { org, ids } = await readyOrg('x3');
+    await addMember(org, 'x3', 'ag3', 'support_agent');
+    await inbound(ids, '919876543361', 'hi');
+    const conv = (await as('x3', org, () => listConversations(deps, {}))).conversations[0]!;
+    await as('x3', org, () =>
+      sendReply(deps, { conversationId: conv.id, text: 'Hello', clientRequestKey: key() }),
+    );
+    await drain();
+    const m = await sys(org, () =>
+      deps.c.campaigns.Message.findOne({ organizationId: org, direction: 'out' }).lean(),
+    );
+    expect(big(m!.billing!.chargedPaise)).toBe(10n);
+    // A charge different from the reserved price is what the report shows.
+    await deps.c.campaigns.Message.collection.updateOne(
+      { _id: m!._id },
+      { $set: { 'billing.chargedPaise': 25n } },
+    );
+    expect((await as('x3', org, () => overviewReport(deps.c, { days: 7 }))).money!.spendPaise).toBe(
+      '25',
+    );
+    const agent = await as('ag3', org, () => overviewReport(deps.c, { days: 7 }));
+    expect(agent).toMatchObject({ money: null, activeCampaigns: null });
+    expect(await code(as('x3', org, () => overviewReport(deps.c, { days: 5 })))).toBe(
+      'VALIDATION_FAILED',
+    );
+    expect(csvCell(' =1+1')).toBe("' =1+1");
+    expect(csvCell(String.fromCharCode(0xff1d) + 'SUM(A1)')).toBe(
+      "'" + String.fromCharCode(0xff1d) + 'SUM(A1)',
+    );
+    expect(csvCell('|cmd')).toBe("'|cmd");
+    expect(csvCell('Plain name')).toBe('Plain name');
+  });
+});

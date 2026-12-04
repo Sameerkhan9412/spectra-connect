@@ -1,5 +1,5 @@
 import { trusted } from '@spectra/database';
-import { assertFeature } from '../admin/flags';
+import { assertFeature, featureEnabled } from '../admin/flags';
 import { defineStateMachine } from '@spectra/shared-types';
 import { AppError } from '@spectra/shared-types';
 import { Types, type ClientSession } from 'mongoose';
@@ -374,6 +374,13 @@ export async function campaignBlocker(
   }
   if (big(wallet.outstanding) > 0n)
     return { reason: 'outstanding_balance', message: 'An amount is owed' };
+  // PLAT-002 / 5i-S07: a switched-off feature stops launches, resumes, scheduled starts and runs.
+  if (!(await featureEnabled(deps.conn, 'campaigns', c.organizationId, sub?.planCode))) {
+    return {
+      reason: 'feature_disabled',
+      message: 'Campaign launches are turned off for this organization',
+    };
+  }
   const { template, number, category } = await campaignRefs(deps, c);
   if (!number || number.status !== 'connected') {
     return {

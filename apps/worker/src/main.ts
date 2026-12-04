@@ -6,6 +6,7 @@ import {
   createInboxDeps,
   createMediaAdapters,
   createMediaDeps,
+  ownerUserIds,
   createJobHandlers,
   onCrossTenantAccess,
   registerContactModels,
@@ -25,6 +26,7 @@ import { createLogger } from '@spectra/logger';
 import { createWhatsAppProvider } from '@spectra/whatsapp';
 import mongoose from 'mongoose';
 import { loadLocalEnv } from '../../../scripts/load-local-env.mjs';
+import { createWorkerEmailSink } from './email-sink';
 import { startLoop } from './loop';
 import { createShutdown } from './shutdown';
 
@@ -137,11 +139,37 @@ async function main(): Promise<void> {
     storageMaxBytes: adapters.storageMaxBytes,
     log,
   });
+  const mailSink = createWorkerEmailSink(config.EMAIL_SINK_DIR);
   const handlers = createJobHandlers({
     billing,
     campaigns,
     inbox,
     media,
+    // 5i-S02: owner notices (suspension, support access), queued with the change and retried.
+    notifyOwners: async (organizationId, subject, text) => {
+      if (config.EMAIL !== 'sink') throw new Error('No email provider adapter is configured');
+      const ids = (await ownerUserIds(core, organizationId)).filter((i) =>
+        mongoose.isValidObjectId(i),
+      );
+      const users = await conn
+        .db!.collection('user')
+        .find(
+          { _id: { $in: ids.map((i) => new mongoose.Types.ObjectId(i)) } },
+          { projection: { email: 1 } },
+        )
+        .toArray();
+      for (const u of users) {
+        if (typeof u.email === 'string') {
+          const file = await mailSink.send({
+            to: u.email,
+            subject,
+            text,
+            url: `${config.APP_BASE_URL}/app`,
+          });
+          log.info({ subject, sink: file }, 'owner notice written to dev sink');
+        }
+      }
+    },
     tenancy: { conn, models: core, now, tokenKey, onAccessReduced: () => Promise.resolve() },
     wa: waDeps,
   });

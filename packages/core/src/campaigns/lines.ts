@@ -1,4 +1,4 @@
-import type { ClientSession, Types } from 'mongoose';
+import { Types, type ClientSession } from 'mongoose';
 import { AppError } from '@spectra/shared-types';
 import { priceFromVersion } from '../billing/pricing';
 import { big, loadWallet, postItemsInTxn, type PostItem } from '../billing/wallet';
@@ -99,6 +99,12 @@ export async function closeLinesInTxn(
         });
       }
       set['line.settledPaise'] = p;
+      // 5i-B04: reports read the charged amount from the message.
+      await deps.campaigns.Message.updateOne(
+        { _id: new Types.ObjectId(c.messageId!), organizationId },
+        { $set: { 'billing.chargedPaise': p } },
+        { session },
+      );
       if (!late) {
         set['line.status'] = 'settled';
         settledLines += amount;

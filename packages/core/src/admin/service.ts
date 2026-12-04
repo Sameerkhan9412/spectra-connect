@@ -1,6 +1,6 @@
 import { trusted, withTxn } from '@spectra/database';
 import { AppError } from '@spectra/shared-types';
-import { Types, type Connection } from 'mongoose';
+import { Types, type ClientSession, type Connection } from 'mongoose';
 import { z } from 'zod';
 import { recordAudit } from '../audit';
 import { adminTenantContext, assertPlatformAdmin, platformAudit } from '../billing/admin';
@@ -9,7 +9,7 @@ import { balancesOf, big, moneyTxn, postInTxn, type BillingDeps } from '../billi
 import { pauseCampaignsForSuspension } from '../campaigns/engine';
 import type { CampaignDeps } from '../campaigns/deps';
 import { currentContext, runWithContext, type RequestContext } from '../context';
-import type { OutboxModel } from '../jobs/outbox';
+import { enqueue, type OutboxModel } from '../jobs/outbox';
 import type { CoreModels } from '../models';
 import { organizationSM } from '../tenancy/state-machines';
 import type { WhatsAppModels } from '../whatsapp/models';
@@ -38,9 +38,32 @@ export interface AdminDeps {
   now: () => Date;
   /** Adjustments above this need a second admin (U-06, default ₹10,000, configurable). */
   dualApprovalPaise: bigint;
-  /** Owner notification (break-glass, suspension), wired to email by the web app. */
-  notifyOwners?: (organizationId: Types.ObjectId, subject: string, text: string) => Promise<void>;
   log?: { warn: (o: object, m: string) => void; info: (o: object, m: string) => void };
+}
+
+/**
+ * 5i-S02: owner notifications are queued in the same transaction as the change they describe,
+ * then delivered (and retried) by the worker's `owner.notify` job.
+ */
+async function queueOwnerNotice(
+  deps: AdminDeps,
+  session: ClientSession,
+  organizationId: Types.ObjectId,
+  dedupKey: string,
+  subject: string,
+  text: string,
+) {
+  await enqueue(
+    deps.outbox,
+    session,
+    {
+      type: 'owner.notify',
+      organizationId,
+      dedupKey: `owner-notify:${dedupKey}`,
+      payload: { organizationId: organizationId.toString(), subject, text },
+    },
+    deps.now(),
+  );
 }
 
 function parse<T>(schema: z.ZodType<T>, input: unknown): T {
@@ -71,19 +94,18 @@ export async function isPlatformAdmin(deps: Pick<AdminDeps, 'admin'>, userId: st
   return !!(await deps.admin.PlatformAdmin.exists({ userId, status: 'active' }));
 }
 
-/** Granting is a command-line operation, never a UI action (no self-service escalation). */
-export async function grantPlatformAdmin(
-  deps: Pick<AdminDeps, 'admin' | 'now'>,
-  a: { userId: string; email: string; grantedBy: string },
-) {
-  await deps.admin.PlatformAdmin.updateOne(
-    { userId: a.userId },
-    {
-      $set: { email: a.email, status: 'active', grantedBy: a.grantedBy, grantedAt: deps.now() },
-      $unset: { revokedAt: 1 },
-    },
-    { upsert: true },
+/* Granting admin rights is done only by the worker's admin:grant script (5i-S15: no export). */
+
+/** User IDs of an organization's active owners (owner notifications, U-18 / TEN-009). */
+export async function ownerUserIds(core: CoreModels, organizationId: Types.ObjectId) {
+  const rows = await runWithContext(
+    { actor: { kind: 'system', job: 'membership-directory' }, correlationId: 'owner-notify' },
+    () =>
+      core.Membership.find({ organizationId, role: 'organization_owner', status: 'active' })
+        .setOptions({ crossTenant: 'owner notification' })
+        .lean(),
   );
+  return rows.map((r) => r.userId);
 }
 
 // ---------------------------------------------------------------- tenants (ADMIN-002/003)
@@ -160,7 +182,9 @@ export async function listTenants(deps: AdminDeps, input: unknown = {}) {
 
 export async function tenantDetail(deps: AdminDeps, organizationId: string) {
   const { ctx, admin } = adminCtx();
-  const orgId = parse(oid, organizationId);
+  if (!Types.ObjectId.isValid(organizationId))
+    throw new AppError('NOT_FOUND', 'Organization not found');
+  const orgId = new Types.ObjectId(organizationId);
   const o = await deps.core.Organization.findOne({ _id: orgId } as never)
     .setOptions({ crossTenant: 'admin tenant detail' })
     .lean();
@@ -224,7 +248,24 @@ export async function setTenantStatus(deps: AdminDeps, input: unknown) {
     .setOptions({ crossTenant: 'admin tenant status' })
     .lean();
   if (!o || o.status === 'deleted') throw new AppError('NOT_FOUND', 'Organization not found');
-  if (o.status === d.status) return { status: o.status, pausedCampaigns: 0 };
+  // Only active <-> suspended here: a customer's deletion request is never cancelled by an admin.
+  if (o.status !== 'active' && o.status !== 'suspended') {
+    throw new AppError('INVALID_TRANSITION', `This organization is ${o.status.replace('_', ' ')}`);
+  }
+  if (o.status === d.status) {
+    // A retry after a partial failure finishes the pause step (idempotent).
+    const again =
+      d.status === 'suspended'
+        ? await runWithContext(adminTenantContext(ctx, d.organizationId), () =>
+            pauseCampaignsForSuspension(
+              deps.campaigns,
+              d.organizationId,
+              adminTenantContext(ctx, d.organizationId),
+            ),
+          )
+        : 0;
+    return { status: o.status, pausedCampaigns: again };
+  }
   if (!organizationSM.canTransition(o.status, d.status)) {
     throw new AppError('INVALID_TRANSITION', `Cannot change ${o.status} to ${d.status}`);
   }
@@ -238,6 +279,18 @@ export async function setTenantStatus(deps: AdminDeps, input: unknown) {
         { session },
       ).setOptions({ crossTenant: 'admin tenant status' });
       if (r.modifiedCount !== 1) throw new AppError('CONFLICT', 'The organization changed; reload');
+      await queueOwnerNotice(
+        deps,
+        session,
+        d.organizationId,
+        `${d.status}:${d.organizationId.toString()}:${now.getTime()}`,
+        d.status === 'suspended'
+          ? 'Your organization has been suspended'
+          : 'Your organization is active again',
+        d.status === 'suspended'
+          ? `Sending is paused while the organization is suspended. Reason: ${d.reason}`
+          : 'Sending is available again. Paused campaigns stay paused until you resume them.',
+      );
       const event = {
         action: d.status === 'suspended' ? 'org.suspended' : 'org.reactivated',
         target: { kind: 'organization', id: d.organizationId.toString() },
@@ -259,15 +312,6 @@ export async function setTenantStatus(deps: AdminDeps, input: unknown) {
       pauseCampaignsForSuspension(deps.campaigns, d.organizationId, tctx),
     );
   }
-  await deps.notifyOwners?.(
-    d.organizationId,
-    d.status === 'suspended'
-      ? 'Your organization has been suspended'
-      : 'Your organization is active again',
-    d.status === 'suspended'
-      ? `Sending is paused while the organization is suspended. Reason: ${d.reason}`
-      : 'Sending is available again. Paused campaigns stay paused until you resume them.',
-  );
   return { status: d.status, pausedCampaigns: paused };
 }
 
@@ -315,7 +359,8 @@ const flagInput = z
     (f) => (f.scope === 'global' ? f.refId === '' : f.refId.length > 0),
     'Choose a plan or organization',
   )
-  .refine((f) => f.scope !== 'org' || Types.ObjectId.isValid(f.refId), 'Invalid organization ID')
+  .refine((f) => f.scope !== 'org' || /^[0-9a-f]{24}$/i.test(f.refId), 'Invalid organization ID')
+  .transform((f) => (f.scope === 'org' ? { ...f, refId: f.refId.toLowerCase() } : f))
   .refine((f) => f.scope !== 'plan' || /^[a-z0-9_-]{2,40}$/.test(f.refId), 'Invalid plan code');
 
 export async function setFlag(deps: AdminDeps, input: unknown) {
@@ -323,6 +368,15 @@ export async function setFlag(deps: AdminDeps, input: unknown) {
   const d = parse(flagInput, input);
   const now = deps.now();
   const filter = { key: d.key, scope: d.scope, refId: d.refId };
+  if (d.scope === 'org') {
+    const exists = await deps.core.Organization.exists({
+      _id: new Types.ObjectId(d.refId),
+    } as never).setOptions({
+      crossTenant: 'admin flag target',
+    });
+    if (!exists) throw new AppError('NOT_FOUND', 'Organization not found');
+  }
+  const before = await deps.admin.FeatureFlag.findOne(filter).lean();
   await withTxn(deps.conn, async (session) => {
     if (d.enabled === null) await deps.admin.FeatureFlag.deleteOne(filter, { session });
     else
@@ -337,7 +391,7 @@ export async function setFlag(deps: AdminDeps, input: unknown) {
       {
         action: 'flag.set',
         target: { kind: 'feature_flag', id: `${d.key}:${d.scope}:${d.refId}` },
-        diff: { enabled: d.enabled },
+        diff: { before: before ? before.enabled : null, after: d.enabled },
         reason: d.reason,
         ...(d.scope === 'org' ? { organizationId: new Types.ObjectId(d.refId) } : {}),
       },
@@ -370,42 +424,59 @@ export async function listRefundRequests(deps: AdminDeps) {
 
 // ---------------------------------------------------------------- adjustments (BILL-020, U-06)
 
+/** Largest single adjustment (PLACEHOLDER ₹10,00,000); bigger corrections need several approved steps. */
+export const MAX_ADJUSTMENT_PAISE = 100_000_000n;
+
 const adjustmentInput = z.strictObject({
   organizationId: oid,
   direction: z.enum(['credit', 'debit']),
   amountPaise: z
     .string()
     .regex(/^[1-9]\d{0,11}$/, 'Enter an amount in paise')
-    .transform((v) => BigInt(v)),
+    .transform((v) => BigInt(v))
+    .refine((v) => v <= MAX_ADJUSTMENT_PAISE, 'Adjustments are limited to ₹10,00,000 each'),
   reason,
   ticketRef,
+  clientRequestKey: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{8,64}$/)
+    .optional(),
 });
 
+/**
+ * Applies an adjustment in one money transaction: the record (created here for immediate
+ * adjustments, or moved from pending), the compensating ledger entry and both audit entries
+ * (5i-B02/B09: no half-done record is ever left behind).
+ */
 async function applyAdjustment(
   deps: AdminDeps,
   ctx: RequestContext,
-  a: AdjustmentDoc,
+  a: Omit<AdjustmentDoc, 'status'> & { status?: AdjustmentDoc['status'] },
   approver: string,
-  singleApprover: boolean,
+  opts: { create: boolean; singleApprover: boolean; approvalReason?: string; window?: string },
 ) {
   const tctx = adminTenantContext(ctx, a.organizationId);
   const now = deps.now();
   await runWithContext(tctx, () =>
     moneyTxn(deps.billing, async (session) => {
-      const r = await deps.admin.Adjustment.updateOne(
-        { _id: a._id, status: 'pending_approval' },
-        {
-          $set: {
-            status: 'applied',
-            decidedBy: approver,
-            decidedAt: now,
-            ...(singleApprover ? { singleApprover: true } : {}),
-          },
-        },
-        { session },
-      );
-      if (r.modifiedCount !== 1)
-        throw new AppError('CONFLICT', 'This adjustment was already decided');
+      const decided = {
+        status: 'applied' as const,
+        decidedBy: approver,
+        decidedAt: now,
+        ...(opts.approvalReason ? { decisionReason: opts.approvalReason } : {}),
+        ...(opts.singleApprover ? { singleApprover: true } : {}),
+      };
+      if (opts.create) {
+        await deps.admin.Adjustment.create([{ ...a, ...decided }], { session });
+      } else {
+        const r = await deps.admin.Adjustment.updateOne(
+          { _id: a._id, status: 'pending_approval' },
+          { $set: decided },
+          { session },
+        );
+        if (r.modifiedCount !== 1)
+          throw new AppError('CONFLICT', 'This adjustment was already decided');
+      }
       const wallet = await deps.billing.billing.Wallet.findOne(
         { organizationId: a.organizationId },
         null,
@@ -439,7 +510,9 @@ async function applyAdjustment(
           ticketRef: a.ticketRef,
           requestedBy: a.requestedBy,
           approvedBy: approver,
-          ...(singleApprover ? { singleApprover: true } : {}),
+          ...(opts.approvalReason ? { approvalReason: opts.approvalReason } : {}),
+          ...(opts.window ? { windowTotalPaise: opts.window } : {}),
+          ...(opts.singleApprover ? { singleApprover: true } : {}),
         },
         reason: a.reason,
       };
@@ -454,9 +527,13 @@ async function applyAdjustment(
   );
 }
 
+const DUAL_WINDOW_MS = 24 * 3600_000;
+
 /**
- * BILL-020 / U-06: up to the threshold one admin applies it at once; above it a second admin
- * must approve, unless only one active admin exists (applied and flagged `singleApprover`).
+ * BILL-020 / U-06: one admin applies an adjustment at once only while their total for that
+ * organization over the last 24 hours (applied and pending, this one included) stays within the
+ * threshold (5i-B03: splitting cannot avoid the second approver). Above it a second admin must
+ * approve, unless only one active admin exists (applied and flagged `singleApprover`).
  */
 export async function requestAdjustment(deps: AdminDeps, input: unknown) {
   const { ctx, admin } = adminCtx({ reauth: true, now: deps.now() });
@@ -464,36 +541,91 @@ export async function requestAdjustment(deps: AdminDeps, input: unknown) {
   const org = await deps.core.Organization.findOne({ _id: d.organizationId } as never)
     .setOptions({ crossTenant: 'admin adjustment' })
     .lean();
-  if (!org) throw new AppError('NOT_FOUND', 'Organization not found');
-  const [doc] = await deps.admin.Adjustment.create([
-    {
-      organizationId: d.organizationId,
-      direction: d.direction,
-      amountPaise: d.amountPaise,
-      reason: d.reason,
-      ticketRef: d.ticketRef,
-      status: 'pending_approval',
-      requestedBy: admin.userId,
-      createdAt: deps.now(),
-    },
-  ]);
-  const a = doc!.toObject();
-  const above = d.amountPaise > deps.dualApprovalPaise;
-  const admins = await deps.admin.PlatformAdmin.countDocuments({ status: 'active' });
-  if (!above || admins <= 1) {
-    await applyAdjustment(deps, ctx, a, admin.userId, above);
-    return { id: a._id.toString(), status: 'applied' as const, singleApprover: above };
+  if (!org || org.status === 'deleted' || org.status === 'pending_deletion') {
+    throw new AppError('NOT_FOUND', 'Organization not found or closing');
   }
-  await platformAudit(deps.billing, ctx, {
-    action: 'wallet.adjustment_requested',
-    target: { kind: 'adjustment', id: a._id.toString() },
-    diff: { direction: d.direction, amountPaise: d.amountPaise.toString(), ticketRef: d.ticketRef },
-    reason: d.reason,
+  const now = deps.now();
+  // 5i-B03: the same form submitted twice returns the first adjustment.
+  const existing = d.clientRequestKey
+    ? await deps.admin.Adjustment.findOne({
+        requestedBy: admin.userId,
+        clientRequestKey: d.clientRequestKey,
+      }).lean()
+    : null;
+  if (existing) {
+    return {
+      id: existing._id.toString(),
+      status: existing.status,
+      singleApprover: !!existing.singleApprover,
+      duplicate: true,
+    };
+  }
+  const recent = await deps.admin.Adjustment.find({
     organizationId: d.organizationId,
+    requestedBy: admin.userId,
+    status: trusted({ $in: ['applied', 'pending_approval'] }),
+    createdAt: trusted({ $gte: new Date(now.getTime() - DUAL_WINDOW_MS) }),
+  } as never).lean();
+  const windowTotal = recent.reduce((t, r) => t + big(r.amountPaise), 0n) + d.amountPaise;
+  const above = windowTotal > deps.dualApprovalPaise;
+  const admins = await deps.admin.PlatformAdmin.countDocuments({ status: 'active' });
+  const record = {
+    _id: new Types.ObjectId(),
+    organizationId: d.organizationId,
+    direction: d.direction,
+    amountPaise: d.amountPaise,
+    reason: d.reason,
+    ticketRef: d.ticketRef,
+    requestedBy: admin.userId,
+    ...(d.clientRequestKey ? { clientRequestKey: d.clientRequestKey } : {}),
+    createdAt: now,
+  };
+  if (!above || admins <= 1) {
+    await applyAdjustment(deps, ctx, record, admin.userId, {
+      create: true,
+      singleApprover: above,
+      window: windowTotal.toString(),
+    });
+    return {
+      id: record._id.toString(),
+      status: 'applied' as const,
+      singleApprover: above,
+      duplicate: false,
+    };
+  }
+  await withTxn(deps.conn, async (session) => {
+    await deps.admin.Adjustment.create([{ ...record, status: 'pending_approval' }], { session });
+    await platformAudit(
+      deps.billing,
+      ctx,
+      {
+        action: 'wallet.adjustment_requested',
+        target: { kind: 'adjustment', id: record._id.toString() },
+        diff: {
+          direction: d.direction,
+          amountPaise: d.amountPaise.toString(),
+          windowTotalPaise: windowTotal.toString(),
+          ticketRef: d.ticketRef,
+        },
+        reason: d.reason,
+        organizationId: d.organizationId,
+      },
+      session,
+    );
   });
-  return { id: a._id.toString(), status: 'pending_approval' as const, singleApprover: false };
+  return {
+    id: record._id.toString(),
+    status: 'pending_approval' as const,
+    singleApprover: false,
+    duplicate: false,
+  };
 }
 
+/**
+ * Approve (a different, active admin; the requester must still be an admin) or reject; the
+ * requester may withdraw their own request (5i-B07). Decisions are race-safe and audited with
+ * the decider's reason (5i-B06/B08).
+ */
 export async function decideAdjustment(
   deps: AdminDeps,
   input: { adjustmentId: string; approve: boolean; reason: string },
@@ -504,24 +636,50 @@ export async function decideAdjustment(
   const a = await deps.admin.Adjustment.findById(id).lean();
   if (!a || a.status !== 'pending_approval')
     throw new AppError('NOT_FOUND', 'Pending adjustment not found');
-  if (a.requestedBy === admin.userId) {
-    throw new AppError('FORBIDDEN', 'A second administrator must approve this adjustment');
-  }
+  const own = a.requestedBy === admin.userId;
   if (input.approve) {
-    await applyAdjustment(deps, ctx, a, admin.userId, false);
+    if (own) throw new AppError('FORBIDDEN', 'A second administrator must approve this adjustment');
+    if (!(await isPlatformAdmin(deps, a.requestedBy))) {
+      throw new AppError(
+        'CONFLICT',
+        'The requesting administrator no longer has access. Reject this request.',
+      );
+    }
+    await applyAdjustment(deps, ctx, a, admin.userId, {
+      create: false,
+      singleApprover: false,
+      approvalReason: why,
+    });
     return { status: 'applied' as const };
   }
-  await deps.admin.Adjustment.updateOne(
-    { _id: id, status: 'pending_approval' },
-    { $set: { status: 'rejected', decidedBy: admin.userId, decidedAt: deps.now() } },
-  );
-  await platformAudit(deps.billing, ctx, {
-    action: 'wallet.adjustment_rejected',
-    target: { kind: 'adjustment', id: id.toString() },
-    reason: why,
-    organizationId: a.organizationId,
+  await withTxn(deps.conn, async (session) => {
+    const r = await deps.admin.Adjustment.updateOne(
+      { _id: id, status: 'pending_approval' },
+      {
+        $set: {
+          status: own ? 'cancelled' : 'rejected',
+          decidedBy: admin.userId,
+          decidedAt: deps.now(),
+          decisionReason: why,
+        },
+      },
+      { session },
+    );
+    if (r.modifiedCount !== 1)
+      throw new AppError('CONFLICT', 'This adjustment was already decided');
+    await platformAudit(
+      deps.billing,
+      ctx,
+      {
+        action: own ? 'wallet.adjustment_cancelled' : 'wallet.adjustment_rejected',
+        target: { kind: 'adjustment', id: id.toString() },
+        reason: why,
+        organizationId: a.organizationId,
+      },
+      session,
+    );
   });
-  return { status: 'rejected' as const };
+  return { status: own ? ('cancelled' as const) : ('rejected' as const) };
 }
 
 export async function listAdjustments(deps: AdminDeps) {
@@ -537,8 +695,10 @@ export async function listAdjustments(deps: AdminDeps) {
     status: a.status,
     requestedBy: a.requestedBy,
     decidedBy: a.decidedBy ?? null,
+    decisionReason: a.decisionReason ?? null,
     singleApprover: !!a.singleApprover,
     canDecide: a.status === 'pending_approval' && a.requestedBy !== admin.userId,
+    canCancel: a.status === 'pending_approval' && a.requestedBy === admin.userId,
     createdAt: a.createdAt.toISOString(),
   }));
 }
@@ -583,8 +743,9 @@ const caseNoteInput = z.strictObject({
 
 /** Notes and resolution (resolving requires a note explaining the outcome). */
 export async function updateCase(deps: AdminDeps, input: unknown) {
-  const { ctx, admin } = adminCtx();
   const d = parse(caseNoteInput, input);
+  // 5i-B12: closing a money exception needs re-authentication.
+  const { ctx, admin } = adminCtx(d.resolve ? { reauth: true, now: deps.now() } : {});
   const now = deps.now();
   const c = await deps.billing.billing.ReconciliationCase.findOne({ _id: d.caseId } as never)
     .setOptions({ crossTenant: 'admin case update' })
@@ -607,7 +768,8 @@ export async function updateCase(deps: AdminDeps, input: unknown) {
       {
         action: d.resolve ? 'case.resolved' : 'case.noted',
         target: { kind: 'reconciliation_case', id: d.caseId.toString() },
-        diff: { kind: c.kind },
+        diff: { kind: c.kind, note: d.text },
+        ...(d.resolve ? { reason: d.text } : {}),
         ...(c.organizationId ? { organizationId: c.organizationId } : {}),
       },
       session,
@@ -664,7 +826,8 @@ export async function opsOverview(deps: AdminDeps) {
       type: e.type,
       attempts: e.attempts,
       // Error class only; messages may hold identifiers, so they are cut short.
-      lastError: (e.lastError ?? '').slice(0, 120),
+      // 5i-S13: the error class only (messages can carry customer data).
+      lastError: (e.lastError ?? '').split(':')[0]!.slice(0, 60),
       organizationId: e.organizationId?.toString() ?? null,
     })),
     webhooks: Object.fromEntries(webhooks.map((w) => [w._id, w.n])),
@@ -681,8 +844,10 @@ export async function replayDeadJob(deps: AdminDeps, input: { eventId: string; r
     .findOneAndUpdate(
       { _id: id, status: 'dead' },
       {
-        $set: { status: 'pending', attempts: 0, availableAt: deps.now() },
-        $unset: { lastError: 1, leaseUntil: 1 },
+        // 5i-B01: attempts are kept (never reset), so handlers still see that earlier tries ran.
+        $set: { status: 'pending', availableAt: deps.now() },
+        $inc: { replays: 1 },
+        $unset: { leaseUntil: 1 },
       },
       { returnDocument: 'after' },
     )
@@ -714,7 +879,7 @@ export async function createBreakGlassGrant(deps: AdminDeps, input: unknown) {
   const org = await deps.core.Organization.findOne({ _id: d.organizationId } as never)
     .setOptions({ crossTenant: 'admin break-glass' })
     .lean();
-  if (!org) throw new AppError('NOT_FOUND', 'Organization not found');
+  if (!org || org.status === 'deleted') throw new AppError('NOT_FOUND', 'Organization not found');
   const tctx = adminTenantContext(ctx, d.organizationId);
   let grantId = '';
   await runWithContext(tctx, () =>
@@ -734,6 +899,14 @@ export async function createBreakGlassGrant(deps: AdminDeps, input: unknown) {
         { session },
       );
       grantId = g!._id.toString();
+      await queueOwnerNotice(
+        deps,
+        session,
+        d.organizationId,
+        `grant:${grantId}`,
+        'Platform support accessed your organization',
+        `A platform administrator was granted ${d.minutes} minutes of read access to your ${d.scope} (ticket ${d.ticketRef}). Reason: ${d.reason}`,
+      );
       const event = {
         action: 'support.access_granted',
         target: { kind: 'break_glass_grant', id: grantId },
@@ -750,11 +923,6 @@ export async function createBreakGlassGrant(deps: AdminDeps, input: unknown) {
       );
     }),
   );
-  await deps.notifyOwners?.(
-    d.organizationId,
-    'Platform support accessed your organization',
-    `A platform administrator was granted ${d.minutes} minutes of read access to your ${d.scope} (ticket ${d.ticketRef}). Reason: ${d.reason}`,
-  );
   return { grantId };
 }
 
@@ -766,11 +934,22 @@ export async function revokeBreakGlassGrant(deps: AdminDeps, grantId: string) {
     { $set: { revokedAt: deps.now() } },
   ).lean();
   if (!g) throw new AppError('NOT_FOUND', 'Grant not found');
-  await platformAudit(deps.billing, ctx, {
+  const tctx = adminTenantContext(ctx, g.organizationId);
+  const event = {
     action: 'support.access_revoked',
     target: { kind: 'break_glass_grant', id: id.toString() },
-    organizationId: g.organizationId,
-  });
+  };
+  await runWithContext(tctx, () =>
+    withTxn(deps.conn, async (session) => {
+      await recordAudit(deps.core, tctx, event, session, deps.now());
+      await platformAudit(
+        deps.billing,
+        ctx,
+        { ...event, organizationId: g.organizationId },
+        session,
+      );
+    }),
+  );
 }
 
 /** Tenant content, only under an active grant of this admin for this scope; every read audited. */
@@ -780,18 +959,19 @@ export async function readTenantContent(
 ) {
   const { ctx, admin } = adminCtx();
   const orgId = parse(oid, input.organizationId);
+  const scope = parse(z.enum(['contacts', 'messages']), input.scope); // 5i-S09
   const now = deps.now();
   const grant = await deps.admin.BreakGlassGrant.findOne({
     adminUserId: admin.userId,
     organizationId: orgId,
-    scope: input.scope,
+    scope,
     revokedAt: trusted({ $exists: false }),
     expiresAt: trusted({ $gt: now }),
   } as never).lean();
   if (!grant) throw new AppError('FORBIDDEN', 'An active support access grant is required');
   const tctx = adminTenantContext(ctx, orgId);
   const rows = await runWithContext(tctx, async () => {
-    if (input.scope === 'messages') {
+    if (scope === 'messages') {
       const ms = await deps.campaigns.campaigns.Message.find({ organizationId: orgId })
         .sort({ createdAt: -1 })
         .limit(50)
@@ -811,12 +991,18 @@ export async function readTenantContent(
       .lean();
     return cs.map((c) => ({ id: c._id.toString(), name: c.name ?? '', phone: c.phoneE164 ?? '' }));
   });
-  await platformAudit(deps.billing, ctx, {
+  const event = {
     action: 'support.content_read',
-    target: { kind: input.scope, id: orgId.toString() },
+    target: { kind: scope, id: orgId.toString() },
     diff: { grantId: grant._id.toString(), rows: rows.length },
-    organizationId: orgId,
-  });
+  };
+  // Visible to the organization as well (ADMIN-009).
+  await runWithContext(tctx, () =>
+    withTxn(deps.conn, async (session) => {
+      await recordAudit(deps.core, tctx, event, session, now);
+      await platformAudit(deps.billing, ctx, { ...event, organizationId: orgId }, session);
+    }),
+  );
   return { grantExpiresAt: grant.expiresAt.toISOString(), rows };
 }
 

@@ -6,7 +6,6 @@ import {
   createCampaignDeps,
   createInboxDeps,
   registerAdminModels,
-  runWithContext,
   type AdminDeps,
   createMediaAdapters,
   createMediaDeps,
@@ -195,7 +194,7 @@ async function createRuntime(): Promise<Runtime> {
   const inbox = createInboxDeps(whatsapp, campaigns, {
     allowSimulation: config.APP_ENV === 'development' || config.APP_ENV === 'test',
   });
-  // Platform admin console (5i). Owners are told by email about suspensions and support access.
+  // Platform admin console (5i). Owner emails are queued and sent by the worker (owner.notify).
   const admin: AdminDeps = {
     conn,
     core: models,
@@ -207,28 +206,6 @@ async function createRuntime(): Promise<Runtime> {
     now: () => new Date(),
     dualApprovalPaise: BigInt(config.ADMIN_DUAL_APPROVAL_PAISE),
     log,
-    notifyOwners: async (organizationId, subject) => {
-      const owners = await runWithContext(
-        { actor: { kind: 'system', job: 'membership-directory' }, correlationId: 'notify-owners' },
-        () =>
-          models.Membership.find({
-            organizationId,
-            role: 'organization_owner',
-            status: 'active',
-          })
-            .setOptions({ crossTenant: 'owner notification' })
-            .lean(),
-      );
-      const ids = owners.map((o) => o.userId).filter((i) => ObjectId.isValid(i));
-      const users = await db
-        .collection('user')
-        .find({ _id: { $in: ids.map((i) => new ObjectId(i)) } }, { projection: { email: 1 } })
-        .toArray();
-      for (const u of users) {
-        if (typeof u.email === 'string')
-          await sink.send({ to: u.email, subject, url: `${config.APP_BASE_URL}/app` });
-      }
-    },
   };
   const adapters = createMediaAdapters(config, conn, tokenKey);
   const media = createMediaDeps(whatsapp, campaigns, inbox, {

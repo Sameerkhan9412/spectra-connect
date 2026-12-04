@@ -12,11 +12,26 @@ const STATUS: Partial<Record<string, number>> = {
   MFA_REQUIRED: 403,
 };
 
+/** 5i-S10: at most 10 exports per user per minute (per process until Redis rate limits). */
+const WINDOW_MS = 60_000;
+const LIMIT = 10;
+const recent = new Map<string, number[]>();
+function allow(userId: string, now: number) {
+  const list = (recent.get(userId) ?? []).filter((t) => now - t < WINDOW_MS);
+  if (list.length >= LIMIT) return false;
+  list.push(now);
+  recent.set(userId, list);
+  return true;
+}
+
 /** REPORT-002: campaign report CSV (permissioned, tenant-scoped, audited, injection-safe). */
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const r = await getRequestContext();
   if (r.kind === 'anonymous') return new Response('Sign in required', { status: 401 });
   if (r.kind !== 'ready') return new Response('Not found', { status: 404 });
+  if (!allow(r.session.userId, Date.now())) {
+    return new Response('Too many exports. Try again in a minute.', { status: 429 });
+  }
   const { id } = await params;
   const rt = await getRuntime();
   try {

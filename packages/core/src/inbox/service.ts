@@ -1,5 +1,5 @@
 import { isDuplicateKeyError, trusted } from '@spectra/database';
-import { assertFeature } from '../admin/flags';
+import { assertFeature, featureEnabled } from '../admin/flags';
 import { AppError } from '@spectra/shared-types';
 import {
   metaInboundTextPayload,
@@ -1075,6 +1075,18 @@ export async function runSingleSend(
     const blocker = await sendBlocker(deps, org, msg.numberId, contact);
     if (blocker) {
       await failAndRelease(deps, ctx, org, msg._id, resId, `blocked:${blocker.reason}`, true);
+      return;
+    }
+    // 5i-S07: a feature switched off after queuing stops the send (released, never sent).
+    if (
+      !(await featureEnabled(
+        deps.c.conn,
+        'inbox_replies',
+        org,
+        (await findLiveSubscription(deps.c.billing, org))?.planCode,
+      ))
+    ) {
+      await failAndRelease(deps, ctx, org, msg._id, resId, 'blocked:feature_disabled', true);
       return;
     }
     // 5g-S07: consent and the service window are checked again right before sending.

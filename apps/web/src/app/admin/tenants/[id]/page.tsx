@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { tenantDetail } from '@spectra/core';
 import { Badge, Card, Field, Select } from '@/components/ui';
 import { inr } from '@/lib/money';
@@ -14,7 +15,10 @@ import { ContentViewer } from './content-viewer';
 /** ADMIN-002/003/009 and BILL-020: one organization, its status, adjustments, support access. */
 export default async function TenantPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const t = await adminRead((rt) => tenantDetail(rt.admin, id));
+  const { t, threshold } = await adminRead(async (rt) => ({
+    t: await tenantDetail(rt.admin, id),
+    threshold: BigInt(rt.config.ADMIN_DUAL_APPROVAL_PAISE),
+  }));
   const suspended = t.status === 'suspended';
   return (
     <>
@@ -97,11 +101,14 @@ export default async function TenantPage({ params }: { params: Promise<{ id: str
         <Card>
           <h2 className="mb-3 font-semibold">Wallet adjustment</h2>
           <p className="mb-3 text-sm text-muted-foreground">
-            Posted as a new ledger entry; nothing is edited. Above ₹10,000 a second administrator
-            must approve.
+            Posted as a new ledger entry; nothing is edited. If your adjustments to this
+            organization in the last 24 hours add up to more than {inr(threshold)}, a second
+            administrator must approve. A debit larger than the available balance becomes an amount
+            owed, which pauses sending.
           </p>
           <AdminForm action={adjustmentAction} submitLabel="Post adjustment">
             <input type="hidden" name="organizationId" value={t.id} />
+            <input type="hidden" name="clientRequestKey" value={randomUUID()} />
             <Select id="adj-direction" name="direction" label="Direction">
               <option value="credit">Credit (add to available)</option>
               <option value="debit">Debit (take from available)</option>
@@ -112,7 +119,7 @@ export default async function TenantPage({ params }: { params: Promise<{ id: str
               label="Amount in paise"
               inputMode="numeric"
               required
-              hint="₹1 = 100 paise"
+              hint="₹1 = 100 paise; for example 50000 is ₹500.00. Up to ₹10,00,000."
             />
             <Field id="adj-ticket" name="ticketRef" label="Ticket reference" required />
             <TextArea id="adj-reason" name="reason" label="Reason" required />

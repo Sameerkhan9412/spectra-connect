@@ -44,6 +44,13 @@ export interface BillingDeps {
   box: SecretBox;
   now: () => Date;
   config: BillingConfig;
+  /** Called inside the settlement transaction with the amount charged for a single send (5i-B04). */
+  onLineSettled?: (
+    session: ClientSession,
+    organizationId: Types.ObjectId,
+    messageId: string,
+    chargedPaise: bigint,
+  ) => Promise<void>;
   /** Called inside the expiry transaction when a single-send line is released by deadline. */
   onLineExpired?: (
     session: ClientSession,

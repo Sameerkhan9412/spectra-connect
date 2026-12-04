@@ -25,6 +25,14 @@ export function createInboxDeps(
       applyInboundMessageInTxn(deps, session, ctx, mapping, change),
   };
   c.realtime = (session, org, event) => publishInTxn(deps, session, org, event);
+  c.billing.onLineSettled = async (session, org, messageId, charged) => {
+    if (!Types.ObjectId.isValid(messageId)) return;
+    await c.campaigns.Message.updateOne(
+      { _id: new Types.ObjectId(messageId), organizationId: org },
+      { $set: { 'billing.chargedPaise': charged } },
+      { session },
+    );
+  };
   c.billing.onLineExpired = async (session, org, messageId, wasUnknown) => {
     if (!Types.ObjectId.isValid(messageId)) return;
     const id = new Types.ObjectId(messageId);

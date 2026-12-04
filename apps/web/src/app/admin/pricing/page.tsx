@@ -1,5 +1,5 @@
 import { listPricingVersions } from '@spectra/core';
-import { Badge, Card } from '@/components/ui';
+import { Badge, Card, Field } from '@/components/ui';
 import { verifyPricingAction } from '@/server/admin-actions';
 import { AdminForm } from '../admin-form';
 import { adminRead, when } from '../data';
@@ -50,6 +50,11 @@ export default async function PricingPage() {
                         label={`Verify version ${v.id}`}
                       >
                         <input type="hidden" name="id" value={v.id} />
+                        <Field
+                          id={`bc-${v.id}`}
+                          name="belowCostReason"
+                          label="Below-cost reason (only if needed)"
+                        />
                       </AdminForm>
                     )}
                   </td>

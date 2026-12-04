@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig, devices } from '@playwright/test';
 import { E2E_ENV, E2E_MONGO_PORT, E2E_PORT, E2E_SINK_DIR, E2E_WORKER_HEALTH_PORT } from './e2e/env';
 
@@ -45,7 +46,12 @@ export default defineConfig({
       url: `http://127.0.0.1:${E2E_WORKER_HEALTH_PORT}/health/live`,
       reuseExistingServer: false,
       timeout: 120_000,
-      env: { ...E2E_ENV, WORKER_HEALTH_PORT: String(E2E_WORKER_HEALTH_PORT) },
+      // The worker sends owner notices into the same sink folder the tests read.
+      env: {
+        ...E2E_ENV,
+        WORKER_HEALTH_PORT: String(E2E_WORKER_HEALTH_PORT),
+        EMAIL_SINK_DIR: fileURLToPath(new URL(`./${E2E_SINK_DIR}`, import.meta.url)),
+      },
     },
   ],
 });

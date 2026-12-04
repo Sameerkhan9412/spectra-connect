@@ -47,6 +47,8 @@ export interface JobDeps {
   inbox?: InboxDeps;
   /** Media (5h); optional for test harnesses without media. */
   media?: MediaDeps;
+  /** Owner email delivery (5i-S02); the job retries until it succeeds. */
+  notifyOwners?: (organizationId: Types.ObjectId, subject: string, text: string) => Promise<void>;
 }
 
 const str = (p: Record<string, unknown>, k: string): string => {
@@ -215,6 +217,11 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
      * (banners) is derived from the wallet and subscription; email is sent once an email
      * provider adapter exists (ADR-007). Until then the event is logged without personal data.
      */
+    'owner.notify': async (p) => {
+      if (!deps.notifyOwners) throw new Error('owner notification is not configured');
+      await deps.notifyOwners(orgOf(p), str(p, 'subject'), str(p, 'text'));
+    },
+
     'billing.notify': (p) => {
       billing().log?.info(
         { kind: p.kind, organizationId: p.organizationId },
