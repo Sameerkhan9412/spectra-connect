@@ -208,7 +208,7 @@ MONGODB_TEST_URI=mongodb+srv://spectra-test-runner:PASSWORD@spectra-dev.xxxxx.mo
 REDIS_TEST_URL=rediss://default:PASSWORD@something-12345.upstash.io:6379
 ```
 
-`REDIS_TEST_URL` is the same Upstash URL, because the free plan has only one database. Tests keep their keys under their own prefix and delete only those keys (R45).
+`REDIS_TEST_URL` is the same Upstash URL, because the free plan has only one database. Development keys start with `spectra-dev:` and test keys with `spectra-test:` (D-073); tests delete only their own keys, and no code ever runs FLUSHALL or FLUSHDB (R45).
 
 Save and close. Then confirm that git ignores both files. This prints the ignore rule and **does not** show the contents:
 

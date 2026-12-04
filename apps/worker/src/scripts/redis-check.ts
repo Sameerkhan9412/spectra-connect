@@ -6,7 +6,8 @@
  *
  * Checks TLS (rediss:// with certificate validation), authentication, version >= 6.2, the
  * eviction policy, and a BullMQ round trip (an immediate job, a delayed job and a duplicate
- * job ID) under the key prefix `spectra-check`, which it deletes afterwards. It never runs
+ * job ID) in a temporary queue under the target's key prefix (spectra-dev / spectra-test,
+ * D-073), which it deletes afterwards. It never runs
  * FLUSHDB/FLUSHALL. Prints no secrets: host, versions, counts and policy only.
  * Some managed providers (Upstash) block CONFIG GET; the policy is then reported as UNKNOWN and
  * must be confirmed in the provider console (eviction switched off).
@@ -16,7 +17,9 @@ import { Redis } from 'ioredis';
 import { loadCheckEnv } from '../../../../scripts/load-local-env.mjs';
 import { checkRedisTarget, redisConnectionFromUrl } from '../redis';
 
-const PREFIX = 'spectra-check';
+/** Environment key prefix (D-073): the check's keys live under the target's own prefix. */
+const PREFIX_FOR = { dev: 'spectra-dev', test: 'spectra-test' } as const;
+let PREFIX: string = PREFIX_FOR.dev;
 let failed = 0;
 function record(name: string, ok: boolean | null, detail: string): void {
   if (ok === false) failed += 1;
@@ -83,6 +86,7 @@ async function main(): Promise<void> {
     process.exitCode = 2;
     return;
   }
+  PREFIX = PREFIX_FOR[target];
   const t = checkRedisTarget(url);
   process.stdout.write(`target=${target} host=${t.host} prefix=${PREFIX}\n`);
   // Same options as the worker: TLS (certificate validation on) for rediss://.
@@ -125,11 +129,21 @@ async function main(): Promise<void> {
     let cursor = '0';
     let leftover = 0;
     do {
-      const [next, keys] = await client.scan(cursor, 'MATCH', `${PREFIX}:*`, 'COUNT', 1000);
+      const [next, keys] = await client.scan(
+        cursor,
+        'MATCH',
+        `${PREFIX}:infra-check-*`,
+        'COUNT',
+        1000,
+      );
       cursor = next;
       leftover += keys.length;
     } while (cursor !== '0');
-    record('cleanup', leftover === 0, `${leftover} key(s) left under ${PREFIX}:*`);
+    record(
+      'cleanup',
+      leftover === 0,
+      `${leftover} check key(s) left under ${PREFIX}:infra-check-*`,
+    );
   } finally {
     client.disconnect();
   }

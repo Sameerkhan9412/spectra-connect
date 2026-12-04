@@ -28,6 +28,18 @@ const serverSchema = z
       .string()
       .regex(/^rediss?:\/\//, 'must be a redis:// or rediss:// URL')
       .optional(),
+    /**
+     * Key prefix for every Redis key (BullMQ queues, rate limits; D-073). Development and tests
+     * share one free Upstash database, so each environment keeps its own prefix. Defaults from
+     * APP_ENV; the environment part must match APP_ENV.
+     */
+    REDIS_KEY_PREFIX: z
+      .string()
+      .regex(
+        /^spectra-(dev|test|staging|prod)(-[a-z0-9]{1,16})?$/,
+        'must look like spectra-dev, spectra-test, spectra-staging or spectra-prod (optional -suffix)',
+      )
+      .optional(),
 
     WHATSAPP_PROVIDER: z.enum(['mock', 'meta-cloud']).default('mock'),
     PAYMENTS_PROVIDER: z.enum(['mock', 'razorpay-test', 'razorpay-live']).default('mock'),
@@ -153,6 +165,17 @@ const serverSchema = z
         path: ['WHATSAPP_PROVIDER'],
         message: 'meta-cloud requires LIVE_SENDING_ENABLED=true (approval-gated)',
       });
+    }
+    // D-073: each environment keeps its own Redis key prefix.
+    if (cfg.REDIS_KEY_PREFIX) {
+      const envPart = /^spectra-([a-z]+)/.exec(cfg.REDIS_KEY_PREFIX)?.[1];
+      if (envPart !== PREFIX_ENV[cfg.APP_ENV]) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['REDIS_KEY_PREFIX'],
+          message: `must start with spectra-${PREFIX_ENV[cfg.APP_ENV]} when APP_ENV=${cfg.APP_ENV}`,
+        });
+      }
     }
     // D-069: outside production, the real adapter may only message allow-listed numbers.
     if (
@@ -355,6 +378,18 @@ export function loadServerConfig(
     );
   }
   return Object.freeze(result.data);
+}
+
+const PREFIX_ENV = {
+  development: 'dev',
+  test: 'test',
+  staging: 'staging',
+  production: 'prod',
+} as const;
+
+/** The Redis key prefix for this environment (D-073): explicit setting or `spectra-<env>`. */
+export function redisKeyPrefix(cfg: Pick<ServerConfig, 'APP_ENV' | 'REDIS_KEY_PREFIX'>): string {
+  return cfg.REDIS_KEY_PREFIX ?? `spectra-${PREFIX_ENV[cfg.APP_ENV]}`;
 }
 
 /** WhatsApp adapter settings (6b): selection plus the meta-cloud options. */

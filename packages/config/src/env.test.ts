@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ConfigError, loadServerConfig, whatsappSettings } from './env';
+import { ConfigError, loadServerConfig, redisKeyPrefix, whatsappSettings } from './env';
 
 describe('loadServerConfig', () => {
   it('uses safe defaults: mock adapters, live modes off', () => {
@@ -173,5 +173,18 @@ describe('loadServerConfig', () => {
 
   it('requires APP_ENV when NODE_ENV=production (5b R11)', () => {
     expect(() => loadServerConfig({ NODE_ENV: 'production' })).toThrow(/APP_ENV/);
+  });
+
+  it('D-073: Redis key prefix defaults per environment and must match APP_ENV', () => {
+    expect(redisKeyPrefix(loadServerConfig({}))).toBe('spectra-dev');
+    expect(redisKeyPrefix(loadServerConfig({ APP_ENV: 'test' }))).toBe('spectra-test');
+    expect(redisKeyPrefix(loadServerConfig({ REDIS_KEY_PREFIX: 'spectra-dev-alice' }))).toBe(
+      'spectra-dev-alice',
+    );
+    expect(() => loadServerConfig({ REDIS_KEY_PREFIX: 'spectra-test' })).toThrow(/spectra-dev/);
+    expect(() => loadServerConfig({ APP_ENV: 'test', REDIS_KEY_PREFIX: 'spectra-dev' })).toThrow(
+      ConfigError,
+    );
+    expect(() => loadServerConfig({ REDIS_KEY_PREFIX: 'bull' })).toThrow(ConfigError);
   });
 });
