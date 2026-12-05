@@ -226,6 +226,7 @@ export class RazorpayProvider implements PaymentsProvider {
       providerOrderId,
       amountPaise: amountPaise.toString(),
       currency: 'INR',
+      testMode: this.testMode,
     };
   }
 }

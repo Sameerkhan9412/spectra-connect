@@ -159,6 +159,21 @@ describe('loadServerConfig', () => {
     expect(
       issues({ BILLING_RECHARGE_MIN_PAISE: '900', BILLING_RECHARGE_MAX_PAISE: '800' }),
     ).toHaveLength(1);
+    // 6d-S01: free test-mode payments never fund production (or unrestricted real sends).
+    const testKeys = {
+      PAYMENTS_PROVIDER: 'razorpay-test',
+      RAZORPAY_KEY_ID: 'rzp_test_abc',
+      RAZORPAY_KEY_SECRET: 'secret123',
+      PAYMENTS_WEBHOOK_SECRET: 'w'.repeat(16),
+    };
+    expect(issues({ ...testKeys, APP_ENV: 'production', NODE_ENV: 'production' })).toContain(
+      'PAYMENTS_PROVIDER: razorpay-test is not allowed with APP_ENV=production',
+    );
+    expect(
+      issues({ ...testKeys, APP_ENV: 'staging', WHATSAPP_PROVIDER: 'meta-cloud' }).some((i) =>
+        i.startsWith('WHATSAPP_RECIPIENT_ALLOWLIST'),
+      ),
+    ).toBe(true);
   });
 
   it('forbids the simulated scanner and a short recovery delay in staging (D-057, AUTH-012)', () => {

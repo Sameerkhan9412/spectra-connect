@@ -201,7 +201,9 @@ export function CheckoutFlow({
             <Button disabled={phase === 'paying'} onClick={() => void payRazorpay()}>
               Pay {total}
             </Button>
-            <p className="text-xs text-muted-foreground">Opens Razorpay Checkout · Test mode</p>
+            <p className="text-xs text-muted-foreground">
+              Opens Razorpay Checkout{started.checkout.testMode ? ' · Test mode' : ''}
+            </p>
           </div>
         ) : null)}
     </div>

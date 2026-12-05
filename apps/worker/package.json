@@ -10,7 +10,8 @@
     "typecheck": "tsc -p tsconfig.json",
     "build": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "admin:grant": "tsx src/scripts/grant-admin.ts"
+    "admin:grant": "tsx src/scripts/grant-admin.ts",
+    "reconcile:razorpay": "tsx src/scripts/verify-6d-session.ts"
   },
   "dependencies": {
     "@spectra/auth": "workspace:*",

@@ -203,6 +203,15 @@ const serverSchema = z
         });
       }
     }
+    // 6d-S01: test-mode payments are free (public test cards), so they must never fund a
+    // production platform. Outside production, meta-cloud already needs the recipient allowlist.
+    if (cfg.PAYMENTS_PROVIDER === 'razorpay-test' && cfg.APP_ENV === 'production') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['PAYMENTS_PROVIDER'],
+        message: 'razorpay-test is not allowed with APP_ENV=production',
+      });
+    }
     // 5e-S06: simulated payments could fund real (billable) WhatsApp sends.
     if (cfg.PAYMENTS_PROVIDER === 'mock' && cfg.WHATSAPP_PROVIDER !== 'mock') {
       ctx.addIssue({

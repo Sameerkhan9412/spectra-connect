@@ -46,9 +46,7 @@ export default async function BillingPage() {
         )}
       </div>
       <BillingTabs current="/app/billing" can={w.can} />
-      {w.paymentsTestMode && (
-        <Alert tone="info">Test mode: payments are simulated. No real money is charged.</Alert>
-      )}
+      {w.paymentsTestMode && <Alert tone="info">Test mode: no real money is charged.</Alert>}
       {owed && (
         <Alert tone="danger">
           Sending is paused until the amount owed ({inr(w.outstandingPaise)}) is cleared. Your next

@@ -4,8 +4,8 @@
 |---|---|
 | Project | Spectra Connect (repo name `spectra-connect`, Spectra Technologies) |
 | Execution mode | Phase-wise (approval required at every gate) |
-| Current phase | 6 — Integrations. 6a (D-064), 6b (D-070) and 6c (D-076) approved. **6d in progress: Razorpay test mode (D-076)** |
-| Next step | 6d: owner creates Razorpay **test** keys and saves them in `.env.local` per `docs/runbooks/RAZORPAY_TEST_MODE.md` (no credentials in the conversation); then key check, `pnpm test:razorpay`, and the browser checkout session |
+| Current phase | 6 — Integrations. 6a (D-064), 6b (D-070) and 6c (D-076) approved. **6d complete (D-077): Razorpay test mode verified; awaiting owner approval before 6e** |
+| Next step | **Stop.** Owner reviews `project-management/PHASE6D_REPORT.md` and approves 6d (or not) before Phase 6e starts. Open owner questions: 6c-S09 (second approver or ticket for "charge" decisions); customer notice for held funds [CONFIRM WITH CLIENT] |
 | Last updated | 04-12-2026 |
 
 ## Stack baseline (D-020; final choices at Gate 2)
@@ -93,6 +93,7 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | 04-12-2026 | Phase 6c | Completed: Atlas as the real database, MongoDB-only queues and shared limits (ADR-015), uncertain-send escalation and admin decisions (CR-009), media checksum record. Atlas run 200 passed / 0 failed / 1 skipped (outage test); local `pnpm verify` 346 passed; E2E 46/18 skipped; audit clean. Security and billing-integrity reviews: 1 High and 6 Medium fixed; R49, R50 added. **Awaiting approval** before 6d |
 | 04-12-2026 | Phase 6c approval, 6d start | **6c approved** (D-076). **6d started**: Razorpay test mode only, no tunnel, owner-entered keys; 6c-S09 and the held-funds notice remain open owner questions |
 | 04-12-2026 | 6d offline part | Done and committed locally: refund idempotency header (verified against Razorpay docs), refund sweeper for no-tunnel completion, nonce CSP with Razorpay allow-list (5e-S09), key check script, opt-in test-mode suite, owner runbook. Waiting for owner-entered test keys |
+| 05-12-2026 | 6d test-mode session and close-out (D-077) | Real Razorpay test-mode checkout, failed payment, delayed payment on an expired order and refund all reconciled with Razorpay. Reviews: 0 Critical/High; Medium 6d-B01/B02/S01 fixed, 6d-B03 partly (R51); Low fixed or accepted (R52–R54). Synthetic accounts deactivated; app stopped. Report `PHASE6D_REPORT.md`; reviews `docs/reviews/PHASE6D_REVIEWS.md`. Committed locally; not pushed |
 
 ## Blocked / open
 - B2 / PG-1: partner-managed billing eligibility (production blocker)

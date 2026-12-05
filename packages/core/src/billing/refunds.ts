@@ -28,6 +28,9 @@ import { big, isLedgerReplay, loadWallet, postInTxn, type BillingDeps, moneyTxn 
 
 const REFUNDABLE: PaymentDoc['status'][] = ['captured', 'partially_refunded'];
 
+/** What finished a refund step, recorded on audits and cases (6d-S03). */
+export type RefundVia = 'webhook' | 'sweeper' | 'submit';
+
 async function orderOf(deps: BillingDeps, p: PaymentDoc): Promise<PaymentOrderDoc> {
   const o = await deps.billing.PaymentOrder.findOne({
     _id: p.orderId,
@@ -290,6 +293,7 @@ async function failRefund(
   ctx: RequestContext,
   refund: RefundDoc,
   reason: string,
+  via: RefundVia,
 ): Promise<'failed' | 'already'> {
   const org = refund.organizationId;
   try {
@@ -333,11 +337,33 @@ async function failRefund(
           },
           { session },
         );
+      } else if (payment && payment.priorStatus === 'refund_pending') {
+        // 6d-B02: a dispute opened while this refund was in flight saved "refund_pending" as the
+        // state to return to. With the refund failed, return to the pre-refund state instead.
+        await deps.billing.Payment.updateOne(
+          {
+            _id: payment._id,
+            organizationId: org,
+            status: payment.status,
+            version: payment.version,
+          },
+          {
+            $set: {
+              priorStatus: big(payment.refundedPaise) > 0n ? 'partially_refunded' : 'captured',
+            },
+            $inc: { version: 1 },
+          },
+          { session },
+        );
       }
       await recordAudit(
         deps.core,
         ctx,
-        { action: 'billing.refund_failed', target: { kind: 'refund', id: refund._id.toString() } },
+        {
+          action: 'billing.refund_failed',
+          target: { kind: 'refund', id: refund._id.toString() },
+          diff: { via },
+        },
         session,
         deps.now(),
       );
@@ -399,7 +425,7 @@ export async function submitRefund(
           });
           return;
         }
-        await failRefund(deps, ctx, refund, 'The payment provider refused the refund');
+        await failRefund(deps, ctx, refund, 'The payment provider refused the refund', 'submit');
         return;
       }
       throw err; // retried with backoff by the outbox
@@ -426,6 +452,7 @@ export async function handleRefundEvent(
   deps: BillingDeps,
   event: Extract<PaymentEvent, { kind: 'refund' }>,
   correlationId: string,
+  via: RefundVia = 'webhook',
 ): Promise<string> {
   const pr = event.refund;
   const payment = await paymentByProviderId(deps, pr.providerPaymentId, correlationId);
@@ -435,7 +462,7 @@ export async function handleRefundEvent(
       dedupKey: `refund_unknown_payment:${pr.providerRefundId}`,
       refs: { providerRefundId: pr.providerRefundId, providerPaymentId: pr.providerPaymentId },
       actual: pr.amountPaise.toString(),
-      openedBy: 'webhook',
+      openedBy: via,
     });
     return 'unknown_payment';
   }
@@ -466,7 +493,7 @@ export async function handleRefundEvent(
     if (refund && !inFlight && refund.providerRefundId === pr.providerRefundId) return 'already';
     if (refund && inFlight) {
       if (event.event === 'refund.failed')
-        return failRefund(deps, ctx, refund, 'Refund failed at the provider');
+        return failRefund(deps, ctx, refund, 'Refund failed at the provider', via);
       // refund.processed
       if (pr.amountPaise !== big(refund.providerAmountPaise)) {
         await openCase(deps, {
@@ -476,8 +503,13 @@ export async function handleRefundEvent(
           refs: { refundId: refund._id.toString(), providerRefundId: pr.providerRefundId },
           expected: big(refund.providerAmountPaise).toString(),
           actual: pr.amountPaise.toString(),
-          openedBy: 'webhook',
+          openedBy: via,
         });
+        // 6d-B03: stop re-checking it; the hold stays until an administrator resolves the case.
+        await deps.billing.Refund.updateOne(
+          { _id: refund._id, organizationId: org, status: refund.status },
+          { $set: { needsReview: true } },
+        );
         return 'mismatch';
       }
       try {
@@ -521,6 +553,7 @@ export async function handleRefundEvent(
             {
               action: 'billing.refund_processed',
               target: { kind: 'refund', id: refund._id.toString() },
+              diff: { via },
             },
             session,
             deps.now(),
@@ -595,7 +628,7 @@ export async function handleRefundEvent(
             organizationId: org,
             refs: { providerRefundId: pr.providerRefundId, paymentId: payment._id.toString() },
             actual: pr.amountPaise.toString(),
-            openedBy: 'webhook',
+            openedBy: via,
           },
           session,
         );
@@ -921,6 +954,8 @@ export async function sweepSubmittedRefunds(
   const due = await runWithContext(sys, () =>
     deps.billing.Refund.find({
       status: 'submitted',
+      provider: deps.payments.name, // 6d-B07: never check one provider's refunds with another
+      needsReview: trusted({ $ne: true }) as unknown as boolean, // 6d-B03
       providerRefundId: trusted({ $type: 'string' }) as unknown as string,
       updatedAt: trusted({
         $lte: new Date(now.getTime() - REFUND_CHECK_AFTER_MS),
@@ -950,28 +985,39 @@ export async function sweepSubmittedRefunds(
         .lean(),
     );
     if (!payment) continue;
-    let pr;
     try {
-      pr = await deps.payments.fetchRefund(payment.providerPaymentId, refund.providerRefundId!);
+      const pr = await deps.payments.fetchRefund(
+        payment.providerPaymentId,
+        refund.providerRefundId!,
+      );
+      // The provider must answer about this exact refund and payment.
+      if (
+        pr.providerRefundId !== refund.providerRefundId ||
+        pr.providerPaymentId !== payment.providerPaymentId
+      ) {
+        deps.log?.warn({ refundId: refund._id.toString() }, 'refund check: provider ID mismatch');
+        continue;
+      }
+      if (pr.status === 'pending') continue;
+      const outcome = await handleRefundEvent(
+        deps,
+        {
+          kind: 'refund',
+          eventId: `refund-sweep:${pr.providerRefundId}:${pr.status}`,
+          event: pr.status === 'processed' ? 'refund.processed' : 'refund.failed',
+          refund: pr,
+        },
+        correlationId,
+        'sweeper',
+      );
+      if (outcome === 'processed' || outcome === 'failed') finished++;
     } catch (err) {
+      // 6d-B06: one refund's failure never stops the rest of the batch.
       deps.log?.warn(
         { refundId: refund._id.toString(), err: (err as Error).name },
         'refund check failed',
       );
-      continue;
     }
-    if (pr.status === 'pending') continue;
-    const outcome = await handleRefundEvent(
-      deps,
-      {
-        kind: 'refund',
-        eventId: `refund-sweep:${pr.providerRefundId}:${pr.status}`,
-        event: pr.status === 'processed' ? 'refund.processed' : 'refund.failed',
-        refund: pr,
-      },
-      correlationId,
-    );
-    if (outcome !== 'already' && outcome !== 'ignored') finished++;
   }
   return { checked, finished };
 }

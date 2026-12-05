@@ -26,9 +26,7 @@ export default async function RechargePage() {
         </p>
       </div>
       <BillingTabs current="/app/billing" can={w.can} />
-      {w.paymentsTestMode && (
-        <Alert tone="info">Test mode: payments are simulated. No real money is charged.</Alert>
-      )}
+      {w.paymentsTestMode && <Alert tone="info">Test mode: no real money is charged.</Alert>}
       <Card>
         <RechargeForm
           minRupees={(BigInt(w.limits.rechargeMinPaise) / 100n).toString()}

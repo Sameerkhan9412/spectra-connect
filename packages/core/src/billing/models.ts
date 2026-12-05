@@ -254,6 +254,8 @@ export interface RefundDoc {
   decidedBy?: string;
   decisionReason?: string;
   failureReason?: string;
+  /** 6d-B03: the provider's result disagrees with ours; an administrator must resolve the case. */
+  needsReview?: boolean;
   version: number;
   createdAt: Date;
   updatedAt: Date;
@@ -614,6 +616,7 @@ function refundSchema() {
       decidedBy: { type: String },
       decisionReason: { type: String, maxlength: 500 },
       failureReason: { type: String, maxlength: 300 },
+      needsReview: { type: Boolean },
       version: { type: Number, required: true, default: 0 },
     },
     { ...opts, collection: 'refunds' },

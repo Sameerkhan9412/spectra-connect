@@ -11,7 +11,7 @@
  * Uses MONGODB_URI from the environment (git-ignored .env.local). Prints no secrets.
  */
 import { registerAdminModels } from '@spectra/core';
-import { createDbConnection } from '@spectra/database';
+import { createDbConnection, trusted } from '@spectra/database';
 import { loadLocalEnv } from '../../../../scripts/load-local-env.mjs';
 
 async function main(): Promise<void> {
@@ -62,7 +62,8 @@ async function main(): Promise<void> {
       changed = r.modifiedCount === 1;
       if (changed) {
         await admin.BreakGlassGrant.updateMany(
-          { adminUserId: userId, revokedAt: { $exists: false } } as never,
+          // 6d: operator filters must be trusted() (the connection sanitizes filters).
+          { adminUserId: userId, revokedAt: trusted({ $exists: false }) },
           { $set: { revokedAt: new Date() } },
         );
       }

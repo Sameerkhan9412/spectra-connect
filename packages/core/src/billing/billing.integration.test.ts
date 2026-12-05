@@ -427,6 +427,43 @@ describe('recharge (BILL-011/012, SM-005)', () => {
     expect((await wallet(org)).available).toBe(120_000n);
   });
 
+  it('6d-B01: a payment first reported failed and later captured credits once and is refundable', async () => {
+    const org = await newOrg('own6b1');
+    const a = await as('own6b1', org, () =>
+      createRechargeOrder(deps, { creditAmountPaise: '50000', clientRequestKey: key() }),
+    );
+    await as('own6b1', org, () =>
+      simulateMockCheckout(deps, { orderId: a.order.id, outcome: 'failure' }),
+    );
+    await drain();
+    expect((await as('own6b1', org, () => getPaymentOrder(deps, a.order.id))).status).toBe(
+      'attempted',
+    );
+    // Late authorization: the provider now reports the same payment captured.
+    await conn
+      .collection('mock_payment_state')
+      .updateOne(
+        { kind: 'payment', 'data.status': 'failed' },
+        { $set: { 'data.status': 'captured' } },
+      );
+    clock = new Date(clock.getTime() + 6 * 60_000);
+    await sweepPaymentOrders(deps);
+    await sweepPaymentOrders(deps); // a second pass changes nothing
+    expect((await wallet(org)).available).toBe(50_000n);
+    const pay = (await as('own6b1', org, () => listPayments(deps))).orders[0]!.payments[0]!;
+    expect(pay.status).toBe('captured');
+    expect((await ledger(org)).map((e) => e.type)).toEqual(['RECHARGE_CREDIT']);
+    const r = await as('own6b1', org, () =>
+      requestRefund(deps, {
+        paymentId: pay.id,
+        amountPaise: '10000',
+        reason: 'Late capture refund',
+      }),
+    );
+    expect(r.walletPaise).toBe('10000');
+    expect(await reconcileWallet(deps, org, 't')).toEqual([]);
+  });
+
   it('failed payments, amount mismatches and unknown orders never credit; they open cases', async () => {
     const org = await newOrg('own6');
     const a = await as('own6', org, () =>
@@ -1169,12 +1206,102 @@ describe('refunds and disputes (BILL-019/021, SM-009)', () => {
         'REFUND_HOLD',
         outcome === 'processed' ? 'REFUND_DEBIT' : 'REFUND_HOLD_RELEASE',
       ]);
+      // 6d-S03: the audit says the sweeper (not a webhook) finished it.
+      const audit = await runWithContext(systemTenantContext('t', org, 't'), () =>
+        core.AuditLog.findOne({
+          organizationId: org,
+          action: outcome === 'processed' ? 'billing.refund_processed' : 'billing.refund_failed',
+        }).lean(),
+      );
+      expect(audit?.diff).toMatchObject({ via: 'sweeper' });
       // Finished refunds are never checked again; nothing moves twice.
       clock = new Date(clock.getTime() + 10 * 60_000);
       expect((await sweepSubmittedRefunds(deps)).checked).toBe(0);
       expect(await reconcileWallet(deps, org, 't')).toEqual([]);
       clock = new Date('2026-12-03T10:00:00Z');
     }
+  });
+
+  it('6d-B03/B07: a provider amount mismatch stops re-checks and keeps the hold; other providers are never swept', async () => {
+    const { org, payment } = await paidOrg('own6b3');
+    const r = await as('own6b3', org, () =>
+      requestRefund(deps, {
+        paymentId: payment._id.toString(),
+        amountPaise: '30000',
+        reason: 'Mismatch test',
+      }),
+    );
+    await runWithContext(admin(), () =>
+      decideRefund(deps, { refundId: r.refundId, approve: true, reason: 'approved' }),
+    );
+    await submitRefund(deps, org, r.refundId, 't', 1);
+    await outbox.deleteMany({
+      type: trusted({ $in: ['mock.payment_webhook', 'payments.refund_submit'] }) as never,
+    });
+    // B07: a sweeper running with another provider never touches these.
+    const other = Object.create(deps.payments) as typeof deps.payments;
+    Object.defineProperty(other, 'name', { value: 'razorpay-test' });
+    clock = new Date(Date.now() + 3 * 60_000);
+    expect((await sweepSubmittedRefunds({ ...deps, payments: other })).checked).toBe(0);
+    expect((await sweepPaymentOrders({ ...deps, payments: other })).checked).toBe(0);
+    // B03: the provider reports a different amount.
+    const lying = Object.create(deps.payments) as typeof deps.payments;
+    lying.fetchRefund = async (pid, rid) => {
+      const real = await deps.payments.fetchRefund(pid, rid);
+      return { ...real, amountPaise: real.amountPaise - 1n, status: 'processed' };
+    };
+    expect(await sweepSubmittedRefunds({ ...deps, payments: lying })).toEqual({
+      checked: 1,
+      finished: 0,
+    });
+    expect(
+      await billing.ReconciliationCase.countDocuments({ kind: 'refund_amount_mismatch' }),
+    ).toBe(1);
+    expect((await wallet(org)).refundPending).toBe(30_000n); // held until an admin resolves it
+    clock = new Date(clock.getTime() + 10 * 60_000);
+    expect((await sweepSubmittedRefunds({ ...deps, payments: lying })).checked).toBe(0);
+    expect(await reconcileWallet(deps, org, 't')).toEqual([]);
+    clock = new Date('2026-12-03T10:00:00Z');
+  });
+
+  it('6d-B02: a refund that fails during a dispute leaves the payment refundable once the dispute is won', async () => {
+    const { org, payment } = await paidOrg('own6b2');
+    // Provider amount 113 paise: the mock fails this refund.
+    const r = await as('own6b2', org, () =>
+      requestRefund(deps, {
+        paymentId: payment._id.toString(),
+        amountPaise: '96',
+        reason: 'Dispute test',
+      }),
+    );
+    await runWithContext(admin(), () =>
+      decideRefund(deps, { refundId: r.refundId, approve: true, reason: 'approved' }),
+    );
+    await mock.simulateDispute(
+      payment.providerPaymentId,
+      59_000n,
+      'payment.dispute.created',
+      'disp_6b2',
+    );
+    await drain(); // submit → dispute created → refund.failed
+    const failed = await runWithContext(systemTenantContext('t', org, 't'), () =>
+      billing.Refund.findOne({ _id: new Types.ObjectId(r.refundId), organizationId: org }).lean(),
+    );
+    expect(failed?.status).toBe('failed');
+    await mock.simulateDispute(
+      payment.providerPaymentId,
+      59_000n,
+      'payment.dispute.won',
+      'disp_6b2',
+    );
+    await drain();
+    const p = (await as('own6b2', org, () => listPayments(deps))).orders[0]!.payments[0]!;
+    expect(p.status).toBe('captured');
+    const again = await as('own6b2', org, () =>
+      requestRefund(deps, { paymentId: p.id, amountPaise: '1000', reason: 'Refund after dispute' }),
+    );
+    expect(again.walletPaise).toBe('1000');
+    expect(await reconcileWallet(deps, org, 't')).toEqual([]);
   });
 
   it('a refund made outside the platform debits its credit portion and opens a case', async () => {

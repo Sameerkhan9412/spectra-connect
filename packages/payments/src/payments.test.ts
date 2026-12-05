@@ -146,6 +146,7 @@ describe('Razorpay adapter (no network: fake fetch)', () => {
       providerOrderId: 'order_T1',
       amountPaise: '59000',
       currency: 'INR',
+      testMode: true, // 6d-S04
     });
   });
 

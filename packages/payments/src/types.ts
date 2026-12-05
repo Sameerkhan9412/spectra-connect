@@ -72,6 +72,8 @@ export type CheckoutConfig =
       providerOrderId: string;
       amountPaise: string;
       currency: 'INR';
+      /** 6d-S04: the checkout says "Test mode" only when it really is. */
+      testMode: boolean;
     }
   | { kind: 'mock'; providerOrderId: string };
 

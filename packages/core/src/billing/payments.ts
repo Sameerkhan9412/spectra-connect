@@ -380,9 +380,14 @@ async function creditOnce(
             { session },
           );
           payment = created!.toObject();
-        } else if (payment.status === 'authorized' && status !== 'authorized') {
+        } else if (
+          (payment.status === 'authorized' && status !== 'authorized') ||
+          // 6d-B01: a payment first reported failed can later be authorized or captured
+          // (late authorization); it must not stay "failed" (not refundable) once it credits.
+          (payment.status === 'failed' && (status === 'authorized' || status === 'captured'))
+        ) {
           await deps.billing.Payment.updateOne(
-            { _id: payment._id, organizationId: org, status: 'authorized' },
+            { _id: payment._id, organizationId: org, status: payment.status },
             {
               $set: { status, ...(status === 'captured' ? { capturedAt: now } : {}) },
               $inc: { version: 1 },
@@ -799,6 +804,7 @@ export async function sweepPaymentOrders(
   const due = await runWithContext(sys, () =>
     deps.billing.PaymentOrder.find({
       status: trusted({ $in: ['created', 'attempted', 'expired'] }) as unknown as 'created',
+      provider: deps.payments.name, // 6d-B07: never check one provider's orders with another
       sweepAt: trusted({ $lte: now }) as unknown as Date,
       createdAt: trusted({ $gte: new Date(now.getTime() - SWEEP_HORIZON_MS) }) as unknown as Date,
       providerOrderId: trusted({ $type: 'string' }) as unknown as string,

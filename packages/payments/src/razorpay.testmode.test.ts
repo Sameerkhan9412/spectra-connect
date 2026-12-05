@@ -52,7 +52,12 @@ describe.skipIf(!enabled)('Razorpay test mode API (6d, real requests)', () => {
     });
     expect(await rp().fetchOrderPayments(providerOrderId)).toEqual([]);
     const cfg = rp().checkoutConfig(providerOrderId, 100n);
-    expect(cfg).toMatchObject({ kind: 'razorpay', providerOrderId, amountPaise: '100' });
+    expect(cfg).toMatchObject({
+      kind: 'razorpay',
+      providerOrderId,
+      amountPaise: '100',
+      testMode: true,
+    });
   });
 
   it('unknown payments: fetch, capture and refund fail as non-retryable 400s', async () => {
