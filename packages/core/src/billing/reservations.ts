@@ -8,6 +8,7 @@ import {
   type RequestContext,
 } from '../context';
 import { openCase, resolveEscalationInTxn } from './cases';
+import { queueFundsNotice } from './funds-notices';
 import type { ReservationDoc } from './models';
 import { priceFromVersion, resolvePricingVersion } from './pricing';
 import { big, isLedgerReplay, loadWallet, postInTxn, type BillingDeps, moneyTxn } from './wallet';
@@ -147,6 +148,7 @@ export async function applyLineOutcomeInTxn(
     if (line.status !== 'held') return false;
     set['line.status'] = 'pending_reconciliation';
     set['line.deadlineAt'] = new Date(now.getTime() + RECONCILIATION_WINDOW_MS);
+    set['line.uncertainSince'] = now;
     set.pendingReconciliationPaise = big(r.pendingReconciliationPaise) + amount;
   } else {
     const wallet = await loadWallet(deps, organizationId, session);
@@ -213,6 +215,20 @@ export async function applyLineOutcomeInTxn(
     { session },
   );
   if (res.modifiedCount !== 1) throw new AppError('CONFLICT', 'Reservation changed concurrently');
+  // D-078: funds the customer was told about (or that were under investigation) have moved.
+  if (outcome.kind !== 'pending_reconciliation' && (line.escalatedAt || line.heldNoticeAt)) {
+    await queueFundsNotice(
+      deps.outbox,
+      session,
+      {
+        organizationId,
+        event: outcome.kind === 'release' ? 'funds_released' : 'funds_charged',
+        subjectKey: 'messages',
+        subject: 'messages',
+      },
+      now,
+    );
+  }
   if (line.escalatedAt && outcome.kind !== 'pending_reconciliation' && !opts.adminDecision) {
     await resolveEscalationInTxn(
       deps,
@@ -402,6 +418,17 @@ export async function expireReservationLines(deps: BillingDeps, limit = 200) {
                 openedBy: 'billing-deadlines',
               },
               session,
+            );
+            await queueFundsNotice(
+              deps.outbox,
+              session,
+              {
+                organizationId: r.organizationId,
+                event: 'funds_investigation',
+                subjectKey: 'messages',
+                subject: 'messages',
+              },
+              now,
             );
             return 'escalated' as const;
           }

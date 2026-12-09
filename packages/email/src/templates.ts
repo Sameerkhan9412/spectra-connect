@@ -42,6 +42,9 @@ const SUBSCRIPTION: Record<string, string> = {
   pending_payment: 'Your subscription is waiting for payment.',
 };
 
+const FUNDS_SUBJECTS = new Set(['campaign messages', 'messages', 'a refund']);
+const fundsSubject = (v: string | undefined) => (v && FUNDS_SUBJECTS.has(v) ? v : 'a transaction');
+
 const CATALOGUE: Record<string, (d: Data) => NoticeText> = {
   low_balance: (d) => ({
     title: 'Wallet balance is low',
@@ -162,6 +165,43 @@ const CATALOGUE: Record<string, (d: Data) => NoticeText> = {
     title: 'Two-factor reset cancelled',
     body: 'The request to reset two-factor authentication on your account was cancelled. Nothing was changed.',
     link: '/account/security',
+  }),
+  // D-078: held funds. No amounts or provider details: the billing page shows them to the roles
+  // that may see them.
+  funds_held_long: (d) => ({
+    title: 'Funds are held longer than usual',
+    body: `An amount for ${fundsSubject(d.subject)} is still held while we confirm the outcome. It cannot be spent until then. Open Billing to see what is held and why.`,
+    link: '/app/billing',
+  }),
+  funds_investigation: (d) => ({
+    title: 'We are checking a held amount',
+    body: `We started a check on an amount held for ${fundsSubject(d.subject)}. Nothing is charged until the outcome is confirmed. Open Billing for the current status.`,
+    link: '/app/billing',
+  }),
+  funds_charged: (d) => ({
+    title: 'A held amount was charged',
+    body: `An amount that was held for ${fundsSubject(d.subject)} has now been charged. Open Billing to see the ledger entry.`,
+    link: '/app/billing',
+  }),
+  funds_released: (d) => ({
+    title: 'A held amount was released',
+    body: `An amount that was held for ${fundsSubject(d.subject)} is back in your available balance. Open Billing to see the ledger entry.`,
+    link: '/app/billing',
+  }),
+  discrepancy_resolved: (d) => ({
+    title: 'A billing difference was resolved',
+    body: `A difference we found on ${fundsSubject(d.subject)} has been resolved from the payment provider's records. Open Billing to see the ledger entries.`,
+    link: '/app/billing',
+  }),
+  admin_decision_pending: (d) => ({
+    title: 'A money decision is waiting for approval',
+    body: `A second administrator is needed to approve a decision (${clean(d.ticketRef, 80) || 'no ticket'}).`,
+    link: '/admin/cases',
+  }),
+  admin_refund_escalated: (d) => ({
+    title: d.priority === 'high' ? 'High priority: refund unresolved' : 'Refund unresolved',
+    body: `Refund ${clean(d.refundId, 30)} has been unresolved for more than ${clean(d.hours, 6)} hours. Open the reconciliation cases.`,
+    link: '/admin/cases',
   }),
   adjustment_expired: (d) => ({
     title: 'Wallet adjustment request expired',

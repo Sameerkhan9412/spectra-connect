@@ -107,6 +107,15 @@ const serverSchema = z
     BILLING_RECHARGE_MAX_PAISE: z.coerce.number().int().min(100).default(10_000_000),
     /** R1 plan price in paise, GST-exclusive (BILL-001, PROVISIONAL): ₹1,999 per month. */
     BILLING_PLAN_PRICE_PAISE: z.coerce.number().int().min(0).default(199_900),
+    /**
+     * Internal escalation ages for unresolved refunds, in hours (R52, D-078). They are not
+     * provider settlement promises.
+     */
+    REFUND_WARN_HOURS: z.coerce.number().int().min(1).max(720).default(24),
+    REFUND_ESCALATE_HOURS: z.coerce.number().int().min(1).max(720).default(72),
+    REFUND_URGENT_HOURS: z.coerce.number().int().min(1).max(2160).default(168),
+    /** Customers are told about funds held longer than this (D-078). */
+    HELD_FUNDS_NOTICE_HOURS: z.coerce.number().int().min(1).max(720).default(24),
     /** `cloudinary://key:secret@cloud` (MEDIA_STORAGE=cloudinary; secret, never logged). */
     CLOUDINARY_URL: z
       .string()
@@ -218,6 +227,16 @@ const serverSchema = z
         code: 'custom',
         path: ['PAYMENTS_PROVIDER'],
         message: 'the mock payments provider is only allowed with WHATSAPP_PROVIDER=mock',
+      });
+    }
+    if (
+      cfg.REFUND_WARN_HOURS >= cfg.REFUND_ESCALATE_HOURS ||
+      cfg.REFUND_ESCALATE_HOURS >= cfg.REFUND_URGENT_HOURS
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['REFUND_ESCALATE_HOURS'],
+        message: 'refund thresholds must increase: warn < escalate < urgent',
       });
     }
     if (cfg.BILLING_RECHARGE_MIN_PAISE > cfg.BILLING_RECHARGE_MAX_PAISE) {
@@ -396,6 +415,12 @@ export function billingSettings(cfg: ServerConfig) {
     rechargeMaxPaise: BigInt(cfg.BILLING_RECHARGE_MAX_PAISE),
     planPricePaise: BigInt(cfg.BILLING_PLAN_PRICE_PAISE),
     allowSyntheticPricing: cfg.BILLING_ALLOW_SYNTHETIC_PRICING,
+    monitoring: {
+      refundWarnMs: cfg.REFUND_WARN_HOURS * 3600_000,
+      refundEscalateMs: cfg.REFUND_ESCALATE_HOURS * 3600_000,
+      refundUrgentMs: cfg.REFUND_URGENT_HOURS * 3600_000,
+      heldFundsNoticeMs: cfg.HELD_FUNDS_NOTICE_HOURS * 3600_000,
+    },
     production: cfg.APP_ENV === 'production',
     webhookSecret: cfg.PAYMENTS_WEBHOOK_SECRET ?? '',
     priceChangeNoticeMs: cfg.PRICE_CHANGE_NOTICE_DAYS * 24 * 3600_000,

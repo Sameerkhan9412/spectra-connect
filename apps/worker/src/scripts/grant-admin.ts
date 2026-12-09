@@ -6,6 +6,9 @@
  *   pnpm --filter @spectra/worker admin:grant -- someone@example.com --reason "Support lead"
  *   pnpm --filter @spectra/worker admin:grant -- someone@example.com --revoke --reason "Left"
  *
+ * `--billing-contact` marks the person to receive refund escalations (R52); granting again without
+ * it removes the mark.
+ *
  * The account's email must be verified. Revoking also ends the person's open support grants.
  *
  * Uses MONGODB_URI from the environment (git-ignored .env.local). Prints no secrets.
@@ -19,11 +22,12 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2).filter((a) => a !== '--');
   const email = args.find((a) => a.includes('@'))?.toLowerCase();
   const revoke = args.includes('--revoke');
+  const billingContact = args.includes('--billing-contact');
   const ri = args.indexOf('--reason');
   const reason = ri >= 0 ? (args[ri + 1] ?? '').trim() : '';
   if (!email || reason.length < 5) {
     process.stdout.write(
-      'Usage: admin:grant -- <email> --reason "<why, 5+ characters>" [--revoke]\n',
+      'Usage: admin:grant -- <email> --reason "<why, 5+ characters>" [--revoke] [--billing-contact]\n',
     );
     process.exitCode = 2;
     return;
@@ -76,7 +80,13 @@ async function main(): Promise<void> {
       await admin.PlatformAdmin.updateOne(
         { userId },
         {
-          $set: { email, status: 'active', grantedBy: actor, grantedAt: new Date() },
+          $set: {
+            email,
+            status: 'active',
+            billingContact,
+            grantedBy: actor,
+            grantedAt: new Date(),
+          },
           $unset: { revokedAt: 1 },
         },
         { upsert: true },

@@ -59,3 +59,24 @@ Source: the owner's message "Phase 6a decisions are approved with the following 
 | ID | Decision |
 |---|---|
 | D-077 | **6d test-mode session and close-out approved by the owner** ("login and do it by yourself"; close-out instructions of 05-12-2026). Claude drove the Razorpay **test-mode** checkout in a headless browser with two synthetic accounts (`demo.owner.mx9zqxm0@example.test`, `demo.admin.mxa16469@example.test`, domain `example.test`). Recorded choices: (1) Razorpay's test card with the demo bank page replaces the `success@razorpay`/`failure@razorpay` UPI IDs, which the 2026 checkout no longer accepts (PROVIDER_FACTS P10); (2) a delayed payment is tested by paying an order our app had expired, directly at Razorpay; (3) the synthetic accounts are deactivated, not deleted: organizations suspended in the admin console, platform-admin rights revoked through `admin:grant --revoke`, credentials, two-factor secrets and sessions removed; user, organization, ledger and audit records are kept; (4) the read-only reconciliation tool `verify-6d-session.ts` is retained (`reconcile:razorpay`); (5) review findings with no Critical or High: all Medium fixed except the admin resolution path for a refund amount mismatch (R51), and Low findings 6d-B04/B05/B08 accepted as R52/R53 for before production; (6) the low `minimatch` advisory is accepted until the patched release passes the 7-day `minimumReleaseAge` safeguard (R54); the safeguard is not bypassed. Test-mode keys stay in the git-ignored `.env.local`; the first key was regenerated after it appeared in the conversation |
+
+## Phase 6d conditional approval, financial remediation and 6e authorization (08-12-2026)
+
+| ID | Decision |
+|---|---|
+| D-078 | **6d approved conditionally** by the owner: remediate R51–R54 and related items first ("Phase 6d follow-up"). R51: administrative mismatch resolution now. R52: automatic monitoring with configurable 24 h / 72 h / 7 day escalation. R53: never stop checking old payable orders only because of age; reduce frequency. R54: patch if the release is at least 7 days old. 6c-S09 answered: manual charges need **both** a support ticket reference **and** a second administrator. Held-funds notifications: **yes** (in-app, dashboard, email once Resend exists). Verify the exposed Razorpay test key is revoked. |
+| D-079 | **6e (Cloudinary) authorized** by the owner once the follow-up passes verification and review: free tier, synthetic files, signed uploads, authenticated delivery, owner enters credentials in ignored local files. **Stop after 6e** with a completion report before 6f. Restrictions unchanged: no AWS, no paid services or automatic upgrades, no production payments, no live WhatsApp messages, no public tunnels, no real customer data, no Release 2, no remote pushes; local commits allowed for verified changes. |
+
+### Implementation choices under D-078 (Claude; owner may change)
+
+- The same two-person mechanism covers a refund discrepancy, the release of a never-sent refund and a message charge. There is **no single-administrator fallback**: with one administrator these requests wait. At least two platform administrators are needed [CONFIRM WITH CLIENT].
+- Ticket references are checked for form only (for example `SUP-1234`); no ticket system is connected [CONFIRM WITH CLIENT].
+- Releasing an uncertain send (money back to the customer) stays a single-administrator action, as before.
+- General wallet adjustments below the dual-approval limit stay single-administrator (U-06).
+- Billing contacts for refund escalations are administrators granted with `--billing-contact`; with none marked, all active administrators are emailed.
+
+### Change record
+
+| ID | Change |
+|---|---|
+| CR-010 | New requirements BILL-031…035 (D-078). BILL-016 charge decisions now also require BILL-034. |

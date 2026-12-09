@@ -111,6 +111,9 @@ export interface RecipientLine {
   closedAt?: Date;
   /** CR-009 (D-070): reconciliation window ended with no status; funds stay held for an admin decision. */
   escalatedAt?: Date;
+  /** D-078: when the outcome became uncertain, and when the customer was told about the hold. */
+  uncertainSince?: Date;
+  heldNoticeAt?: Date;
 }
 
 export interface CampaignRecipientDoc {
@@ -354,6 +357,8 @@ function recipientSchema() {
         settledPaise: { type: Schema.Types.BigInt },
         closedAt: { type: Date },
         escalatedAt: { type: Date },
+        uncertainSince: { type: Date },
+        heldNoticeAt: { type: Date },
       },
       version: { type: Number, required: true, default: 0 },
     },

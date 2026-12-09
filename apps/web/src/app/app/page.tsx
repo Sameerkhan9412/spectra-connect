@@ -1,6 +1,12 @@
-import { decide, overviewReport, runWithContext, upcomingPriceChanges } from '@spectra/core';
+import {
+  decide,
+  getHeldFunds,
+  overviewReport,
+  runWithContext,
+  upcomingPriceChanges,
+} from '@spectra/core';
 import Link from 'next/link';
-import { Card } from '@/components/ui';
+import { Alert, Card } from '@/components/ui';
 import { inr } from '@/lib/money';
 import { getRuntime } from '@/server/runtime';
 import { getRequestContext } from '@/server/session';
@@ -36,6 +42,11 @@ export default async function OverviewPage({
   const priceChanges = seesPrices
     ? await runWithContext(r.ctx, () => upcomingPriceChanges(rt.billing))
     : [];
+  const held =
+    decide(r.ctx.tenant!.role, 'wallet.view_balance').kind !== 'deny'
+      ? await runWithContext(r.ctx, () => getHeldFunds(rt.campaigns))
+      : null;
+  const needsAttention = held?.items.filter((i) => i.status !== 'waiting_for_confirmation') ?? [];
   const tiles: { label: string; value: number; hint?: string }[] = o
     ? [
         {
@@ -56,6 +67,15 @@ export default async function OverviewPage({
     : [];
   return (
     <div className="space-y-6">
+      {needsAttention.length > 0 && (
+        <Alert tone="warning">
+          {inr(needsAttention.reduce((t, i) => t + BigInt(i.amountPaise), 0n))} of your balance is
+          held while we check its outcome.{' '}
+          <Link className="underline" href="/app/billing">
+            See what is held
+          </Link>
+        </Alert>
+      )}
       {priceChanges.map((p) => (
         <section
           key={p.id}

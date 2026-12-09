@@ -3,6 +3,7 @@ import { createDbConnection, trusted } from '@spectra/database';
 import { clearCollections, startTestReplSet, testTimeout } from '@spectra/database/testing';
 import {
   MockPaymentsProvider,
+  PaymentsProviderError,
   razorpayEventBody,
   signRazorpayBody,
   type ProviderPayment,
@@ -35,6 +36,7 @@ import {
   creditFromPayment,
   getPaymentOrder,
   ingestPaymentWebhook,
+  orderSweepDelay,
   sweepPaymentOrders,
 } from './payments';
 import {
@@ -62,6 +64,10 @@ import {
   setLowBalanceThreshold,
 } from './views';
 import { balancesOf, moneyTxn, type BillingDeps } from './wallet';
+import { monitorRefunds } from './refund-monitor';
+import { registerAdminModels } from '../admin/models';
+import { decideMoneyDecision, requestMoneyDecision } from '../admin/money-decisions';
+import { listCases, replayDeadJob, updateCase, type AdminDeps } from '../admin/service';
 
 let stop: () => Promise<void>;
 let conn: Connection;
@@ -1676,5 +1682,528 @@ describe('5e review regressions', () => {
     await expect(
       runWithContext(systemTenantContext('t', org, 't'), () => entry!.deleteOne()),
     ).rejects.toThrow(/insert-only/);
+  });
+});
+
+describe('Phase 6d follow-up: refund discrepancies, stuck refunds, late payments (D-078)', () => {
+  const sysOf = <T>(org: Types.ObjectId, fn: () => Promise<T>) =>
+    runWithContext(systemTenantContext('t', org, 't'), fn);
+  const asAdmin = <T>(fn: () => Promise<T>, userId = 'fin-1', reauth = true) =>
+    runWithContext(admin(reauth, userId), fn);
+
+  async function adminDeps(payments = deps.payments): Promise<AdminDeps> {
+    const models = registerAdminModels(conn);
+    await models.MoneyDecision.syncIndexes();
+    for (const userId of ['fin-1', 'fin-2', 'fin-3']) {
+      await models.PlatformAdmin.updateOne(
+        { userId },
+        {
+          $set: {
+            email: `${userId}@example.test`,
+            status: 'active',
+            grantedBy: 'test',
+            grantedAt: clock,
+          },
+        },
+        { upsert: true },
+      );
+    }
+    return {
+      conn,
+      core,
+      admin: models,
+      billing: { ...deps, payments },
+      outbox,
+      now: () => clock,
+      adjustmentExpiryMs: 7 * 24 * 3600_000,
+    } as unknown as AdminDeps;
+  }
+
+  /** The real mock with some methods replaced (what the provider "answers"). */
+  function provider(over: Partial<MockPaymentsProvider>): MockPaymentsProvider {
+    return Object.assign(Object.create(mock) as MockPaymentsProvider, over);
+  }
+  const reports = (amountPaise: bigint, status: 'processed' | 'failed' = 'processed') =>
+    provider({
+      fetchRefund: async (pid: string, rid: string) => ({
+        ...(await mock.fetchRefund(pid, rid)),
+        amountPaise,
+        status,
+      }),
+    });
+
+  async function approvedRefund(owner: string) {
+    clock = new Date(Date.now());
+    const org = await newOrg(owner);
+    await recharge(owner, org, 1000);
+    const payment = (await sysOf(org, () =>
+      billing.Payment.findOne({ organizationId: org }).lean(),
+    ))!;
+    const r = await as(owner, org, () =>
+      requestRefund(deps, {
+        paymentId: payment._id.toString(),
+        amountPaise: '30000',
+        reason: 'Follow-up test',
+      }),
+    );
+    await runWithContext(admin(), () =>
+      decideRefund(deps, { refundId: r.refundId, approve: true, reason: 'approved' }),
+    );
+    return { org, payment, refundId: r.refundId };
+  }
+  const refundOf = (org: Types.ObjectId, id: string) =>
+    sysOf(org, () =>
+      billing.Refund.findOne({ _id: new Types.ObjectId(id), organizationId: org }).lean(),
+    );
+  const caseOf = async (a: AdminDeps, kind: string, refundId: string) =>
+    (await asAdmin(() => listCases(a, { kind }))).find((c) => c.refs.refundId === refundId)!;
+
+  /** A submitted refund whose provider amount disagrees: flagged by the sweeper. */
+  async function mismatched(owner: string, providerSays: bigint, status?: 'failed') {
+    const x = await approvedRefund(owner);
+    await submitRefund(deps, x.org, x.refundId, 't', 1);
+    const lying = reports(providerSays, status);
+    clock = new Date(Date.now() + 3 * 60_000);
+    // A "failed" answer is not an amount mismatch, so flag with a processed one first.
+    await sweepSubmittedRefunds({ ...deps, payments: reports(providerSays) });
+    const a = await adminDeps(lying);
+    const c = await caseOf(a, 'refund_amount_mismatch', x.refundId);
+    return { ...x, a, c };
+  }
+
+  it('R51: needs a ticket, a reason and a second administrator; settles with new entries only, once', async () => {
+    const x = await mismatched('r51a', 23_600n);
+    expect(x.c).toMatchObject({ status: 'open', expected: '35400', actual: '23600' });
+    // The true webhook arrives while under review: no money moves.
+    await drain();
+    expect(await wallet(x.org)).toMatchObject({ available: 70_000n, refundPending: 30_000n });
+    // A note cannot close the case; no ticket, no reason, no re-authentication: refused.
+    expect(
+      await code(
+        asAdmin(() => updateCase(x.a, { caseId: x.c.id, text: 'Close it', resolve: true })),
+      ),
+    ).toBe('CONFLICT');
+    const input = {
+      kind: 'refund_mismatch',
+      caseId: x.c.id,
+      ticketRef: 'SUP-101',
+      reason: 'Razorpay dashboard shows a smaller refund',
+    };
+    for (const bad of [{ ticketRef: 'x' }, { reason: 'short' }, { amountPaise: '1' }]) {
+      expect(await code(asAdmin(() => requestMoneyDecision(x.a, { ...input, ...bad })))).toBe(
+        'VALIDATION_FAILED',
+      );
+    }
+    expect(await code(asAdmin(() => requestMoneyDecision(x.a, input), 'fin-1', false))).toBe(
+      'REAUTH_REQUIRED',
+    );
+    // A tenant user is not a platform administrator.
+    expect(await code(as('r51a', x.org, () => requestMoneyDecision(x.a, input)))).not.toBe('ok');
+    const { id } = await asAdmin(() => requestMoneyDecision(x.a, input));
+    expect(await code(asAdmin(() => requestMoneyDecision(x.a, input), 'fin-2'))).toBe('CONFLICT');
+    expect((await wallet(x.org)).refundPending).toBe(30_000n); // nothing moved yet
+
+    const approve = { decisionId: id, approve: true, reason: 'Checked the dashboard' };
+    const checked = { ...approve, evidenceChecked: true };
+    expect(await code(asAdmin(() => decideMoneyDecision(x.a, checked)))).toBe('FORBIDDEN');
+    expect(await code(asAdmin(() => decideMoneyDecision(x.a, approve), 'fin-2'))).toBe(
+      'VALIDATION_FAILED',
+    );
+    // The provider record changed between request and approval.
+    const changed = { ...x.a, billing: { ...deps, payments: reports(23_599n) } };
+    expect(await code(asAdmin(() => decideMoneyDecision(changed, checked), 'fin-2'))).toBe(
+      'CONFLICT',
+    );
+    const results = await Promise.allSettled(
+      ['fin-2', 'fin-3', 'fin-2'].map((u) => asAdmin(() => decideMoneyDecision(x.a, checked), u)),
+    );
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+
+    expect(await wallet(x.org)).toMatchObject({ available: 80_000n, refundPending: 0n });
+    const entries = await ledger(x.org);
+    expect(entries.map((e) => e.type)).toEqual([
+      'RECHARGE_CREDIT',
+      'REFUND_HOLD',
+      'REFUND_DEBIT',
+      'REFUND_HOLD_RELEASE',
+    ]);
+    const refund = (await refundOf(x.org, x.refundId))!;
+    expect(refund.status).toBe('processed');
+    expect(String(refund.providerAmountPaise)).toBe('35400'); // the original stays
+    expect(String(refund.settled!.providerAmountPaise)).toBe('23600');
+    expect(await reconcileWallet(deps, x.org, 't')).toEqual([]);
+    expect((await caseOf(x.a, 'refund_amount_mismatch', x.refundId)) ?? null).toBeNull();
+    const decision = await x.a.admin.MoneyDecision.findById(id).lean();
+    expect(decision).toMatchObject({ status: 'applied', requestedBy: 'fin-1' });
+    expect(decision!.decidedBy).not.toBe('fin-1');
+    expect(
+      await core.PlatformAuditLog.countDocuments({
+        organizationId: x.org,
+        action: 'billing.money_decision_applied',
+      }),
+    ).toBe(1);
+    expect(
+      await outbox.countDocuments({
+        type: 'notify.dispatch',
+        'payload.kind': 'discrepancy_resolved',
+        organizationId: x.org,
+      } as never),
+    ).toBe(1);
+    // A replayed approval and a repeated sweep change nothing.
+    expect(await code(asAdmin(() => decideMoneyDecision(x.a, checked), 'fin-3'))).toBe('NOT_FOUND');
+    clock = new Date(clock.getTime() + 3600_000);
+    await sweepSubmittedRefunds(deps);
+    await drain();
+    expect(await ledger(x.org)).toHaveLength(4);
+  });
+
+  it.each([
+    ['more than recorded', 47_200n, undefined, 60_000n, 'REFUND_DEBIT_EXTERNAL'],
+    ['a failure', 23_600n, 'failed' as const, 100_000n, 'REFUND_HOLD_RELEASE'],
+  ])('R51: the provider reports %s', async (_n, says, status, available, lastType) => {
+    const x = await mismatched(`r51-${says}-${status ?? 'ok'}`, says, status);
+    const { id } = await asAdmin(() =>
+      requestMoneyDecision(x.a, {
+        kind: 'refund_mismatch',
+        caseId: x.c.id,
+        ticketRef: 'SUP-102',
+        reason: 'Provider record differs from ours',
+      }),
+    );
+    await asAdmin(
+      () =>
+        decideMoneyDecision(x.a, {
+          decisionId: id,
+          approve: true,
+          reason: 'Confirmed',
+          evidenceChecked: true,
+        }),
+      'fin-2',
+    );
+    expect(await wallet(x.org)).toMatchObject({ available, refundPending: 0n });
+    expect((await ledger(x.org)).at(-1)!.type).toBe(lastType);
+    expect(await reconcileWallet(deps, x.org, 't')).toEqual([]);
+  });
+
+  it('R52: a lost response is adopted by receipt, never created twice', async () => {
+    for (const [owner, path] of [
+      ['r52a', 'monitor'],
+      ['r52b', 'retry'],
+    ] as const) {
+      const x = await approvedRefund(owner);
+      let creates = 0;
+      const losing = provider({
+        createRefund: async (i: Parameters<MockPaymentsProvider['createRefund']>[0]) => {
+          creates++;
+          await mock.createRefund(i);
+          throw new PaymentsProviderError('timeout', true);
+        },
+      });
+      const d = { ...deps, payments: losing };
+      await expect(submitRefund(d, x.org, x.refundId, 't', 1)).rejects.toThrow('timeout');
+      await outbox.deleteMany({
+        type: trusted({ $in: ['mock.payment_webhook', 'payments.refund_submit'] }) as never,
+      });
+      if (path === 'retry') {
+        await submitRefund(d, x.org, x.refundId, 't', 2);
+      } else {
+        clock = new Date(Date.now() + 6 * 60_000);
+        expect((await monitorRefunds(d)).adopted).toBe(1);
+      }
+      expect(creates).toBe(1);
+      expect((await refundOf(x.org, x.refundId))!.status).toBe('submitted');
+      clock = new Date(Date.now() + 20 * 60_000);
+      await sweepSubmittedRefunds(deps);
+      expect(await wallet(x.org)).toMatchObject({ available: 70_000n, refundPending: 0n });
+      expect((await ledger(x.org)).filter((e) => e.type === 'REFUND_DEBIT')).toHaveLength(1);
+    }
+  });
+
+  it('R52: escalates by age, then releases a never-sent refund with two administrators', async () => {
+    const x = await approvedRefund('r52c');
+    const a = await adminDeps();
+    const told: string[] = [];
+    const run = () =>
+      monitorRefunds(deps, (_s, e) => {
+        told.push(e.priority);
+        return Promise.resolve();
+      });
+    const at = (hours: number) => {
+      clock = new Date(Date.now() + hours * 3600_000);
+    };
+    at(1);
+    expect((await run()).escalated).toBe(0);
+    for (const [hours, priority] of [
+      [25, 'warning'],
+      [73, 'billing'],
+      [169, 'high'],
+    ] as const) {
+      at(hours);
+      expect((await run()).escalated).toBe(1);
+      expect((await run()).escalated).toBe(0);
+      expect((await caseOf(a, 'refund_stuck', x.refundId)).priority).toBe(priority);
+    }
+    expect(told).toEqual(['billing', 'high']);
+    expect(await wallet(x.org)).toMatchObject({ refundPending: 30_000n }); // escalation moves nothing
+
+    const c = await caseOf(a, 'refund_stuck', x.refundId);
+    const input = {
+      kind: 'refund_release_unsent',
+      caseId: c.id,
+      ticketRef: 'SUP-103',
+      reason: 'The refund never reached Razorpay',
+    };
+    // While a job could still send it, nothing may be released.
+    expect(await code(asAdmin(() => requestMoneyDecision(a, input)))).toBe('CONFLICT');
+    await outbox.deleteMany({ type: 'payments.refund_submit' });
+    // An incomplete provider list cannot prove absence.
+    const partial = provider({
+      listRefunds: () => Promise.resolve({ refunds: [], unreadable: 1 }),
+    });
+    expect(
+      await code(
+        asAdmin(() =>
+          requestMoneyDecision({ ...a, billing: { ...deps, payments: partial } }, input),
+        ),
+      ),
+    ).toBe('CONFLICT');
+    const { id } = await asAdmin(() => requestMoneyDecision(a, input));
+    await asAdmin(
+      () =>
+        decideMoneyDecision(a, {
+          decisionId: id,
+          approve: true,
+          reason: 'Checked the dashboard',
+          evidenceChecked: true,
+        }),
+      'fin-2',
+    );
+    expect(await wallet(x.org)).toMatchObject({ available: 100_000n, refundPending: 0n });
+    expect((await refundOf(x.org, x.refundId))!.status).toBe('failed');
+    expect(await reconcileWallet(deps, x.org, 't')).toEqual([]);
+    // The reconciliation history is complete and cannot be edited.
+    const history = await sysOf(x.org, () =>
+      billing.ReconciliationEvent.find({ organizationId: x.org }).sort({ at: 1 }).lean(),
+    );
+    expect(history.map((h) => h.outcome)).toEqual(
+      expect.arrayContaining(['escalated_warning', 'escalated_billing', 'escalated_high']),
+    );
+    await expect(
+      sysOf(x.org, () =>
+        billing.ReconciliationEvent.updateOne(
+          { organizationId: x.org },
+          { $set: { outcome: 'edited' } },
+        ),
+      ),
+    ).rejects.toThrow();
+  });
+
+  it('review: escalation reached while only requested restarts after approval', async () => {
+    clock = new Date(Date.now());
+    const owner = 'r52-req';
+    const org = await newOrg(owner);
+    await recharge(owner, org, 1000);
+    const payment = (await sysOf(org, () =>
+      billing.Payment.findOne({ organizationId: org }).lean(),
+    ))!;
+    const r = await as(owner, org, () =>
+      requestRefund(deps, {
+        paymentId: payment._id.toString(),
+        amountPaise: '30000',
+        reason: 'Waiting for a decision',
+      }),
+    );
+    const base = Date.now();
+    clock = new Date(base + 8 * 86_400_000);
+    expect((await monitorRefunds(deps)).escalated).toBe(1);
+    expect((await refundOf(org, r.refundId))!.escalationLevel).toBe(3);
+    await runWithContext(admin(), () =>
+      decideRefund(deps, { refundId: r.refundId, approve: true, reason: 'approved late' }),
+    );
+    const after = (await refundOf(org, r.refundId))!;
+    expect(after.escalationLevel).toBeUndefined();
+    expect((await monitorRefunds(deps)).escalated).toBe(0); // the clock restarted at approval
+    clock = new Date(clock.getTime() + 25 * 3600_000);
+    expect((await monitorRefunds(deps)).escalated).toBe(1); // money is held now: watched again
+  });
+
+  it('review: a dead submit job cannot be replayed once the hold is released, and a replay blocks the release', async () => {
+    const jobOf = (id: string) => ({ dedupKey: `refund-submit:${id}` });
+    const a = await adminDeps();
+    const age = async (owner: string) => {
+      const x = await approvedRefund(owner);
+      await outbox.updateMany(jobOf(x.refundId), { $set: { status: 'dead' } });
+      clock = new Date(Date.now() + 25 * 3600_000);
+      await monitorRefunds(deps);
+      const c = await caseOf(a, 'refund_stuck', x.refundId);
+      const input = {
+        kind: 'refund_release_unsent',
+        caseId: c.id,
+        ticketRef: 'SUP-201',
+        reason: 'The refund never reached Razorpay',
+      };
+      const { id } = await asAdmin(() => requestMoneyDecision(a, input));
+      return { ...x, id };
+    };
+    const approve = (id: string) => ({
+      decisionId: id,
+      approve: true,
+      reason: 'Checked the dashboard',
+      evidenceChecked: true,
+    });
+    // Released: the dead job is closed, so a later replay finds nothing to replay.
+    const one = await age('r52-m1a');
+    await asAdmin(() => decideMoneyDecision(a, approve(one.id)), 'fin-2');
+    const closed = (await outbox.findOne(jobOf(one.refundId)).lean())!;
+    expect(closed.status).toBe('done');
+    expect(
+      await code(
+        asAdmin(() =>
+          replayDeadJob(a, { eventId: closed._id.toString(), reason: 'replay after release' }),
+        ),
+      ),
+    ).toBe('NOT_FOUND');
+    expect((await refundOf(one.org, one.refundId))!.status).toBe('failed');
+    // Replayed between the request and the approval: the release is refused, money stays held.
+    const two = await age('r52-m1b');
+    await outbox.updateMany(jobOf(two.refundId), { $set: { status: 'pending' } });
+    expect(await code(asAdmin(() => decideMoneyDecision(a, approve(two.id)), 'fin-2'))).toBe(
+      'CONFLICT',
+    );
+    expect(await wallet(two.org)).toMatchObject({ refundPending: 30_000n });
+    expect((await refundOf(two.org, two.refundId))!.status).toBe('approved');
+  });
+
+  it('review: a refund the provider created during a release is reported, not lost', async () => {
+    const x = await approvedRefund('r52-late');
+    // The refund is released (as "never sent") while the provider call is in flight.
+    const slow = provider({
+      createRefund: async (input: Parameters<MockPaymentsProvider['createRefund']>[0]) => {
+        const pr = await mock.createRefund(input);
+        await sysOf(x.org, () =>
+          billing.Refund.updateOne(
+            { _id: new Types.ObjectId(x.refundId), organizationId: x.org },
+            { $set: { status: 'failed' } },
+          ),
+        );
+        return pr;
+      },
+    });
+    await submitRefund({ ...deps, payments: slow }, x.org, x.refundId, 't', 1);
+    const a = await adminDeps();
+    const found = (await asAdmin(() => listCases(a, { kind: 'refund_paid_after_release' }))).find(
+      (c) => c.refs.refundId === x.refundId,
+    );
+    expect(found).toBeTruthy();
+  });
+
+  it('review: an approval applies only the amounts both administrators saw', async () => {
+    const x = await mismatched('r51-drift', 23_600n);
+    const { id } = await asAdmin(() =>
+      requestMoneyDecision(x.a, {
+        kind: 'refund_mismatch',
+        caseId: x.c.id,
+        ticketRef: 'SUP-301',
+        reason: 'Razorpay dashboard shows a smaller refund',
+      }),
+    );
+    // An outside refund on the same payment is processed before the approval.
+    await sysOf(x.org, () =>
+      billing.Payment.updateOne(
+        { _id: x.payment._id, organizationId: x.org },
+        { $set: { walletRefundedPaise: 99_000n } },
+      ),
+    );
+    expect(
+      await code(
+        asAdmin(
+          () =>
+            decideMoneyDecision(x.a, {
+              decisionId: id,
+              approve: true,
+              reason: 'Checked the dashboard',
+              evidenceChecked: true,
+            }),
+          'fin-2',
+        ),
+      ),
+    ).toBe('CONFLICT');
+    expect(await wallet(x.org)).toMatchObject({ available: 70_000n, refundPending: 30_000n });
+  });
+
+  /** SIMULATION: ages the order with the injected clock against the mock provider. */
+  it.each([
+    [10, 'success_silent' as const],
+    [45, 'success' as const],
+  ])('R53: a payment on a %i-day-old order is credited once (%s)', async (days, outcome) => {
+    clock = new Date(Date.now());
+    const owner = `r53-${days}`;
+    const org = await newOrg(owner);
+    const { order } = await as(owner, org, () =>
+      createRechargeOrder(deps, { creditAmountPaise: '100000', clientRequestKey: key() }),
+    );
+    const stored = (await sysOf(org, () =>
+      billing.PaymentOrder.findOne({
+        _id: new Types.ObjectId(order.id),
+        organizationId: org,
+      }).lean(),
+    ))!;
+    clock = new Date(Date.now() + days * 86_400_000);
+    expect((await sweepPaymentOrders(deps)).checked).toBe(1); // still checked, now expired
+    clock = new Date(clock.getTime() + 8 * 86_400_000);
+    const paid = await mock.simulateCheckout(stored.providerOrderId!, outcome);
+    if (outcome === 'success') await drain();
+    await sweepPaymentOrders(deps);
+    await sweepPaymentOrders(deps);
+    expect(await creditFromPayment(deps, paid, 'webhook', 't')).toBe('already');
+    expect((await wallet(org)).available).toBe(100_000n);
+    expect(await ledger(org)).toHaveLength(1);
+  });
+
+  it('R53: polling slows with age and never stops; a bad record or a failing order is isolated', async () => {
+    const d = 86_400_000;
+    expect([0, 2 * d, 10 * d, 60 * d, 400 * d].map(orderSweepDelay)).toEqual([
+      5 * 60_000,
+      3600_000,
+      d,
+      7 * d,
+      30 * d,
+    ]);
+    clock = new Date(Date.now());
+    const ids: string[] = [];
+    const orgs: Types.ObjectId[] = [];
+    for (const owner of ['r53x', 'r53y']) {
+      const org = await newOrg(owner);
+      const { order } = await as(owner, org, () =>
+        createRechargeOrder(deps, { creditAmountPaise: '100000', clientRequestKey: key() }),
+      );
+      const o = (await sysOf(org, () =>
+        billing.PaymentOrder.findOne({
+          _id: new Types.ObjectId(order.id),
+          organizationId: org,
+        }).lean(),
+      ))!;
+      await mock.simulateCheckout(o.providerOrderId!, 'success_silent');
+      ids.push(o.providerOrderId!);
+      orgs.push(org);
+    }
+    const broken = provider({
+      fetchOrderPayments: async (id: string, onUnreadable?: (ref: string) => void) => {
+        if (id === ids[0]) throw new PaymentsProviderError('server error', true);
+        onUnreadable?.('pay_garbled');
+        return mock.fetchOrderPayments(id);
+      },
+    });
+    for (let i = 0; i < 5; i++) {
+      clock = new Date(clock.getTime() + 2 * 3600_000);
+      await sweepPaymentOrders({ ...deps, payments: broken });
+    }
+    expect((await wallet(orgs[1]!)).available).toBe(100_000n);
+    for (const kind of ['order_check_failing', 'payment_record_unreadable']) {
+      expect(await billing.ReconciliationCase.countDocuments({ kind })).toBe(1);
+    }
+    clock = new Date(clock.getTime() + 2 * 3600_000);
+    await sweepPaymentOrders(deps); // the provider recovers
+    expect((await wallet(orgs[0]!)).available).toBe(100_000n);
   });
 });

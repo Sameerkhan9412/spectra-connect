@@ -86,7 +86,21 @@ export interface PaymentsProvider {
     receipt: string;
     notes: Record<string, string>;
   }): Promise<{ providerOrderId: string }>;
-  fetchOrderPayments(providerOrderId: string): Promise<ProviderPayment[]>;
+  /**
+   * Payments of one order. A record that cannot be read is skipped and reported to `onUnreadable`
+   * (its ID when it has a well-formed one), so it never blocks the others (R53).
+   */
+  fetchOrderPayments(
+    providerOrderId: string,
+    onUnreadable?: (ref: string) => void,
+  ): Promise<ProviderPayment[]>;
+  /**
+   * Refunds the provider holds for a payment (R52: adopt an existing refund instead of creating a
+   * second one). `unreadable` counts records that could not be read: with any, absence is unproven.
+   */
+  listRefunds(
+    providerPaymentId: string,
+  ): Promise<{ refunds: ProviderRefund[]; unreadable: number }>;
   fetchPayment(providerPaymentId: string): Promise<ProviderPayment>;
   /** Captures an authorized payment (when auto-capture is not in effect, [VERIFY]). */
   capturePayment(providerPaymentId: string, amountPaise: bigint): Promise<ProviderPayment>;

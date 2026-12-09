@@ -47,16 +47,25 @@ Admin console → **Cases** → filter `unknown_outcome_escalated`.
 
    | Evidence | Decision | Effect |
    |---|---|---|
-   | Meta's records show the message was delivered or billed | **Charge** | The line settles at the message's snapshot price (the same per-message key as a webhook settlement, so it can never be charged twice). The message stays `unknown` in its history, with the decision recorded |
-   | Meta's records show it was not sent or not billed, or there is no record after a reasonable search | **Release** | The reserved amount returns to the organization's available balance. The message becomes `failed_unreconciled` |
+   | Meta's records show the message was delivered or billed | **Charge** (two administrators, §4a) | The line settles at the message's snapshot price (the same per-message key as a webhook settlement, so it can never be charged twice). The message stays `unknown` in its history, with the decision recorded |
+   | Meta's records show it was not sent or not billed, or there is no record after a reasonable search | **Release** (one administrator) | The reserved amount returns to the organization's available balance. The message becomes `failed_unreconciled` |
    | Not yet clear | Add a note and leave the case open | The funds stay held |
 
    A note alone can never close an escalated case while its amount is held: the console refuses, so funds cannot be left held with no open case.
 
    If Meta later reports a **failure** for a message that was charged, a `failed_after_charge` case opens for review. Nothing is reversed automatically.
 
-3. Both decisions need **re-authentication** and a **written reason** of at least 10 characters that names the evidence. Each writes a platform audit record and resolves the case in the same transaction as the money change.
+3. Every step needs **re-authentication** and a **written reason** of at least 10 characters that names the evidence. Each writes a platform audit record and resolves the case in the same transaction as the money change.
 4. Never re-send from the console. If the customer still needs the message, they send it again themselves, as a new, separately billed message.
+
+## 4a. Charging (D-078)
+
+Charging takes money from the customer, so it needs two administrators:
+
+1. The first records the support ticket reference, the justification, the evidence source and where it is kept, the status Meta shows (**delivered, read or billed**) and the date in the evidence.
+2. A **different** administrator checks the ticket and the evidence and approves or rejects. Nobody can approve their own request, and there is no single-administrator fallback.
+
+A missing status is not evidence and cannot be selected. Both administrators, the times, the evidence references and the outcome are kept in the decision record and the audit logs, and the organization is notified. If the amount is released or Meta reports a status first, the pending request is closed.
 
 ## 5. Timelines and reporting
 
@@ -67,6 +76,5 @@ Admin console → **Cases** → filter `unknown_outcome_escalated`.
 ## 6. Open items
 
 - Confirm the 72-hour window and Meta's per-message billing evidence once live traffic exists (6g).
-- Whether escalations should also notify the customer: [CONFIRM WITH CLIENT].
+- Customers are notified (D-078): funds held longer than 24 h (`HELD_FUNDS_NOTICE_HOURS`), investigation started, charged or released. Email delivery to real addresses waits for Resend.
 - Legal review of customer wording for held funds: [NEEDS LEGAL REVIEW].
-- Whether a charge decision should also need a ticket reference or a second administrator (6c-S09): [CONFIRM WITH CLIENT].

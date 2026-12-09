@@ -88,6 +88,8 @@ import {
   updateCase,
   type AdminDeps,
 } from './service';
+import { decideMoneyDecision, requestMoneyDecision } from './money-decisions';
+import { getHeldFunds, notifyLongHeldFunds } from '../reports/held-funds';
 import { campaignExport, csvCell, overviewReport, usageReport } from '../reports/service';
 import { listAdjustments } from './service';
 import { big } from '../billing/wallet';
@@ -1684,6 +1686,33 @@ describe('6c uncertain sends: escalation and admin decision (CR-009, D-070)', ()
     return out;
   }
   const billingModels = () => billing.billing;
+  async function twoAdmins() {
+    for (const userId of ['adm1', 'adm2']) {
+      await grantPlatformAdmin(adm, { userId, email: `${userId}@example.test`, grantedBy: 'test' });
+    }
+  }
+  const chargeInput = (caseId: string) => ({
+    kind: 'uncertain_send_charge',
+    caseId,
+    ticketRef: 'SUP-2001',
+    reason: 'Meta billing report lists the message as delivered',
+    evidenceSource: 'meta_billing_report',
+    evidenceRef: 'billing report row 14',
+    providerStatus: 'delivered',
+    observedAt: clock.toISOString().slice(0, 10),
+  });
+  const approval = (decisionId: string) => ({
+    decisionId,
+    approve: true,
+    reason: 'Checked the report',
+    evidenceChecked: true,
+  });
+  async function chargeByTwo(caseId: string) {
+    await twoAdmins();
+    const { id } = await asAdmin(() => requestMoneyDecision(adm, chargeInput(caseId)));
+    await asAdmin(() => decideMoneyDecision(adm, approval(id)), 'adm2');
+    return id;
+  }
   const caseFor = async (reservationId: Types.ObjectId) =>
     (await asAdmin(() => listCases(adm, { kind: 'unknown_outcome_escalated' }))).find(
       (c) => c.refs.reservationId === reservationId.toString(),
@@ -1751,14 +1780,35 @@ describe('6c uncertain sends: escalation and admin decision (CR-009, D-070)', ()
     const ma = (await msgOf(org, a!.messageId))!;
     expect(ma.status).toBe('failed_unreconciled');
     expect(ma.billing!.settlementState).toBe('released');
-    // Charge: settled at the snapshot price from the held amount (available unchanged).
-    await asAdmin(() =>
-      resolveUnknownOutcome(adm, {
-        caseId: cb.id,
-        decision: 'charge',
-        reason: 'Meta billing report lists the message as delivered',
-      }),
+    // Charge: one administrator cannot; a request and a second administrator are needed.
+    await twoAdmins();
+    expect(
+      await code(
+        asAdmin(() =>
+          resolveUnknownOutcome(adm, {
+            caseId: cb.id,
+            decision: 'charge',
+            reason: 'Meta billing report lists the message as delivered',
+          }),
+        ),
+      ),
+    ).toBe('VALIDATION_FAILED');
+    // No evidence of delivery, no ticket: refused.
+    for (const bad of [{ ticketRef: '' }, { providerStatus: 'sent' }, { evidenceRef: '' }]) {
+      expect(
+        await code(asAdmin(() => requestMoneyDecision(adm, { ...chargeInput(cb.id), ...bad }))),
+      ).toBe('VALIDATION_FAILED');
+    }
+    const { id } = await asAdmin(() => requestMoneyDecision(adm, chargeInput(cb.id)));
+    expect((await wallet(org)).reserved).toBe(afterRelease.reserved);
+    expect(await code(asAdmin(() => decideMoneyDecision(adm, approval(id))))).toBe('FORBIDDEN');
+    expect(
+      await code(asAdmin(() => decideMoneyDecision(adm, approval(id)), 'adm2', { reauth: false })),
+    ).toBe('REAUTH_REQUIRED');
+    const approvals = await Promise.allSettled(
+      [1, 2, 3].map(() => asAdmin(() => decideMoneyDecision(adm, approval(id)), 'adm2')),
     );
+    expect(approvals.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     const afterCharge = await wallet(org);
     expect(afterCharge.reserved).toBe(start.reserved);
     expect(afterCharge.available).toBe(afterRelease.available);
@@ -1800,11 +1850,11 @@ describe('6c uncertain sends: escalation and admin decision (CR-009, D-070)', ()
     await expireReservationLines(billing);
     const c = (await caseFor(a!.reservationId))!;
     const results = await Promise.allSettled(
-      (['release', 'charge', 'release'] as const).map((decision) =>
+      [1, 2, 3].map(() =>
         asAdmin(() =>
           resolveUnknownOutcome(adm, {
             caseId: c.id,
-            decision,
+            decision: 'release',
             reason: 'Concurrent decision test evidence',
           }),
         ),
@@ -1814,6 +1864,122 @@ describe('6c uncertain sends: escalation and admin decision (CR-009, D-070)', ()
     const after = await wallet(org);
     expect(after.reserved).toBe(held.reserved - a!.pricePaise);
     expect(after.available + after.reserved).toBeLessThanOrEqual(held.available + held.reserved);
+  });
+
+  it('held funds are listed per organization and notified once; a release supersedes a pending charge', async () => {
+    const { org, ids } = await readyOrg('u6');
+    const other = await readyOrg('u7');
+    const [a] = await uncertainReplies('u6', org, ids, ['919876543631']);
+    const held = () => as('u6', org, () => getHeldFunds(deps.c));
+    const notices = (kind: string) =>
+      outbox.countDocuments({
+        type: 'notify.dispatch',
+        organizationId: org,
+        'payload.kind': kind,
+      } as never);
+    let view = await held();
+    expect(view.heldForReconciliationPaise).toBe(a!.pricePaise.toString());
+    expect(view.items).toMatchObject([{ status: 'waiting_for_confirmation', count: 1 }]);
+    expect(BigInt(view.totalPaise)).toBe(
+      BigInt(view.availablePaise) + BigInt(view.reservedPaise) + BigInt(view.holdsPaise),
+    );
+    expect((await as('u7', other.org, () => getHeldFunds(deps.c))).items).toEqual([]);
+
+    // A short-lived hold is not announced.
+    expect(await notifyLongHeldFunds(deps.c)).toBe(0);
+    clock = new Date(clock.getTime() + 25 * 3600_000);
+    expect(await notifyLongHeldFunds(deps.c)).toBe(1);
+    expect(await notifyLongHeldFunds(deps.c)).toBe(0);
+    expect(await notices('funds_held_long')).toBe(1);
+
+    clock = new Date(clock.getTime() + 48 * 3600_000);
+    await expireReservationLines(billing);
+    expect(await notices('funds_investigation')).toBe(1);
+    view = await held();
+    expect(view.items).toMatchObject([{ status: 'under_investigation' }]);
+
+    await twoAdmins();
+    const c = (await caseFor(a!.reservationId))!;
+    const { id } = await asAdmin(() => requestMoneyDecision(adm, chargeInput(c.id)));
+    await asAdmin(() =>
+      resolveUnknownOutcome(adm, {
+        caseId: c.id,
+        decision: 'release',
+        reason: 'The evidence was for another message',
+      }),
+    );
+    expect(await code(asAdmin(() => decideMoneyDecision(adm, approval(id)), 'adm2'))).toBe(
+      'NOT_FOUND',
+    );
+    expect((await adm.admin.MoneyDecision.findById(id).lean())!.status).toBe('superseded');
+    expect(await notices('funds_released')).toBe(1);
+    expect(await notices('funds_charged')).toBe(0);
+    expect((await held()).items).toEqual([]);
+    await drain(); // the notices render and deliver
+  });
+
+  it('review: held funds show names and refunds only to roles that may see that data', async () => {
+    const { org, templateId } = await readyOrg('u8');
+    await optedIn('u8', org, '+919876540408'); // mock: ambiguous (timeout after send)
+    const numberId = await numberIdOf(org);
+    const { id: campaignId } = await as('u8', org, () =>
+      createCampaign(deps.c, {
+        name: 'Secret launch',
+        numberId,
+        templateId,
+        audience: { tags: ['vip'] },
+        variableMapping: [{ source: 'name', fallback: 'there' }],
+      }),
+    );
+    const saved = deps.c.mockStatusDelayMs;
+    deps.c.mockStatusDelayMs = 30 * 24 * 3600_000;
+    try {
+      await as('u8', org, () => launchCampaign(deps.c, campaignId, { mode: 'now' }));
+      await drain();
+    } finally {
+      if (saved === undefined) delete deps.c.mockStatusDelayMs;
+      else deps.c.mockStatusDelayMs = saved;
+    }
+    await outbox.deleteMany({ type: 'mock.meta_webhook' });
+    await addMember(org, 'u8', 'dev8', 'developer');
+    await addMember(org, 'u8', 'mkt8', 'marketer');
+    const view = (u: string) => as(u, org, () => getHeldFunds(deps.c));
+    const owner = await view('u8');
+    expect(owner.items[0]).toMatchObject({ kind: 'campaign', id: campaignId });
+    expect(owner.items[0]!.label).toContain('Secret launch');
+    const dev = await view('dev8');
+    expect(dev.heldForReconciliationPaise).toBe(owner.heldForReconciliationPaise); // totals stay
+    expect(dev.totalPaise).toBe(owner.totalPaise);
+    expect(dev.items).toMatchObject([{ kind: 'campaign', id: null, label: 'Campaign messages' }]);
+    expect(JSON.stringify(dev)).not.toContain(campaignId);
+    expect(JSON.stringify(dev)).not.toContain('Secret launch');
+    expect((await view('mkt8')).items[0]!.id).toBe(campaignId); // marketers see campaigns
+  });
+
+  it('review: the charge request shows the case, message and amount, and approval re-checks them', async () => {
+    const { org, ids } = await readyOrg('u9');
+    const [a] = await uncertainReplies('u9', org, ids, ['919876543651']);
+    clock = new Date(clock.getTime() + 73 * 3600_000);
+    await expireReservationLines(billing);
+    await twoAdmins();
+    const c = (await caseFor(a!.reservationId))!;
+    const { id } = await asAdmin(() => requestMoneyDecision(adm, chargeInput(c.id)));
+    const m = (await adm.admin.MoneyDecision.findById(id).lean())!;
+    expect(m.evidence).toMatchObject({ caseId: c.id, amountPaise: a!.pricePaise.toString() });
+    expect(m.evidence.messageId).toMatch(/^[0-9a-f]{24}$/);
+    expect(m.effect.chargePaise).toBe(a!.pricePaise.toString());
+    // Evidence dated before the message existed is refused.
+    expect(
+      await code(
+        asAdmin(() =>
+          requestMoneyDecision(adm, {
+            ...chargeInput(c.id),
+            ticketRef: 'SUP-2002',
+            observedAt: '2020-01-01',
+          }),
+        ),
+      ),
+    ).toBe('VALIDATION_FAILED');
   });
 
   it('a late provider status still settles an escalated line and closes its case', async () => {
@@ -1893,13 +2059,17 @@ describe('6c uncertain sends: escalation and admin decision (CR-009, D-070)', ()
       expect((await as(owner, org, () => getCampaign(deps.c, campaignId))).status).not.toBe(
         'financially_closed',
       );
-      await asAdmin(() =>
-        resolveUnknownOutcome(adm, {
-          caseId: cases[0]!.id,
-          decision,
-          reason: 'Checked Meta records after a full search',
-        }),
-      );
+      if (decision === 'charge') {
+        await chargeByTwo(cases[0]!.id);
+      } else {
+        await asAdmin(() =>
+          resolveUnknownOutcome(adm, {
+            caseId: cases[0]!.id,
+            decision,
+            reason: 'Checked Meta records after a full search',
+          }),
+        );
+      }
       const after2 = await wallet(org);
       expect(after2.reserved).toBe(held.reserved - big(rec!.line.amountPaise));
       expect(after2.available).toBe(

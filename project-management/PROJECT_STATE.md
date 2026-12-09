@@ -4,9 +4,9 @@
 |---|---|
 | Project | Spectra Connect (repo name `spectra-connect`, Spectra Technologies) |
 | Execution mode | Phase-wise (approval required at every gate) |
-| Current phase | 6 — Integrations. 6a (D-064), 6b (D-070) and 6c (D-076) approved. **6d complete (D-077): Razorpay test mode verified; awaiting owner approval before 6e** |
-| Next step | **Stop.** Owner reviews `project-management/PHASE6D_REPORT.md` and approves 6d (or not) before Phase 6e starts. Open owner questions: 6c-S09 (second approver or ticket for "charge" decisions); customer notice for held funds [CONFIRM WITH CLIENT] |
-| Last updated | 04-12-2026 |
+| Current phase | 6 — Integrations. 6a–6d approved. **6d follow-up (financial remediation, D-078) complete and verified; Phase 6e (Cloudinary, D-079) authorized and in progress. Stop after 6e for the completion report before 6f** |
+| Next step | Phase 6e: owner creates the free Cloudinary account and enters credentials in `.env.local`; Claude implements and verifies 6e, then stops with `PHASE6E_REPORT.md` |
+| Last updated | 08-12-2026 |
 
 ## Stack baseline (D-020; final choices at Gate 2)
 Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set) + Mongoose or justified alternative · Cloudinary · Redis (cloud, BullMQ-compatible, TBD) + BullMQ · React Flow · Tailwind + shadcn/ui · Node workers · Razorpay (test mode) · Meta WhatsApp Cloud API via adapter (mock default) · Zod · Vitest · Playwright · Docker (future Linux deploy) · GitHub Actions · pnpm + Turborepo (subject to review) · Auth: Auth.js vs Better Auth ADR at Gate 2.
@@ -93,6 +93,7 @@ Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set
 | 04-12-2026 | Phase 6c | Completed: Atlas as the real database, MongoDB-only queues and shared limits (ADR-015), uncertain-send escalation and admin decisions (CR-009), media checksum record. Atlas run 200 passed / 0 failed / 1 skipped (outage test); local `pnpm verify` 346 passed; E2E 46/18 skipped; audit clean. Security and billing-integrity reviews: 1 High and 6 Medium fixed; R49, R50 added. **Awaiting approval** before 6d |
 | 04-12-2026 | Phase 6c approval, 6d start | **6c approved** (D-076). **6d started**: Razorpay test mode only, no tunnel, owner-entered keys; 6c-S09 and the held-funds notice remain open owner questions |
 | 04-12-2026 | 6d offline part | Done and committed locally: refund idempotency header (verified against Razorpay docs), refund sweeper for no-tunnel completion, nonce CSP with Razorpay allow-list (5e-S09), key check script, opt-in test-mode suite, owner runbook. Waiting for owner-entered test keys |
+| 08-12-2026 | 6d conditional approval; follow-up; 6e authorization (D-078, D-079) | Owner approved 6d on condition that the financial remediation is done first; authorized 6e after it passes verification and review; stop after 6e before 6f |
 | 05-12-2026 | 6d test-mode session and close-out (D-077) | Real Razorpay test-mode checkout, failed payment, delayed payment on an expired order and refund all reconciled with Razorpay. Reviews: 0 Critical/High; Medium 6d-B01/B02/S01 fixed, 6d-B03 partly (R51); Low fixed or accepted (R52–R54). Synthetic accounts deactivated; app stopped. Report `PHASE6D_REPORT.md`; reviews `docs/reviews/PHASE6D_REVIEWS.md`. Committed locally; not pushed |
 
 ## Blocked / open
@@ -117,5 +118,7 @@ Windows Server 2022 Eval, 16 GB RAM · Node 24.22.1, npm 12.2.1, corepack 0.36.0
 - Phase 6a (03-12-2026): `pnpm verify` PASS (291 tests), E2E 46 passed / 18 skipped (two full runs), `pnpm audit` clean, traceability 0 errors. All mocked/local; no real external service used
 - Phase 4: `pnpm verify` PASS (39 tests), E2E 10/10 PASS, audit clean; Atlas/Redis checks NOT EXECUTED (no credentials); CI NOT EXECUTED (no remote). Details: `project-management/PHASE4_REPORT.md`
 
+- 6d follow-up (08-12-2026): `pnpm verify` PASS (core 193 tests), `pnpm test:atlas` and `pnpm test:razorpay` (real Razorpay **test mode**) passed after the review fixes (see PHASE6D_REPORT.md), E2E 49 passed / 19 skipped, `pnpm audit` clean, traceability 289 requirements 0 errors. Two independent reviews; all mandatory findings fixed. R53 over-7-day test is a **simulation**; the real one is NOT EXECUTED.
+
 ## Next action
-6c is complete and awaits owner approval (`project-management/PHASE6C_REPORT.md`). Do not start 6d without approval. Open owner questions: 6c-S09 (charge decisions: ticket reference or second approver), customer notice for held funds. Live Meta verification remains 6g (separate approval).
+Phase 6e (Cloudinary media storage, D-079) is authorized after the 6d follow-up passed. Give the owner account-setup steps and the exact environment variables first; the owner enters credentials in ignored local files. Stop after 6e with the completion report; do not start 6f. Live Meta verification remains 6g (separate approval).

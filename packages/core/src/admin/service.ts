@@ -8,6 +8,7 @@ import { findLiveSubscription } from '../billing/subscriptions';
 import { balancesOf, big, moneyTxn, postInTxn, type BillingDeps } from '../billing/wallet';
 import { pauseCampaignsForSuspension } from '../campaigns/engine';
 import { closeLinesInTxn } from '../campaigns/lines';
+import { OPEN_REFUND } from '../billing/refunds';
 import { applyLineOutcomeInTxn } from '../billing/reservations';
 import type { CampaignDeps } from '../campaigns/deps';
 import { currentContext, runWithContext, type RequestContext } from '../context';
@@ -849,17 +850,31 @@ const caseListInput = z.strictObject({
 export async function listCases(deps: AdminDeps, input: unknown = {}) {
   adminCtx();
   const d = parse(caseListInput, input);
-  const rows = await deps.billing.billing.ReconciliationCase.find({
-    status: d.status,
-    ...(d.kind ? { kind: d.kind } : {}),
-  } as never)
-    .setOptions({ crossTenant: 'admin case list' })
-    .sort({ createdAt: -1 })
-    .limit(100)
-    .lean();
+  const find = (extra: Record<string, unknown>, limit: number) =>
+    deps.billing.billing.ReconciliationCase.find({
+      status: d.status,
+      ...(d.kind ? { kind: d.kind } : {}),
+      ...extra,
+    } as never)
+      .setOptions({ crossTenant: 'admin case list' })
+      .sort({ createdAt: -1 })
+      .limit(limit)
+      .lean();
+  // R52: escalated cases are old by nature, so they are fetched on their own and never pushed off
+  // the list by newer ones.
+  const [urgent, recent] = await Promise.all([
+    find({ priority: trusted({ $exists: true }) }, 100),
+    find({}, 100),
+  ]);
+  const seen = new Set(urgent.map((c) => c._id.toString()));
+  const rows = [...urgent, ...recent.filter((c) => !seen.has(c._id.toString()))];
+  // R52: highest priority first.
+  const rank = { high: 3, billing: 2, warning: 1 };
+  rows.sort((x, y) => (y.priority ? rank[y.priority] : 0) - (x.priority ? rank[x.priority] : 0));
   return rows.map((c) => ({
     id: c._id.toString(),
     kind: c.kind,
+    priority: c.priority ?? null,
     organizationId: c.organizationId?.toString() ?? null,
     refs: c.refs,
     expected: c.expected ?? null,
@@ -870,6 +885,13 @@ export async function listCases(deps: AdminDeps, input: unknown = {}) {
     createdAt: c.createdAt.toISOString(),
   }));
 }
+
+const REFUND_CASE_KINDS = [
+  'refund_amount_mismatch',
+  'refund_stuck',
+  'refund_submit_ambiguous',
+  'refund_provider_ambiguous',
+];
 
 const caseNoteInput = z.strictObject({
   caseId: oid,
@@ -930,6 +952,27 @@ export async function updateCase(deps: AdminDeps, input: unknown) {
         );
       }
     }
+    // R51/R52: a refund case stays open while its refund is unfinished (funds may be held).
+    if (d.resolve && REFUND_CASE_KINDS.includes(c.kind) && c.organizationId) {
+      const org = c.organizationId;
+      const id = c.refs.refundId;
+      const refund =
+        id && /^[0-9a-f]{24}$/.test(id)
+          ? await runWithContext(adminTenantContext(ctx, org), () =>
+              deps.billing.billing.Refund.findOne(
+                { _id: new Types.ObjectId(id), organizationId: org },
+                { status: 1 },
+                { session },
+              ).lean(),
+            )
+          : null;
+      if (refund && OPEN_REFUND.includes(refund.status)) {
+        throw new AppError(
+          'CONFLICT',
+          'The refund is not finished. It closes by itself, or through a two-person decision.',
+        );
+      }
+    }
     const r = await deps.billing.billing.ReconciliationCase.updateOne(
       { _id: d.caseId, status: 'open' } as never,
       {
@@ -956,17 +999,141 @@ export async function updateCase(deps: AdminDeps, input: unknown) {
 
 const unknownDecisionInput = z.strictObject({
   caseId: oid,
-  decision: z.enum(['release', 'charge']),
+  // 6c-S09 (D-078): charging needs two administrators (`requestMoneyDecision`).
+  decision: z.literal('release', 'A charge needs a request and a second administrator'),
   reason: z.string().trim().min(10, 'Describe the evidence (at least 10 characters)').max(1000),
 });
 
+/** Stored references are validated, never turned into fresh random IDs (6c-S06). */
+function caseRef(v: string | undefined) {
+  if (!v || !/^[0-9a-f]{24}$/.test(v))
+    throw new AppError('CONFLICT', 'Case references are incomplete');
+  return new Types.ObjectId(v);
+}
+
+const closedByProvider = () =>
+  new AppError(
+    'CONFLICT',
+    'Meta already reported a status for this message and it is being settled or was closed. Reload; resolve the case with a note once the line is closed.',
+  );
+
 /**
- * CR-009 (D-070): decides an escalated unknown outcome (runbook docs/runbooks/UNCERTAIN_SENDS.md).
- * `release` returns the held amount (message → failed_unreconciled); `charge` settles the line at
- * its snapshot price on provider evidence, with the same per-message settlement key as a status
- * webhook, so it can never be charged twice. Re-authentication, a reason naming the evidence, an
- * audit record and the case resolution happen in the same transaction as the money change.
- * Never re-sends anything.
+ * Closes the held line of an escalated unknown outcome inside the caller's transaction: release,
+ * or settle at the snapshot price with the same per-message key as a status webhook, so it can
+ * never be charged twice. Refuses once the provider has reported anything. Never re-sends.
+ */
+export async function closeUnknownLineInTxn(
+  deps: AdminDeps,
+  session: ClientSession,
+  tctx: RequestContext,
+  c: { _id: Types.ObjectId; refs: Record<string, string> },
+  org: Types.ObjectId,
+  decision: 'release' | 'charge',
+): Promise<void> {
+  const now = deps.now();
+  const Message = deps.campaigns.campaigns.Message;
+  const reservationId = caseRef(c.refs.reservationId);
+  // 6c-F3: decide only while the message itself still has no provider evidence.
+  const loadUncertain = async (messageId: Types.ObjectId) => {
+    const m = await Message.findOne({ _id: messageId, organizationId: org }, null, {
+      session,
+    }).lean();
+    if (!m || m.status !== 'unknown' || (m.billing?.settlementState ?? 'none') !== 'none') {
+      throw closedByProvider();
+    }
+  };
+  // 6c-F2: the message records the decision, so later webhooks and reports agree with it.
+  const markMessage = async (messageId: Types.ObjectId, charged: boolean) => {
+    const u = await Message.updateOne(
+      {
+        _id: messageId,
+        organizationId: org,
+        status: 'unknown',
+        'billing.settlementState': 'none',
+      },
+      charged
+        ? {
+            $set: { 'billing.settlementState': 'settled', 'billing.billable': true },
+            $inc: { version: 1 },
+          }
+        : {
+            $set: { status: 'failed_unreconciled', 'billing.settlementState': 'released' },
+            $push: { statusHistory: { status: 'failed_unreconciled', at: now } },
+            $inc: { version: 1 },
+          },
+      { session },
+    );
+    if (u.modifiedCount !== 1) throw closedByProvider();
+  };
+  if (c.refs.recipientId) {
+    const rec = await deps.campaigns.campaigns.CampaignRecipient.findOne(
+      { _id: caseRef(c.refs.recipientId), organizationId: org },
+      null,
+      { session },
+    ).lean();
+    if (!rec || rec.line.status !== 'pending_reconciliation') throw closedByProvider();
+    if (!rec.messageId) throw new AppError('CONFLICT', 'Case references are incomplete');
+    await loadUncertain(rec.messageId);
+    await closeLinesInTxn(
+      deps.campaigns,
+      session,
+      tctx,
+      org,
+      reservationId,
+      decision === 'release'
+        ? [{ recipient: rec, kind: 'release', adminDecision: true }]
+        : [
+            {
+              recipient: rec,
+              kind: 'settle',
+              messageId: rec.messageId.toString(),
+              adminDecision: true,
+            },
+          ],
+    );
+    await markMessage(rec.messageId, decision === 'charge');
+    // 6c-F6: the campaign close check is queued in the same transaction.
+    await enqueue(
+      deps.outbox,
+      session,
+      {
+        type: 'campaign.check_close',
+        organizationId: org,
+        dedupKey: `check-close:case:${c._id.toString()}`,
+        payload: { organizationId: org.toString(), campaignId: rec.campaignId.toString() },
+      },
+      now,
+    );
+    return;
+  }
+  const res = await deps.billing.billing.Reservation.findOne(
+    { _id: reservationId, organizationId: org },
+    null,
+    { session },
+  ).lean();
+  if (!res?.line || res.line.status !== 'pending_reconciliation') throw closedByProvider();
+  if (res.ref.kind !== 'message') throw new AppError('CONFLICT', 'No message for this line');
+  const messageId = caseRef(res.ref.id);
+  await loadUncertain(messageId);
+  await applyLineOutcomeInTxn(
+    deps.billing,
+    session,
+    tctx,
+    org,
+    reservationId,
+    decision === 'release'
+      ? { kind: 'release', reason: 'unknown outcome released by an administrator' }
+      : { kind: 'settle', messageId: res.ref.id },
+    { adminDecision: true },
+  );
+  await markMessage(messageId, decision === 'charge');
+}
+
+/**
+ * CR-009 (D-070): releases the held amount of an escalated unknown outcome (message →
+ * failed_unreconciled; runbook docs/runbooks/UNCERTAIN_SENDS.md). Re-authentication, a reason,
+ * the audit record and the case resolution happen in the same transaction as the money change. A
+ * pending charge request for the case is superseded.
  */
 export async function resolveUnknownOutcome(deps: AdminDeps, input: unknown) {
   const d = parse(unknownDecisionInput, input);
@@ -978,21 +1145,9 @@ export async function resolveUnknownOutcome(deps: AdminDeps, input: unknown) {
     throw new AppError('NOT_FOUND', 'Escalated case not found');
   }
   if (c.status !== 'open') throw new AppError('CONFLICT', 'This case is already resolved');
-  // 6c-S06: stored references are validated, never turned into fresh random IDs.
-  const refId = (v: string | undefined) => {
-    if (!v || !/^[0-9a-f]{24}$/.test(v))
-      throw new AppError('CONFLICT', 'Case references are incomplete');
-    return new Types.ObjectId(v);
-  };
   const org = c.organizationId;
   const tctx = adminTenantContext(ctx, org);
-  const closedByProvider = () =>
-    new AppError(
-      'CONFLICT',
-      'Meta already reported a status for this message and it is being settled or was closed. Reload; resolve the case with a note once the line is closed.',
-    );
   const now = deps.now();
-  const Message = deps.campaigns.campaigns.Message;
   await runWithContext(tctx, () =>
     moneyTxn(deps.billing, async (session) => {
       const open = await deps.billing.billing.ReconciliationCase.findOne(
@@ -1003,106 +1158,23 @@ export async function resolveUnknownOutcome(deps: AdminDeps, input: unknown) {
         .setOptions({ crossTenant: 'admin unknown-outcome decision' })
         .lean();
       if (!open) throw new AppError('CONFLICT', 'This case is already resolved');
-      const reservationId = refId(c.refs.reservationId);
-      // 6c-F3: decide only while the message itself still has no provider evidence.
-      const loadUncertain = async (messageId: Types.ObjectId) => {
-        const m = await Message.findOne({ _id: messageId, organizationId: org }, null, {
-          session,
-        }).lean();
-        if (!m || m.status !== 'unknown' || (m.billing?.settlementState ?? 'none') !== 'none') {
-          throw closedByProvider();
-        }
-        return m;
-      };
-      // 6c-F2: the message records the decision, so later webhooks and reports agree with it.
-      const markMessage = async (messageId: Types.ObjectId, charged: boolean) => {
-        const u = await Message.updateOne(
-          {
-            _id: messageId,
-            organizationId: org,
-            status: 'unknown',
-            'billing.settlementState': 'none',
+      await closeUnknownLineInTxn(deps, session, tctx, c, org, d.decision);
+      await deps.admin.MoneyDecision.updateMany(
+        { caseId: c._id, status: 'pending_approval' },
+        {
+          $set: {
+            status: 'superseded',
+            decidedAt: now,
+            decisionReason: 'The held amount was released',
           },
-          charged
-            ? {
-                $set: { 'billing.settlementState': 'settled', 'billing.billable': true },
-                $inc: { version: 1 },
-              }
-            : {
-                $set: { status: 'failed_unreconciled', 'billing.settlementState': 'released' },
-                $push: { statusHistory: { status: 'failed_unreconciled', at: now } },
-                $inc: { version: 1 },
-              },
-          { session },
-        );
-        if (u.modifiedCount !== 1) throw closedByProvider();
-      };
-      if (c.refs.recipientId) {
-        const rec = await deps.campaigns.campaigns.CampaignRecipient.findOne(
-          { _id: refId(c.refs.recipientId), organizationId: org },
-          null,
-          { session },
-        ).lean();
-        if (!rec || rec.line.status !== 'pending_reconciliation') throw closedByProvider();
-        if (!rec.messageId) throw new AppError('CONFLICT', 'Case references are incomplete');
-        await loadUncertain(rec.messageId);
-        await closeLinesInTxn(
-          deps.campaigns,
-          session,
-          tctx,
-          org,
-          reservationId,
-          d.decision === 'release'
-            ? [{ recipient: rec, kind: 'release', adminDecision: true }]
-            : [
-                {
-                  recipient: rec,
-                  kind: 'settle',
-                  messageId: rec.messageId.toString(),
-                  adminDecision: true,
-                },
-              ],
-        );
-        await markMessage(rec.messageId, d.decision === 'charge');
-        // 6c-F6: the campaign close check is queued in the same transaction.
-        await enqueue(
-          deps.outbox,
-          session,
-          {
-            type: 'campaign.check_close',
-            organizationId: org,
-            dedupKey: `check-close:case:${c._id.toString()}`,
-            payload: { organizationId: org.toString(), campaignId: rec.campaignId.toString() },
-          },
-          now,
-        );
-      } else {
-        const res = await deps.billing.billing.Reservation.findOne(
-          { _id: reservationId, organizationId: org },
-          null,
-          { session },
-        ).lean();
-        if (!res?.line || res.line.status !== 'pending_reconciliation') throw closedByProvider();
-        if (res.ref.kind !== 'message') throw new AppError('CONFLICT', 'No message for this line');
-        const messageId = refId(res.ref.id);
-        await loadUncertain(messageId);
-        await applyLineOutcomeInTxn(
-          deps.billing,
-          session,
-          tctx,
-          org,
-          reservationId,
-          d.decision === 'release'
-            ? { kind: 'release', reason: 'unknown outcome released by an administrator' }
-            : { kind: 'settle', messageId: res.ref.id },
-          { adminDecision: true },
-        );
-        await markMessage(messageId, d.decision === 'charge');
-      }
+          $unset: { activeKey: '' },
+        },
+        { session },
+      );
       await deps.billing.billing.ReconciliationCase.updateOne(
         { _id: c._id, status: 'open' } as never,
         {
-          $push: { notes: { at: now, by: admin.userId, text: `${d.decision}: ${d.reason}` } },
+          $push: { notes: { at: now, by: admin.userId, text: `release: ${d.reason}` } },
           $set: { status: 'resolved' },
         },
         { session },
@@ -1111,10 +1183,7 @@ export async function resolveUnknownOutcome(deps: AdminDeps, input: unknown) {
         deps.billing,
         ctx,
         {
-          action:
-            d.decision === 'release'
-              ? 'billing.unknown_outcome_released'
-              : 'billing.unknown_outcome_charged',
+          action: 'billing.unknown_outcome_released',
           target: { kind: 'reconciliation_case', id: c._id.toString() },
           diff: { refs: c.refs, decision: d.decision },
           reason: d.reason,

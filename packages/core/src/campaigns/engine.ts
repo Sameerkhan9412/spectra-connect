@@ -5,6 +5,7 @@ import { metaStatusPayload, mockStatusSequence, type SendResult } from '@spectra
 import { Types, type ClientSession } from 'mongoose';
 import { recordAudit } from '../audit';
 import { openCase } from '../billing/cases';
+import { queueFundsNotice } from '../billing/funds-notices';
 import { applyLineOutcomeInTxn, lateSettleInTxn } from '../billing/reservations';
 import { priceFromVersion, resolvePricingVersion } from '../billing/pricing';
 import { findLiveSubscription } from '../billing/subscriptions';
@@ -2159,6 +2160,17 @@ export async function runCampaignMaintenance(deps: CampaignDeps) {
                 openedBy: 'billing-deadlines',
               },
               session,
+            );
+            await queueFundsNotice(
+              deps.billing.outbox,
+              session,
+              {
+                organizationId: r.organizationId,
+                event: 'funds_investigation',
+                subjectKey: `campaign:${r.campaignId.toString()}`,
+                subject: 'campaign messages',
+              },
+              now,
             );
             outcome = 'escalated';
             return;

@@ -1,6 +1,6 @@
 import { isDuplicateKeyError, trusted } from '@spectra/database';
 import { creditPortion, refundTaxPortion } from '@spectra/billing-math';
-import { isPaymentsProviderError, type PaymentEvent } from '@spectra/payments';
+import { isPaymentsProviderError, type PaymentEvent, type ProviderRefund } from '@spectra/payments';
 import { AppError } from '@spectra/shared-types';
 import { Types, type ClientSession } from 'mongoose';
 import { z } from 'zod';
@@ -16,6 +16,8 @@ import { enqueue, PermanentJobError } from '../jobs/outbox';
 import { adminTenantContext, assertPlatformAdmin, platformAudit } from './admin';
 import type { PaymentDoc, PaymentOrderDoc, RefundDoc } from './models';
 import { openCase } from './cases';
+import { queueFundsNotice } from './funds-notices';
+import { recordOutcomeChange, recordReconciliation } from './recon-history';
 import { GRACE_MS } from './subscriptions';
 import { big, isLedgerReplay, loadWallet, postInTxn, type BillingDeps, moneyTxn } from './wallet';
 
@@ -27,11 +29,12 @@ import { big, isLedgerReplay, loadWallet, postInTxn, type BillingDeps, moneyTxn 
  */
 
 const REFUNDABLE: PaymentDoc['status'][] = ['captured', 'partially_refunded'];
+export const OPEN_REFUND: RefundDoc['status'][] = ['requested', 'approved', 'submitted'];
 
 /** What finished a refund step, recorded on audits and cases (6d-S03). */
-export type RefundVia = 'webhook' | 'sweeper' | 'submit';
+export type RefundVia = 'webhook' | 'sweeper' | 'submit' | 'monitor' | 'admin';
 
-async function orderOf(deps: BillingDeps, p: PaymentDoc): Promise<PaymentOrderDoc> {
+export async function orderOf(deps: BillingDeps, p: PaymentDoc): Promise<PaymentOrderDoc> {
   const o = await deps.billing.PaymentOrder.findOne({
     _id: p.orderId,
     organizationId: p.organizationId,
@@ -188,6 +191,7 @@ export async function decideRefund(
           { session },
         );
         if (r.modifiedCount !== 1) throw new AppError('CONFLICT', 'Refund changed; reload');
+        await closeRefundCasesInTxn(deps, session, refund, 'The refund request was rejected.');
       } else {
         const payment = await deps.billing.Payment.findOne(
           { _id: refund.paymentId, organizationId: org },
@@ -227,16 +231,30 @@ export async function decideRefund(
           {
             $set: {
               status: 'approved',
+              approvedAt: now,
               decidedBy: admin.userId,
               decisionReason: args.reason.trim(),
               taxAmountPaise: split.taxAmount,
               providerAmountPaise: split.providerAmount,
             },
+            // The clock for money held starts at approval: earlier "waiting for a decision"
+            // escalations must not suppress the stuck-refund escalations that follow.
+            $unset: { escalationLevel: '' },
             $inc: { version: 1 },
           },
           { session },
         );
         if (r.modifiedCount !== 1) throw new AppError('CONFLICT', 'Refund changed; reload');
+        await deps.billing.ReconciliationCase.updateOne(
+          { dedupKey: `refund_stuck:${refund._id.toString()}`, status: 'open' },
+          {
+            $unset: { priority: '' },
+            $push: {
+              notes: { at: now, by: 'system', text: 'Approved; escalation clock restarted.' },
+            },
+          },
+          { session },
+        ).setOptions({ crossTenant: 'refund approval resets escalation' });
         const p = await deps.billing.Payment.updateOne(
           {
             _id: payment._id,
@@ -287,7 +305,142 @@ export async function decideRefund(
   return { status: args.approve ? 'approved' : 'rejected' };
 }
 
-/** Releases the hold of a refund that will not happen (refund failed, T8). */
+/**
+ * Closes what was waiting on a refund that has now reached a final state: its escalation cases,
+ * the history, and (only when the customer or an administrator had been told) a notice.
+ */
+export async function closeRefundCasesInTxn(
+  deps: BillingDeps,
+  session: ClientSession,
+  refund: RefundDoc,
+  note: string,
+): Promise<void> {
+  for (const kind of ['refund_stuck', 'refund_submit_ambiguous']) {
+    await deps.billing.ReconciliationCase.updateOne(
+      { dedupKey: `${kind}:${refund._id.toString()}`, status: 'open' },
+      {
+        $push: { notes: { at: deps.now(), by: 'system', text: `Closed automatically: ${note}` } },
+        $set: { status: 'resolved' },
+      },
+      { session },
+    );
+  }
+}
+
+export async function afterFinalInTxn(
+  deps: BillingDeps,
+  session: ClientSession,
+  refund: RefundDoc,
+  outcome: 'processed' | 'failed',
+  via: RefundVia,
+) {
+  await closeRefundCasesInTxn(deps, session, refund, `the refund ${outcome}.`);
+  await recordReconciliation(
+    deps,
+    {
+      organizationId: refund.organizationId,
+      kind: 'refund',
+      id: refund._id,
+      via,
+      outcome,
+    },
+    session,
+  );
+  // Customers who were told about a hold are told how it ended.
+  if (refund.heldNoticeAt || refund.needsReview) {
+    await queueFundsNotice(
+      deps.outbox,
+      session,
+      {
+        organizationId: refund.organizationId,
+        event: outcome === 'processed' ? 'funds_charged' : 'funds_released',
+        subjectKey: `refund:${refund._id.toString()}`,
+        subject: 'a refund',
+      },
+      deps.now(),
+    );
+  }
+}
+
+/**
+ * Releases the hold of a refund that will not happen (T8), inside the caller's transaction.
+ * Returns false when the refund is no longer open.
+ */
+export async function releaseRefundInTxn(
+  deps: BillingDeps,
+  session: ClientSession,
+  ctx: RequestContext,
+  refund: RefundDoc,
+  reason: string,
+  via: RefundVia,
+): Promise<boolean> {
+  const org = refund.organizationId;
+  const r = await deps.billing.Refund.updateOne(
+    {
+      _id: refund._id,
+      organizationId: org,
+      status: trusted({ $in: ['approved', 'submitted'] }) as unknown as 'approved',
+    },
+    { $set: { status: 'failed', failureReason: reason.slice(0, 300) }, $inc: { version: 1 } },
+    { session },
+  );
+  if (r.modifiedCount !== 1) return false;
+  const wallet = await loadWallet(deps, org, session);
+  await postInTxn(
+    deps,
+    session,
+    wallet,
+    [{ type: 'REFUND_HOLD_RELEASE', amount: big(refund.walletAmountPaise) }],
+    {
+      idempotencyKey: `refund-release:${refund._id.toString()}`,
+      ref: { kind: 'refund', id: refund._id.toString(), label: 'Refund failed' },
+      ctx,
+    },
+  );
+  const payment = await deps.billing.Payment.findOne(
+    { _id: refund.paymentId, organizationId: org },
+    null,
+    { session },
+  ).lean();
+  if (payment?.status === 'refund_pending') {
+    await deps.billing.Payment.updateOne(
+      { _id: payment._id, organizationId: org, status: 'refund_pending' },
+      {
+        $set: { status: payment.priorStatus ?? 'captured' },
+        $unset: { priorStatus: '' },
+        $inc: { version: 1 },
+      },
+      { session },
+    );
+  } else if (payment && payment.priorStatus === 'refund_pending') {
+    // 6d-B02: a dispute opened while this refund was in flight saved "refund_pending" as the
+    // state to return to. With the refund failed, return to the pre-refund state instead.
+    await deps.billing.Payment.updateOne(
+      { _id: payment._id, organizationId: org, status: payment.status, version: payment.version },
+      {
+        $set: {
+          priorStatus: big(payment.refundedPaise) > 0n ? 'partially_refunded' : 'captured',
+        },
+        $inc: { version: 1 },
+      },
+      { session },
+    );
+  }
+  await recordAudit(
+    deps.core,
+    ctx,
+    {
+      action: 'billing.refund_failed',
+      target: { kind: 'refund', id: refund._id.toString() },
+      diff: { via },
+    },
+    session,
+    deps.now(),
+  );
+  await afterFinalInTxn(deps, session, refund, 'failed', via);
+  return true;
+}
+
 async function failRefund(
   deps: BillingDeps,
   ctx: RequestContext,
@@ -295,84 +448,154 @@ async function failRefund(
   reason: string,
   via: RefundVia,
 ): Promise<'failed' | 'already'> {
-  const org = refund.organizationId;
   try {
-    return await moneyTxn(deps, async (session) => {
-      const r = await deps.billing.Refund.updateOne(
-        {
-          _id: refund._id,
-          organizationId: org,
-          status: trusted({ $in: ['approved', 'submitted'] }) as unknown as 'approved',
-        },
-        { $set: { status: 'failed', failureReason: reason.slice(0, 300) }, $inc: { version: 1 } },
-        { session },
-      );
-      if (r.modifiedCount !== 1) return 'already';
-      const wallet = await loadWallet(deps, org, session);
-      await postInTxn(
-        deps,
-        session,
-        wallet,
-        [{ type: 'REFUND_HOLD_RELEASE', amount: big(refund.walletAmountPaise) }],
-        {
-          idempotencyKey: `refund-release:${refund._id.toString()}`,
-          ref: { kind: 'refund', id: refund._id.toString(), label: 'Refund failed' },
-          ctx,
-        },
-      );
-      const payment = await deps.billing.Payment.findOne(
-        { _id: refund.paymentId, organizationId: org },
-        null,
-        {
-          session,
-        },
-      ).lean();
-      if (payment?.status === 'refund_pending') {
-        await deps.billing.Payment.updateOne(
-          { _id: payment._id, organizationId: org, status: 'refund_pending' },
+    return await moneyTxn(deps, async (session) =>
+      (await releaseRefundInTxn(deps, session, ctx, refund, reason, via)) ? 'failed' : 'already',
+    );
+  } catch (err) {
+    if (isLedgerReplay(err)) return 'already';
+    throw err;
+  }
+}
+
+/** True when what we recorded, and what the provider reports, do not agree (R51). */
+function amountsDisagree(refund: RefundDoc, providerAmountPaise: bigint): boolean {
+  const recorded = big(refund.providerAmountPaise);
+  return (
+    providerAmountPaise !== recorded ||
+    recorded !== big(refund.walletAmountPaise) + big(refund.taxAmountPaise)
+  );
+}
+
+/**
+ * R51: the provider's amount disagrees with ours. The hold stays, nothing is debited or released
+ * automatically from now on, and a case asks for a two-person resolution.
+ */
+export async function flagRefundMismatch(
+  deps: BillingDeps,
+  refund: RefundDoc,
+  pr: { providerRefundId: string; amountPaise: bigint },
+  via: RefundVia,
+): Promise<void> {
+  const org = refund.organizationId;
+  const now = deps.now();
+  await runWithContext(
+    systemTenantContext('billing-refund', org, `mismatch:${refund._id.toString()}`),
+    () =>
+      moneyTxn(deps, async (session) => {
+        const r = await deps.billing.Refund.updateOne(
           {
-            $set: { status: payment.priorStatus ?? 'captured' },
-            $unset: { priorStatus: '' },
-            $inc: { version: 1 },
-          },
-          { session },
-        );
-      } else if (payment && payment.priorStatus === 'refund_pending') {
-        // 6d-B02: a dispute opened while this refund was in flight saved "refund_pending" as the
-        // state to return to. With the refund failed, return to the pre-refund state instead.
-        await deps.billing.Payment.updateOne(
-          {
-            _id: payment._id,
+            _id: refund._id,
             organizationId: org,
-            status: payment.status,
-            version: payment.version,
+            status: trusted({ $in: ['approved', 'submitted'] }) as unknown as 'approved',
+            needsReview: trusted({ $ne: true }),
           },
           {
             $set: {
-              priorStatus: big(payment.refundedPaise) > 0n ? 'partially_refunded' : 'captured',
+              status: 'submitted',
+              needsReview: true,
+              providerRefundId: refund.providerRefundId ?? pr.providerRefundId,
+              mismatch: { providerAmountPaise: pr.amountPaise, detectedAt: now, via },
             },
             $inc: { version: 1 },
           },
           { session },
         );
-      }
-      await recordAudit(
-        deps.core,
-        ctx,
+        if (r.modifiedCount !== 1) return;
+        await openCase(
+          deps,
+          {
+            kind: 'refund_amount_mismatch',
+            dedupKey: `refund_amount_mismatch:${pr.providerRefundId}`,
+            organizationId: org,
+            refs: { refundId: refund._id.toString(), providerRefundId: pr.providerRefundId },
+            expected: big(refund.providerAmountPaise).toString(),
+            actual: pr.amountPaise.toString(),
+            openedBy: via,
+          },
+          session,
+        );
+        await recordReconciliation(
+          deps,
+          {
+            organizationId: org,
+            kind: 'refund',
+            id: refund._id,
+            via,
+            outcome: 'amount_mismatch',
+            detail: `expected ${big(refund.providerAmountPaise)} provider ${pr.amountPaise}`,
+          },
+          session,
+        );
+        await queueFundsNotice(
+          deps.outbox,
+          session,
+          {
+            organizationId: org,
+            event: 'funds_investigation',
+            subjectKey: `refund:${refund._id.toString()}`,
+            subject: 'a refund',
+          },
+          now,
+        );
+      }),
+  );
+}
+
+/**
+ * R52: records the provider's refund on our approved request (found by its receipt, which is our
+ * refund ID), so it is never created a second time.
+ */
+export async function adoptProviderRefund(
+  deps: BillingDeps,
+  refund: RefundDoc,
+  pr: ProviderRefund,
+  via: RefundVia,
+): Promise<void> {
+  const org = refund.organizationId;
+  await runWithContext(
+    systemTenantContext('billing-refund', org, `adopt:${refund._id.toString()}`),
+    () =>
+      deps.billing.Refund.updateOne(
+        { _id: refund._id, organizationId: org, status: 'approved' },
         {
-          action: 'billing.refund_failed',
-          target: { kind: 'refund', id: refund._id.toString() },
-          diff: { via },
+          $set: {
+            status: 'submitted',
+            providerRefundId: pr.providerRefundId,
+            submittedAt: deps.now(),
+          },
+          $inc: { version: 1 },
         },
-        session,
-        deps.now(),
-      );
-      return 'failed';
-    });
-  } catch (err) {
-    if (isLedgerReplay(err)) return 'already';
-    throw err;
+      ).catch((err: unknown) => {
+        if (!isDuplicateKeyError(err)) throw err; // the processed event recorded it first
+      }),
+  );
+  await recordReconciliation(deps, {
+    organizationId: org,
+    kind: 'refund',
+    id: refund._id,
+    via,
+    outcome: 'provider_refund_adopted',
+    detail: pr.providerRefundId,
+  });
+  if (pr.status !== 'failed' && amountsDisagree(refund, pr.amountPaise)) {
+    await flagRefundMismatch(deps, { ...refund, providerRefundId: pr.providerRefundId }, pr, via);
   }
+}
+
+/** The provider refunds of a payment that carry our refund ID. */
+export async function findProviderRefunds(
+  deps: BillingDeps,
+  providerPaymentId: string,
+  refundId: string,
+): Promise<{ matches: ProviderRefund[]; unreadable: number }> {
+  const { refunds, unreadable } = await deps.payments.listRefunds(providerPaymentId);
+  return {
+    matches: refunds.filter(
+      (r) => r.refundRef === refundId && r.providerPaymentId === providerPaymentId,
+    ),
+    unreadable,
+  };
 }
 
 /** Worker: creates the provider refund after approval (outside any transaction). */
@@ -396,6 +619,29 @@ export async function submitRefund(
       organizationId,
     }).lean();
     if (!payment) throw new PermanentJobError('payment not found');
+    // R52: ask first. An earlier attempt (timeout, crash, replayed job) may already have created
+    // it; if the question itself fails, nothing is created and the job is retried.
+    const existing = await findProviderRefunds(deps, payment.providerPaymentId, refundId);
+    if (existing.matches.length === 1) {
+      await adoptProviderRefund(deps, refund, existing.matches[0]!, 'submit');
+      return;
+    }
+    if (existing.matches.length > 1 || existing.unreadable > 0) {
+      await openCase(deps, {
+        kind: 'refund_submit_ambiguous',
+        dedupKey: `refund_submit_ambiguous:${refund._id.toString()}`,
+        organizationId,
+        refs: { refundId: refund._id.toString() },
+        openedBy: 'billing-refund',
+      });
+      await recordOutcomeChange(
+        deps,
+        { kind: 'refund', id: refund._id, ...pick(refund) },
+        'submit',
+        'ambiguous',
+      );
+      return;
+    }
     try {
       const pr = await deps.payments.createRefund({
         providerPaymentId: payment.providerPaymentId,
@@ -405,12 +651,51 @@ export async function submitRefund(
       await deps.billing.Refund.updateOne(
         { _id: refund._id, organizationId, status: 'approved' },
         {
-          $set: { status: 'submitted', providerRefundId: pr.providerRefundId },
+          $set: {
+            status: 'submitted',
+            providerRefundId: pr.providerRefundId,
+            submittedAt: deps.now(),
+          },
           $inc: { version: 1 },
         },
-      ).catch((err: unknown) => {
-        if (!isDuplicateKeyError(err)) throw err; // the processed event recorded it first
-      });
+      )
+        .then(async (u) => {
+          if (u.modifiedCount === 1) return;
+          // The refund left `approved` while the provider call was in flight (for example an
+          // administrator released it as "never sent"). The money has gone out: say so loudly.
+          const now = await deps.billing.Refund.findOne({
+            _id: refund._id,
+            organizationId,
+          }).lean();
+          if (now?.providerRefundId !== pr.providerRefundId) {
+            await openCase(deps, {
+              kind: 'refund_paid_after_release',
+              dedupKey: `refund_paid_after_release:${refund._id.toString()}`,
+              organizationId,
+              refs: { refundId: refund._id.toString(), providerRefundId: pr.providerRefundId },
+              expected: 'no provider refund',
+              actual: 'provider refund exists',
+              openedBy: 'billing-refund',
+            });
+            await recordOutcomeChange(
+              deps,
+              { kind: 'refund', id: refund._id, ...pick(refund) },
+              'submit',
+              'paid_after_release',
+            );
+          }
+        })
+        .catch((err: unknown) => {
+          if (!isDuplicateKeyError(err)) throw err; // the processed event recorded it first
+        });
+      if (amountsDisagree(refund, pr.amountPaise)) {
+        await flagRefundMismatch(
+          deps,
+          { ...refund, providerRefundId: pr.providerRefundId },
+          pr,
+          'submit',
+        );
+      }
     } catch (err) {
       if (isPaymentsProviderError(err) && !err.retryable) {
         if (attempt > 1) {
@@ -482,7 +767,6 @@ export async function handleRefundEvent(
       provider: payment.provider,
       providerRefundId: pr.providerRefundId,
     }).lean();
-    if (event.event === 'refund.created') return 'noted';
     // 5e-B01: our refund only matches while it is in flight and has no other provider refund.
     // Anything else (a second provider refund for the same request, a refund processed after we
     // marked it failed) is handled as a refund outside the platform: debit + case, never dropped.
@@ -490,28 +774,25 @@ export async function handleRefundEvent(
       !!refund &&
       (refund.status === 'approved' || refund.status === 'submitted') &&
       (!refund.providerRefundId || refund.providerRefundId === pr.providerRefundId);
-    if (refund && !inFlight && refund.providerRefundId === pr.providerRefundId) return 'already';
+    if (refund && !inFlight && refund.providerRefundId === pr.providerRefundId) {
+      return event.event === 'refund.created' ? 'noted' : 'already';
+    }
+    // R51: under review, no report moves money; the two-person resolution reads the provider.
+    if (refund && inFlight && refund.needsReview) return 'under_review';
+    if (
+      refund &&
+      inFlight &&
+      event.event !== 'refund.failed' &&
+      amountsDisagree(refund, pr.amountPaise)
+    ) {
+      await flagRefundMismatch(deps, refund, pr, via);
+      return 'mismatch';
+    }
+    if (event.event === 'refund.created') return 'noted';
     if (refund && inFlight) {
       if (event.event === 'refund.failed')
         return failRefund(deps, ctx, refund, 'Refund failed at the provider', via);
       // refund.processed
-      if (pr.amountPaise !== big(refund.providerAmountPaise)) {
-        await openCase(deps, {
-          kind: 'refund_amount_mismatch',
-          dedupKey: `refund_amount_mismatch:${pr.providerRefundId}`,
-          organizationId: org,
-          refs: { refundId: refund._id.toString(), providerRefundId: pr.providerRefundId },
-          expected: big(refund.providerAmountPaise).toString(),
-          actual: pr.amountPaise.toString(),
-          openedBy: via,
-        });
-        // 6d-B03: stop re-checking it; the hold stays until an administrator resolves the case.
-        await deps.billing.Refund.updateOne(
-          { _id: refund._id, organizationId: org, status: refund.status },
-          { $set: { needsReview: true } },
-        );
-        return 'mismatch';
-      }
       try {
         return await moneyTxn(deps, async (session) => {
           const r = await deps.billing.Refund.updateOne(
@@ -558,6 +839,7 @@ export async function handleRefundEvent(
             session,
             deps.now(),
           );
+          await afterFinalInTxn(deps, session, refund, 'processed', via);
           return 'processed';
         });
       } catch (err) {
@@ -641,7 +923,7 @@ export async function handleRefundEvent(
   });
 }
 
-async function applyRefundToPayment(
+export async function applyRefundToPayment(
   deps: BillingDeps,
   session: ClientSession,
   paymentId: Types.ObjectId,
@@ -937,6 +1219,18 @@ async function subscriptionPastDue(
 
 const REFUND_CHECK_AFTER_MS = 2 * 60_000;
 
+const pick = (r: RefundDoc) => ({
+  organizationId: r.organizationId,
+  ...(r.lastOutcome ? { lastOutcome: r.lastOutcome } : {}),
+});
+
+/** Every sweep for a day, then hourly to a week, then every six hours. Never stops. */
+export function refundCheckDelay(refund: RefundDoc, now: Date): number {
+  const age = now.getTime() - (refund.approvedAt ?? refund.createdAt).getTime();
+  if (age < 24 * 3600_000) return 0;
+  return age < 7 * 24 * 3600_000 ? 3600_000 : 6 * 3600_000;
+}
+
 /**
  * 6d: finishes submitted refunds from the provider's own record. Webhooks normally do this, but
  * none arrive without a public tunnel (P6-3) and one can be lost. Each check reads the refund
@@ -956,6 +1250,7 @@ export async function sweepSubmittedRefunds(
       status: 'submitted',
       provider: deps.payments.name, // 6d-B07: never check one provider's refunds with another
       needsReview: trusted({ $ne: true }) as unknown as boolean, // 6d-B03
+      nextCheckAt: trusted({ $not: { $gt: now } }) as unknown as Date, // R52: older, less often
       providerRefundId: trusted({ $type: 'string' }) as unknown as string,
       updatedAt: trusted({
         $lte: new Date(now.getTime() - REFUND_CHECK_AFTER_MS),
@@ -973,7 +1268,12 @@ export async function sweepSubmittedRefunds(
     const claimed = await runWithContext(sys, () =>
       deps.billing.Refund.updateOne(
         { _id: refund._id, status: 'submitted', updatedAt: refund.updatedAt },
-        { $set: { updatedAt: now } },
+        {
+          $set: {
+            updatedAt: now,
+            nextCheckAt: new Date(now.getTime() + refundCheckDelay(refund, now)),
+          },
+        },
         { timestamps: false },
       ).setOptions({ crossTenant: 'refund sweeper claim' }),
     );
@@ -985,6 +1285,7 @@ export async function sweepSubmittedRefunds(
         .lean(),
     );
     if (!payment) continue;
+    const subject = { kind: 'refund' as const, id: refund._id, ...pick(refund) };
     try {
       const pr = await deps.payments.fetchRefund(
         payment.providerPaymentId,
@@ -996,9 +1297,24 @@ export async function sweepSubmittedRefunds(
         pr.providerPaymentId !== payment.providerPaymentId
       ) {
         deps.log?.warn({ refundId: refund._id.toString() }, 'refund check: provider ID mismatch');
+        await openCase(deps, {
+          kind: 'refund_provider_ambiguous',
+          dedupKey: `refund_provider_ambiguous:${refund._id.toString()}`,
+          organizationId: refund.organizationId,
+          refs: { refundId: refund._id.toString() },
+          openedBy: 'sweeper',
+        });
+        await recordOutcomeChange(deps, subject, 'sweeper', 'ambiguous_response');
         continue;
       }
-      if (pr.status === 'pending') continue;
+      if (pr.status !== 'failed' && amountsDisagree(refund, pr.amountPaise)) {
+        await flagRefundMismatch(deps, refund, pr, 'sweeper');
+        continue;
+      }
+      if (pr.status === 'pending') {
+        await recordOutcomeChange(deps, subject, 'sweeper', 'pending');
+        continue;
+      }
       const outcome = await handleRefundEvent(
         deps,
         {
@@ -1012,6 +1328,7 @@ export async function sweepSubmittedRefunds(
       );
       if (outcome === 'processed' || outcome === 'failed') finished++;
     } catch (err) {
+      await recordOutcomeChange(deps, subject, 'sweeper', 'provider_error').catch(() => undefined);
       // 6d-B06: one refund's failure never stops the rest of the batch.
       deps.log?.warn(
         { refundId: refund._id.toString(), err: (err as Error).name },

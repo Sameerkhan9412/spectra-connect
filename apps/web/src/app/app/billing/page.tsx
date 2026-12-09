@@ -1,10 +1,11 @@
-import { decide, getWalletSummary, runWithContext } from '@spectra/core';
+import { decide, getHeldFunds, getWalletSummary, runWithContext } from '@spectra/core';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { Alert, Badge, Card } from '@/components/ui';
 import { inr } from '@/lib/money';
 import { getRuntime } from '@/server/runtime';
 import { getRequestContext } from '@/server/session';
+import { HeldFunds } from './held-funds';
 import { BillingTabs } from './tabs';
 import { ThresholdForm } from './threshold-form';
 
@@ -25,6 +26,7 @@ export default async function BillingPage() {
   if (decide(r.ctx.tenant!.role, 'wallet.view_balance').kind === 'deny') redirect('/app');
   const rt = await getRuntime();
   const w = await runWithContext(r.ctx, () => getWalletSummary(rt.billing));
+  const held = await runWithContext(r.ctx, () => getHeldFunds(rt.campaigns));
   const owed = BigInt(w.outstandingPaise) > 0n;
 
   return (
@@ -75,6 +77,10 @@ export default async function BillingPage() {
         </Alert>
       )}
 
+      <p className="text-sm">
+        Total balance: <strong data-testid="total-balance">{inr(held.totalPaise)}</strong>{' '}
+        <span className="text-muted-foreground">(available, reserved and on hold)</span>
+      </p>
       <section aria-labelledby="balances" className="grid gap-3 sm:grid-cols-3">
         <h2 id="balances" className="sr-only">
           Balances
@@ -101,6 +107,8 @@ export default async function BillingPage() {
           </p>
         </Card>
       </section>
+
+      <HeldFunds held={held} />
 
       {w.can.setThreshold && (
         <Card>

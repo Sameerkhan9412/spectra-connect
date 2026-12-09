@@ -24,6 +24,7 @@ import {
 } from '../context';
 import { enqueue, PermanentJobError } from '../jobs/outbox';
 import { openCase } from './cases';
+import { recordOutcomeChange, recordReconciliation } from './recon-history';
 import type { PaymentOrderDoc } from './models';
 import { handleDisputeEvent, handleRefundEvent } from './refunds';
 import { activateSubscriptionPeriod, ensureSubscription } from './subscriptions';
@@ -50,7 +51,22 @@ import {
 export const PAYMENT_WEBHOOK_MAX_BYTES = 1024 * 1024;
 const ORDER_TTL_MS = 30 * 60 * 1000;
 const SWEEP_EVERY_MS = 5 * 60 * 1000;
-const SWEEP_HORIZON_MS = 7 * 24 * 3600 * 1000;
+const HOUR_MS = 3600_000;
+const DAY_MS = 24 * HOUR_MS;
+/** Consecutive failed checks of one order before a case asks someone to look (R53). */
+const CHECK_FAILURES_BEFORE_CASE = 5;
+
+/**
+ * R53: Razorpay does not expire orders, so an unpaid order is never dropped. It is simply asked
+ * about less often as it ages (by age of the order: next check after this long).
+ */
+export function orderSweepDelay(ageMs: number): number {
+  if (ageMs < DAY_MS) return SWEEP_EVERY_MS;
+  if (ageMs < 7 * DAY_MS) return HOUR_MS;
+  if (ageMs < 30 * DAY_MS) return DAY_MS;
+  if (ageMs < 180 * DAY_MS) return 7 * DAY_MS;
+  return 30 * DAY_MS;
+}
 const CAPTURE_AFTER_MS = 15 * 60 * 1000;
 const ORDERS_PER_HOUR = 10;
 const REFRESH_THROTTLE_MS = 10_000;
@@ -542,37 +558,69 @@ async function refreshFromProvider(
   via: 'api' | 'sweeper',
   correlationId: string,
   triggeredBy?: string,
-) {
-  if (!order.providerOrderId) return;
-  const payments = await deps.payments.fetchOrderPayments(order.providerOrderId);
+): Promise<{ credited: boolean; unreadable: string[] }> {
+  const unreadable: string[] = [];
   let credited = order.status === 'credited';
+  let creditedNow = false;
+  if (!order.providerOrderId) return { credited: false, unreadable };
+  const payments = await deps.payments.fetchOrderPayments(order.providerOrderId, (ref) =>
+    unreadable.push(ref),
+  );
+  // R53: one record that cannot be processed never blocks the others; the first error is
+  // reported after all of them were tried.
+  let failure: unknown;
   for (const p of payments) {
     if (p.providerOrderId !== order.providerOrderId) continue;
-    let payment = p;
-    // 5e-B12: never capture an extra authorized payment once the order is credited; the
-    // provider voids it automatically instead of charging the customer twice.
-    if (p.status === 'authorized' && credited) continue;
-    // Authorized but not captured (auto-capture not in effect): capture once it is old enough
-    // and the amount matches; the provider auto-refunds uncaptured payments otherwise (P1).
-    if (
-      p.status === 'authorized' &&
-      p.amountPaise === big(order.totalPaise) &&
-      deps.now().getTime() - order.createdAt.getTime() >= CAPTURE_AFTER_MS
-    ) {
-      payment = await deps.payments.capturePayment(p.providerPaymentId, p.amountPaise);
-    }
-    if (
-      payment.status === 'captured' ||
-      payment.status === 'failed' ||
-      payment.status === 'refunded'
-    ) {
-      const r = await creditFromPayment(deps, payment, via, correlationId, {
-        order,
-        ...(triggeredBy ? { triggeredBy } : {}),
-      });
-      if (r === 'credited' || r === 'already') credited = true;
+    try {
+      let payment = p;
+      // 5e-B12: never capture an extra authorized payment once the order is credited; the
+      // provider voids it automatically instead of charging the customer twice.
+      if (p.status === 'authorized' && credited) continue;
+      // Authorized but not captured (auto-capture not in effect): capture once it is old enough
+      // and the amount matches; the provider auto-refunds uncaptured payments otherwise (P1).
+      if (
+        p.status === 'authorized' &&
+        p.amountPaise === big(order.totalPaise) &&
+        deps.now().getTime() - order.createdAt.getTime() >= CAPTURE_AFTER_MS
+      ) {
+        payment = await deps.payments.capturePayment(p.providerPaymentId, p.amountPaise);
+      }
+      if (
+        payment.status === 'captured' ||
+        payment.status === 'failed' ||
+        payment.status === 'refunded'
+      ) {
+        const r = await creditFromPayment(deps, payment, via, correlationId, {
+          order,
+          ...(triggeredBy ? { triggeredBy } : {}),
+        });
+        if (r === 'credited') creditedNow = true;
+        if (r === 'credited' || r === 'already') credited = true;
+      }
+    } catch (err) {
+      failure ??= err;
     }
   }
+  for (const ref of unreadable) {
+    await openCase(deps, {
+      kind: 'payment_record_unreadable',
+      dedupKey: `payment_record_unreadable:${order._id.toString()}:${ref}`,
+      organizationId: order.organizationId,
+      refs: { orderId: order._id.toString(), providerPaymentId: ref },
+      openedBy: via,
+    });
+  }
+  if (creditedNow) {
+    await recordReconciliation(deps, {
+      organizationId: order.organizationId,
+      kind: 'order',
+      id: order._id,
+      via,
+      outcome: 'credited',
+    });
+  }
+  if (failure) throw failure instanceof Error ? failure : new Error('payment processing failed');
+  return { credited, unreadable };
 }
 
 /** 5e-S04: paying (and provider checks) needs the permission that matches the order. */
@@ -594,7 +642,6 @@ async function claimProviderCheck(deps: BillingDeps, order: PaymentOrderDoc, now
   if (
     order.status === 'credited' ||
     !order.providerOrderId ||
-    now.getTime() - order.createdAt.getTime() >= SWEEP_HORIZON_MS ||
     (order.lastCheckedAt && now.getTime() - order.lastCheckedAt.getTime() < REFRESH_THROTTLE_MS)
   ) {
     return false;
@@ -789,10 +836,50 @@ export async function processPaymentWebhook(
   );
 }
 
+/** After a failed check: counts it and, when it keeps failing, opens a case (R53). */
+async function noteCheckFailure(
+  deps: BillingDeps,
+  sys: RequestContext,
+  order: PaymentOrderDoc,
+  err: unknown,
+) {
+  const failures = (order.checkFailures ?? 0) + 1;
+  await runWithContext(sys, () =>
+    deps.billing.PaymentOrder.updateOne(
+      { _id: order._id },
+      { $set: { checkFailures: failures } },
+    ).setOptions({ crossTenant: 'payment sweeper failure count' }),
+  );
+  await recordOutcomeChange(
+    deps,
+    {
+      kind: 'order',
+      id: order._id,
+      organizationId: order.organizationId,
+      ...(order.lastOutcome ? { lastOutcome: order.lastOutcome } : {}),
+    },
+    'sweeper',
+    'check_failed',
+    (err as Error).name,
+  );
+  if (failures >= CHECK_FAILURES_BEFORE_CASE) {
+    await openCase(deps, {
+      kind: 'order_check_failing',
+      dedupKey: `order_check_failing:${order._id.toString()}`,
+      organizationId: order.organizationId,
+      refs: { orderId: order._id.toString(), providerOrderId: order.providerOrderId ?? '' },
+      actual: `${failures} consecutive failures`,
+      openedBy: 'sweeper',
+    });
+  }
+}
+
 /**
- * Sweeper (every 5 min, BILLING_DESIGN §6.1): uncredited orders younger than 7 days are checked
- * against the provider API; captured payments are credited; unpaid orders past their TTL expire
- * (a late capture still credits them, FS-45).
+ * Sweeper (every 5 min, BILLING_DESIGN §6.1): uncredited orders are checked against the provider
+ * API; captured payments are credited; unpaid orders past their TTL are marked expired on our side
+ * (a late capture still credits them, FS-45). Orders of any age stay in the sweep (R53), less often
+ * as they age. Each run is bounded by `limit`; orders younger than a day are taken first so a
+ * backlog of old ones cannot delay a customer who just paid.
  */
 export async function sweepPaymentOrders(
   deps: BillingDeps,
@@ -801,25 +888,32 @@ export async function sweepPaymentOrders(
   const now = deps.now();
   const correlationId = `sweep:${now.getTime()}`;
   const sys: RequestContext = { actor: { kind: 'system', job: 'scheduler' }, correlationId };
-  const due = await runWithContext(sys, () =>
-    deps.billing.PaymentOrder.find({
-      status: trusted({ $in: ['created', 'attempted', 'expired'] }) as unknown as 'created',
-      provider: deps.payments.name, // 6d-B07: never check one provider's orders with another
-      sweepAt: trusted({ $lte: now }) as unknown as Date,
-      createdAt: trusted({ $gte: new Date(now.getTime() - SWEEP_HORIZON_MS) }) as unknown as Date,
-      providerOrderId: trusted({ $type: 'string' }) as unknown as string,
-    })
-      .setOptions({ crossTenant: 'payment sweeper' })
-      .sort({ sweepAt: 1 })
-      .limit(limit)
-      .lean(),
-  );
+  const find = (createdAt: Record<string, Date>, n: number) =>
+    runWithContext(sys, () =>
+      deps.billing.PaymentOrder.find({
+        status: trusted({ $in: CREDITABLE }) as unknown as 'created',
+        provider: deps.payments.name, // 6d-B07: never check one provider's orders with another
+        sweepAt: trusted({ $lte: now }) as unknown as Date,
+        createdAt: trusted(createdAt) as unknown as Date,
+        providerOrderId: trusted({ $type: 'string' }) as unknown as string,
+      })
+        .setOptions({ crossTenant: 'payment sweeper' })
+        .sort({ sweepAt: 1 })
+        .limit(n)
+        .lean(),
+    );
+  const dayAgo = new Date(now.getTime() - DAY_MS);
+  // A fifth of each run is kept for older orders, so they are never starved either.
+  const older = Math.max(1, Math.floor(limit / 5));
+  const recent = await find({ $gt: dayAgo }, Math.max(limit - older, 1));
+  const due = [...recent, ...(await find({ $lte: dayAgo }, Math.max(limit - recent.length, 1)))];
   let checked = 0;
   for (const order of due) {
+    const delay = orderSweepDelay(now.getTime() - order.createdAt.getTime());
     const claimed = await runWithContext(sys, () =>
       deps.billing.PaymentOrder.updateOne(
         { _id: order._id, sweepAt: order.sweepAt },
-        { $set: { sweepAt: new Date(now.getTime() + SWEEP_EVERY_MS) } },
+        { $set: { sweepAt: new Date(now.getTime() + delay) } },
       ).setOptions({ crossTenant: 'payment sweeper claim' }),
     );
     if (claimed.modifiedCount !== 1) continue;
@@ -831,7 +925,16 @@ export async function sweepPaymentOrders(
         { orderId: order._id.toString(), err: (err as Error).name },
         'sweeper check failed',
       );
+      await noteCheckFailure(deps, sys, order, err).catch(() => undefined);
       continue;
+    }
+    if (order.checkFailures) {
+      await runWithContext(sys, () =>
+        deps.billing.PaymentOrder.updateOne(
+          { _id: order._id },
+          { $unset: { checkFailures: '', lastOutcome: '' } },
+        ).setOptions({ crossTenant: 'payment sweeper recovery' }),
+      );
     }
     if (now.getTime() > order.expiresAt.getTime()) {
       await runWithContext(sys, () =>

@@ -55,3 +55,29 @@ Hardening notes, also applied: the refund sweeper checks that Razorpay's answer 
 - **Credentials:** no key values in tracked files; `.env.local` git-ignored; the adapter never logs; scripts print PASS/FAIL, IDs and amounts only.
 - **CSP:** a fresh 122-bit nonce per request, `strict-dynamic`, no `unsafe-inline` scripts, Razorpay hosts only when Razorpay is configured.
 - **Money:** bigint paise throughout; `Number()` only at the Razorpay JSON boundary, within range checks.
+
+---
+
+# Phase 6d follow-up reviews (08-12-2026, D-078)
+
+Two independent read-only reviews of the remediation: billing integrity and security / tenant isolation. Neither found a cross-tenant leak or a double-credit path. All **mandatory** findings are fixed and covered by a test; the advisory items are listed with their outcome.
+
+## Mandatory findings
+
+| ID | Sev | Finding | Outcome | Regression test |
+|---|---|---|---|---|
+| FU-B01 | High (narrow) | A dead refund-submit job could be replayed while a "never sent" release was approved: the provider refund would be created while the hold was returned | **Fixed.** The approval transaction refuses a live job and closes a dead one, so it cannot be replayed; if a provider refund appears after a release anyway, `submitRefund` opens a `refund_paid_after_release` case | "a dead submit job cannot be replayed…", "a refund the provider created during a release is reported" |
+| FU-B02 | Medium | Escalation reached while a refund was only `requested` suppressed all escalation after approval | **Fixed.** Approval clears the level and the old case priority; the monitor skips refunds approved less than the threshold ago in its query | "escalation reached while only requested restarts after approval" |
+| FU-B03 / FU-S-A1 | Medium | The effect applied at approval was recomputed, so it could differ from what both administrators saw | **Fixed.** The approval transaction compares the recomputed amounts with the approved ones and refuses on any difference | "an approval applies only the amounts both administrators saw" |
+| FU-S01 | Medium | The held-funds view showed campaign names and refund items to roles without `campaigns.view` / `wallet.view_ledger` | **Fixed.** Totals stay under `wallet.view_balance`; names, IDs and individual refunds follow the matrix, other roles see one unlabelled total per kind | "held funds show names and refunds only to roles that may see that data" |
+| FU-S02 | Medium | The second administrator could not see the case, message or amount of a charge request | **Fixed.** The request stores and shows case, message and amount, and approval re-checks them; evidence dated before the message, or in the future in any time zone, is refused | "the charge request shows the case, message and amount…" |
+
+## Advisory findings
+
+| Item | Outcome |
+|---|---|
+| Old high-priority cases dropping off the case list (both reviews) | **Fixed.** Prioritised cases are fetched separately |
+| Escalation loop: one failing refund blocked the rest; skipped rows starved others | **Fixed.** Per-refund isolation; the approval-age rule moved into the query |
+| Adoption sweep starvation and double claim | **Fixed.** Ordered and claimed on `nextCheckAt` |
+| Evidence date barely validated; IST "today" rejected | **Fixed** (see FU-S02) |
+| Flag-versus-processed race for a refund under review; disputes in mismatch maths; refunds with several provider matches have no automatic path; provider list reads one page; order-check case never reopens; internal admin detail in the tenant audit log; billing-contact changes not audited; `flagRefundMismatch` not in the audit log; held-funds list caps (200 messages, 100 refunds) | **Open, low.** Rare or already guarded by the case and the two-person step; recorded for the next billing hardening pass |

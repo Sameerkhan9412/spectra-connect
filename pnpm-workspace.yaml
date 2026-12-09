@@ -11,6 +11,11 @@ minimumReleaseAgeExclude:
 
 overrides:
   'cross-spawn@>=7.0.0 <7.1.0': '^7.1.0'
+  # R54 (GHSA-3924-r96c-gp9w, lint tooling only): exact patched release, past the 7-day age rule.
+  'minimatch@>=11.0.6 <11.0.10': '11.0.10'
+  # GHSA-qmhq-mh7j-xr7c / GHSA-77w5-j825-v4qm (test-only memory server): 7.9.1 was released
+  # 19-11-2026, past the 7-day rule, and is already the runtime driver.
+  'mongodb-memory-server-core>mongodb': '7.9.1'
 
 # Fail on peer dependency conflicts instead of silently installing mismatches.
 strictPeerDependencies: true

@@ -59,6 +59,7 @@ export function createBillingDeps(args: {
     production: s.production,
     webhookSecret: s.webhookSecret,
     ...(s.priceChangeNoticeMs ? { priceChangeNoticeMs: s.priceChangeNoticeMs } : {}),
+    ...(s.monitoring ? { monitoring: s.monitoring } : {}),
   };
   return {
     conn: args.conn,

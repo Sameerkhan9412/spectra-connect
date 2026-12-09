@@ -147,11 +147,54 @@ export class RazorpayProvider implements PaymentsProvider {
     return { providerOrderId: r.id };
   }
 
-  async fetchOrderPayments(providerOrderId: string): Promise<ProviderPayment[]> {
+  async fetchOrderPayments(
+    providerOrderId: string,
+    onUnreadable?: (ref: string) => void,
+  ): Promise<ProviderPayment[]> {
     const r = z
       .object({ items: z.array(z.unknown()) })
       .parse(await this.call('GET', `/orders/${encodeURIComponent(providerOrderId)}/payments`));
-    return r.items.map(parsePaymentEntity);
+    const out: ProviderPayment[] = [];
+    for (const item of r.items) {
+      try {
+        out.push(parsePaymentEntity(item));
+      } catch {
+        const id = (item as { id?: unknown } | null)?.id;
+        onUnreadable?.(typeof id === 'string' && /^[A-Za-z0-9_]{3,64}$/.test(id) ? id : 'unknown');
+      }
+    }
+    return out;
+  }
+
+  /** `GET /v1/payments/:id/refunds` (verified 08-12-2026): up to 100, newest first. */
+  async listRefunds(providerPaymentId: string) {
+    const r = z
+      .object({ items: z.array(z.unknown()) })
+      .parse(
+        await this.call(
+          'GET',
+          `/payments/${encodeURIComponent(providerPaymentId)}/refunds?count=100`,
+        ),
+      );
+    const refunds: ProviderRefund[] = [];
+    let unreadable = 0;
+    for (const item of r.items) {
+      const p = refundEntity.safeParse(item);
+      if (!p.success) {
+        unreadable++;
+        continue;
+      }
+      refunds.push({
+        providerRefundId: p.data.id,
+        providerPaymentId: p.data.payment_id,
+        amountPaise: BigInt(p.data.amount),
+        status: p.data.status,
+        ...(p.data.receipt ? { refundRef: p.data.receipt } : {}),
+      });
+    }
+    // A full page may hide older refunds: absence cannot be proven from it.
+    if (r.items.length >= 100) unreadable++;
+    return { refunds, unreadable };
   }
 
   async fetchPayment(providerPaymentId: string): Promise<ProviderPayment> {

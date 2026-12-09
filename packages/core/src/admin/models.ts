@@ -14,6 +14,52 @@ export interface PlatformAdminDoc {
   grantedBy: string;
   grantedAt: Date;
   revokedAt?: Date;
+  /** R52: receives billing escalations (when nobody is marked, every active admin does). */
+  billingContact?: boolean;
+}
+
+/**
+ * Two-person money decisions (R51, 6c-S09): one administrator requests with a ticket, a reason and
+ * evidence; a different administrator approves. Amounts are never typed in: they come from the
+ * records and the provider.
+ */
+export const MONEY_DECISION_KINDS = [
+  'refund_mismatch',
+  'refund_release_unsent',
+  'uncertain_send_charge',
+] as const;
+export type MoneyDecisionKind = (typeof MONEY_DECISION_KINDS)[number];
+
+export const MONEY_DECISION_STATUSES = [
+  'pending_approval',
+  'applied',
+  'rejected',
+  'cancelled',
+  'expired',
+  'superseded',
+] as const;
+export type MoneyDecisionStatus = (typeof MONEY_DECISION_STATUSES)[number];
+
+export interface MoneyDecisionDoc {
+  _id: Types.ObjectId;
+  kind: MoneyDecisionKind;
+  caseId: Types.ObjectId;
+  organizationId: Types.ObjectId;
+  ticketRef: string;
+  reason: string;
+  /** Provider evidence the decision rests on (IDs, statuses, paise as strings). */
+  evidence: Record<string, string>;
+  /** What approving will do, in words and paise, as shown to both administrators. */
+  effect: Record<string, string>;
+  status: MoneyDecisionStatus;
+  /** Equals the case ID while pending: one open request per case (unique). */
+  activeKey?: string;
+  requestedBy: string;
+  requestedAt: Date;
+  expiresAt: Date;
+  decidedBy?: string;
+  decidedAt?: Date;
+  decisionReason?: string;
 }
 
 /** Known flags (PLAT-002). Defaults are on; flags can switch features off or back on, never grant permissions. */
@@ -182,6 +228,7 @@ export interface AdminModels {
   Adjustment: Model<AdjustmentDoc>;
   MfaRecovery: Model<MfaRecoveryDoc>;
   MfaRecoveryEscalation: Model<MfaRecoveryEscalationDoc>;
+  MoneyDecision: Model<MoneyDecisionDoc>;
 }
 
 const base = { versionKey: false as const, strict: 'throw' as const };
@@ -199,6 +246,7 @@ export function registerAdminModels(conn: Connection): AdminModels {
           grantedBy: { type: String, required: true },
           grantedAt: { type: Date, required: true },
           revokedAt: { type: Date },
+          billingContact: { type: Boolean },
         },
         { ...base, collection: 'platform_admins' },
       );
@@ -218,6 +266,41 @@ export function registerAdminModels(conn: Connection): AdminModels {
         { ...base, collection: 'feature_flags' },
       );
       s.index({ key: 1, scope: 1, refId: 1 }, { unique: true });
+      return s;
+    }),
+    MoneyDecision: get('MoneyDecision', () => {
+      const s = new Schema<MoneyDecisionDoc>(
+        {
+          kind: { type: String, enum: MONEY_DECISION_KINDS, required: true },
+          caseId: { type: Schema.Types.ObjectId, required: true },
+          organizationId: { type: Schema.Types.ObjectId, required: true },
+          ticketRef: { type: String, required: true, maxlength: 80 },
+          reason: { type: String, required: true, maxlength: 1000 },
+          evidence: { type: Schema.Types.Mixed, required: true },
+          effect: { type: Schema.Types.Mixed, required: true },
+          status: { type: String, enum: MONEY_DECISION_STATUSES, required: true },
+          activeKey: { type: String, maxlength: 64 },
+          requestedBy: { type: String, required: true },
+          requestedAt: { type: Date, required: true },
+          expiresAt: { type: Date, required: true },
+          decidedBy: { type: String },
+          decidedAt: { type: Date },
+          decisionReason: { type: String, maxlength: 500 },
+        },
+        { ...base, collection: 'money_decisions' },
+      );
+      s.index(
+        { activeKey: 1 },
+        { unique: true, partialFilterExpression: { activeKey: { $type: 'string' } } },
+      );
+      s.index({ status: 1, expiresAt: 1 });
+      s.index({ caseId: 1, requestedAt: -1 });
+      // The record is the trail of who asked and who approved: it is never deleted.
+      for (const op of ['deleteOne', 'deleteMany', 'findOneAndDelete'] as const) {
+        s.pre(op, function () {
+          throw new Error('money_decisions cannot be deleted');
+        });
+      }
       return s;
     }),
     BreakGlassGrant: get('BreakGlassGrant', () => {

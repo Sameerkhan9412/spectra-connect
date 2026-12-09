@@ -1,3 +1,6 @@
+import { expireMoneyDecisions } from '../admin/money-decisions';
+import { monitorRefunds, type NotifyEscalation } from '../billing/refund-monitor';
+import { notifyLongHeldFunds } from '../reports/held-funds';
 import { trusted } from '@spectra/database';
 import { AppError } from '@spectra/shared-types';
 import { Types } from 'mongoose';
@@ -42,6 +45,7 @@ import {
   sendNotificationEmail,
   sendSealedEmail,
   type NotifyDeps,
+  queueAccountEmail,
 } from '../notifications/service';
 import { applyMfaRecovery, expireMfaRecoveries } from '../admin/mfa-recovery';
 import { expireAdjustments, type AdminDeps } from '../admin/service';
@@ -74,6 +78,35 @@ const orgOf = (p: Record<string, unknown>) => {
   if (!Types.ObjectId.isValid(id)) throw new PermanentJobError('bad payload: organizationId');
   return new Types.ObjectId(id);
 };
+
+/**
+ * R52: emails the billing contacts when a refund escalates (every active administrator when none
+ * is marked, and always at high priority). Queued with the escalation.
+ */
+function refundEscalationEmails(admin: AdminDeps): NotifyEscalation {
+  return async (session, e) => {
+    const active = await admin.admin.PlatformAdmin.find(
+      { status: 'active' },
+      { userId: 1, billingContact: 1 },
+      { session },
+    ).lean();
+    const contacts = active.filter((a) => a.billingContact);
+    const to = e.priority === 'high' || contacts.length === 0 ? active : contacts;
+    for (const a of to) {
+      await queueAccountEmail(
+        admin.outbox,
+        session,
+        {
+          userId: a.userId,
+          kind: 'admin_refund_escalated',
+          data: { refundId: e.refundId, priority: e.priority, hours: String(e.hours) },
+          dedupKey: `refund-escalated:${e.refundId}:${e.priority}:${a.userId}`,
+        },
+        admin.now(),
+      );
+    }
+  };
+}
 
 /**
  * Queued user work runs as the requester, with their *current* membership and role
@@ -211,6 +244,9 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
     'payments.sweep': async () => {
       await sweepPaymentOrders(billing());
       await sweepSubmittedRefunds(billing()); // 6d: no-tunnel refund completion
+      // R52: adopt refunds that reached the provider, and escalate old unresolved ones.
+      const admin = deps.admin;
+      await monitorRefunds(billing(), admin ? refundEscalationEmails(admin) : undefined);
     },
 
     'subscriptions.renewals': async () => {
@@ -219,6 +255,8 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
 
     'billing.expire_lines': async () => {
       await expireReservationLines(billing());
+      // D-078: tell customers about funds held longer than the normal processing period.
+      if (deps.campaigns) await notifyLongHeldFunds(deps.campaigns);
     },
 
     'billing.reconcile': async () => {
@@ -305,6 +343,7 @@ export function createJobHandlers(deps: JobDeps): Readonly<Record<string, JobHan
     'admin.expire_requests': async () => {
       if (!deps.admin) throw new Error('admin jobs are not configured');
       await expireAdjustments(deps.admin);
+      await expireMoneyDecisions(deps.admin);
       await expireMfaRecoveries(deps.admin);
     },
 

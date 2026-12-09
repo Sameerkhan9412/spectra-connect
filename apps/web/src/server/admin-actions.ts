@@ -14,6 +14,8 @@ import {
   readTenantContent,
   replayDeadJob,
   requestAdjustment,
+  decideMoneyDecision,
+  requestMoneyDecision,
   resolveUnknownOutcome,
   revokeBreakGlassGrant,
   runWithContext,
@@ -136,7 +138,51 @@ export async function caseAction(_p: ActionResult | null, fd: FormData) {
   }, '/admin/cases');
 }
 
-/** CR-009 (D-070): an admin's evidence-based decision on an escalated unknown outcome. */
+/** D-078: first administrator's request for a two-person money decision. Moves no money. */
+export async function moneyDecisionRequestAction(_p: ActionResult | null, fd: FormData) {
+  return run(async () => {
+    const kind = s(fd, 'kind');
+    const r = await admin((rt) =>
+      requestMoneyDecision(rt.admin, {
+        kind,
+        caseId: s(fd, 'caseId'),
+        ticketRef: s(fd, 'ticketRef'),
+        reason: s(fd, 'reason'),
+        ...(kind === 'uncertain_send_charge'
+          ? {
+              evidenceSource: s(fd, 'evidenceSource'),
+              evidenceRef: s(fd, 'evidenceRef'),
+              providerStatus: s(fd, 'providerStatus'),
+              observedAt: s(fd, 'observedAt'),
+            }
+          : {}),
+      }),
+    );
+    return r.secondAdminExists
+      ? 'Request recorded. A second administrator must approve it.'
+      : 'Request recorded. There is no second administrator yet, so it cannot be approved.';
+  }, '/admin/cases');
+}
+
+export async function moneyDecisionDecideAction(_p: ActionResult | null, fd: FormData) {
+  return run(async () => {
+    const r = await admin((rt) =>
+      decideMoneyDecision(rt.admin, {
+        decisionId: s(fd, 'decisionId'),
+        approve: s(fd, 'decision') === 'approve',
+        reason: s(fd, 'reason'),
+        evidenceChecked: s(fd, 'evidenceChecked') === 'yes',
+      }),
+    );
+    return r.status === 'applied'
+      ? 'Approved and applied. The case is resolved.'
+      : r.status === 'cancelled'
+        ? 'Request withdrawn.'
+        : 'Rejected. No money moved.';
+  }, '/admin/cases');
+}
+
+/** CR-009 (D-070): release of an escalated unknown outcome. Charging needs two administrators. */
 export async function unknownOutcomeAction(_p: ActionResult | null, fd: FormData) {
   return run(async () => {
     const r = await admin((rt) =>
@@ -146,9 +192,7 @@ export async function unknownOutcomeAction(_p: ActionResult | null, fd: FormData
         reason: s(fd, 'reason'),
       }),
     );
-    return r.decision === 'charge'
-      ? 'Charged at the snapshot price. Case resolved.'
-      : 'Held amount released. Case resolved.';
+    return r.decision === 'release' ? 'Held amount released. Case resolved.' : 'Done.';
   }, '/admin/cases');
 }
 

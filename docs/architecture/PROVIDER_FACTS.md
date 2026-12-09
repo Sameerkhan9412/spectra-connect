@@ -53,6 +53,10 @@ Docs moved to `developers.facebook.com/documentation/business-messaging/whatsapp
 | P10 | Test-mode checkout (2026) | Checkout asks for a mobile number first (a dummy number is accepted in test mode). UPI was offered **as a QR code only, with no UPI-ID field**, so `success@razorpay`/`failure@razorpay` could not be entered. Test card `4100 2800 0000 1007` opens a demo bank page with **Success**/**Failure** buttons | Observed in test mode 05-12-2026 | OBSERVED (not a documented guarantee; may change) |
 | P11 | Checkout hosts (CSP) | Checkout ran under our CSP with `frame-src api.razorpay.com checkout.razorpay.com`, `connect-src api.razorpay.com lumberjack.razorpay.com`, `img-src cdn.razorpay.com checkout-static-next.razorpay.com`; no CSP violations logged. Razorpay publishes no official host list | Observed 05-12-2026 (5 checkout sessions) | OBSERVED |
 | P12 | API rate limit | Rapid repeated GETs (about 20 in a few seconds) returned HTTP 429 in test mode; the limit itself is not documented | Observed 05-12-2026 | OBSERVED (limit value NOT VERIFIED) |
+| P13 | List refunds of a payment | `GET /v1/payments/:id/refunds`; `count` 1–100; **without it only the last 10** are returned; items carry `id`, `amount`, `status`, `receipt`, `notes` | razorpay.com/docs/api/refunds (08-12-2026) | VERIFIED (docs); not exercised in test mode |
+| P14 | Refund timelines and states | Normal refunds about 5–7 working days; `pending` state is on by default for merchants onboarded on or after 28-04-2026; normal refunds are not possible for payments older than 6 months | razorpay.com/docs/payments/refunds (08-12-2026) | VERIFIED (docs) |
+| P15 | Order lifecycle | `created` → `attempted` → `paid`; no documented expiry; one successful payment per order; a payment authorised after the order is paid is refunded automatically | razorpay.com/docs/payments/orders (08-12-2026) | VERIFIED (docs) |
+| P16 | Late authorisation | Razorpay polls the bank for 3 days; uncaptured payments are refunded automatically. The documentation gives 3 days in one place and 5 in another | razorpay.com/docs/payments (08-12-2026) | PARTLY VERIFIED (sources conflict) |
 
 ## 3. Cloudinary
 

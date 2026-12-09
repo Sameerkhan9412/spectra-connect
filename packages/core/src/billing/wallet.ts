@@ -34,6 +34,32 @@ export interface BillingConfig {
   checkoutKeySecret?: string;
   /** D-066: advance notice before a verified price change takes effect (default 7 days). */
   priceChangeNoticeMs?: number;
+  /** R52 / D-078: internal escalation ages and the held-funds notice age (defaults apply). */
+  monitoring?: Partial<MonitoringConfig>;
+}
+
+/**
+ * Internal thresholds, not provider settlement promises. Razorpay documents about 5–7 working days
+ * for a normal refund to reach the customer (PROVIDER_FACTS P13).
+ */
+export interface MonitoringConfig {
+  refundWarnMs: number;
+  refundEscalateMs: number;
+  refundUrgentMs: number;
+  /** Customers are told about funds held longer than this. */
+  heldFundsNoticeMs: number;
+}
+
+const HOUR_MS = 3600_000;
+export const DEFAULT_MONITORING: Readonly<MonitoringConfig> = {
+  refundWarnMs: 24 * HOUR_MS,
+  refundEscalateMs: 72 * HOUR_MS,
+  refundUrgentMs: 168 * HOUR_MS,
+  heldFundsNoticeMs: 24 * HOUR_MS,
+};
+
+export function monitoringOf(config: BillingConfig): MonitoringConfig {
+  return { ...DEFAULT_MONITORING, ...config.monitoring };
 }
 
 export interface BillingDeps {

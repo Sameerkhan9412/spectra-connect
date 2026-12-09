@@ -136,6 +136,9 @@ export interface ReservationLine {
   messageId?: string;
   /** CR-009 (D-070): reconciliation window ended with no status; funds stay held for an admin decision. */
   escalatedAt?: Date;
+  /** D-078: when the outcome became uncertain, and when the customer was told about the hold. */
+  uncertainSince?: Date;
+  heldNoticeAt?: Date;
 }
 export interface ReservationDoc {
   _id: Types.ObjectId;
@@ -190,6 +193,9 @@ export interface PaymentOrderDoc {
   lastCheckedAt?: Date;
   creditedPaymentId?: Types.ObjectId;
   creditedAt?: Date;
+  /** R53: consecutive failed provider checks, and the last recorded check outcome. */
+  checkFailures?: number;
+  lastOutcome?: string;
   version: number;
   createdAt: Date;
   updatedAt: Date;
@@ -256,6 +262,21 @@ export interface RefundDoc {
   failureReason?: string;
   /** 6d-B03: the provider's result disagrees with ours; an administrator must resolve the case. */
   needsReview?: boolean;
+  /** R51: the provider-confirmed amount that disagreed with `providerAmountPaise`. */
+  mismatch?: { providerAmountPaise: StoredMoney; detectedAt: Date; via: string };
+  /** R52: start of the unresolved period (age thresholds), and when the provider got it. */
+  approvedAt?: Date;
+  submittedAt?: Date;
+  /** R52: highest escalation reached (1 warning, 2 billing administrator, 3 high priority). */
+  escalationLevel?: number;
+  /** R52: next provider check (progressively less often). */
+  nextCheckAt?: Date;
+  /** Last recorded check outcome (history is appended only when it changes). */
+  lastOutcome?: string;
+  /** D-078: when the customer was told these funds are held longer than usual. */
+  heldNoticeAt?: Date;
+  /** R51: what a mismatch resolution really applied (the originals stay unchanged). */
+  settled?: { providerAmountPaise: StoredMoney; walletDebitedPaise: StoredMoney };
   version: number;
   createdAt: Date;
   updatedAt: Date;
@@ -326,6 +347,23 @@ export interface PriceChangeNoticeDoc {
 
 // ---------------------------------------------------------------- reconciliation (platform)
 
+export const CASE_PRIORITIES = ['warning', 'billing', 'high'] as const;
+export type CasePriority = (typeof CASE_PRIORITIES)[number];
+
+/**
+ * Append-only history of provider checks and escalations (R52, R53). A row is written when the
+ * outcome changes, not on every poll.
+ */
+export interface ReconciliationEventDoc {
+  _id: Types.ObjectId;
+  organizationId: Types.ObjectId;
+  subject: { kind: 'refund' | 'order'; id: string };
+  at: Date;
+  via: string;
+  outcome: string;
+  detail?: string;
+}
+
 export interface ReconciliationCaseDoc {
   _id: Types.ObjectId;
   organizationId?: Types.ObjectId;
@@ -335,6 +373,8 @@ export interface ReconciliationCaseDoc {
   expected?: string;
   actual?: string;
   status: 'open' | 'resolved';
+  /** R52: set by age escalation. */
+  priority?: CasePriority;
   notes: { at: Date; by: string; text: string }[];
   openedBy: string;
   createdAt: Date;
@@ -364,6 +404,7 @@ export interface BillingModels {
   PricingVersion: Model<PricingVersionDoc>;
   ReconciliationCase: Model<ReconciliationCaseDoc>;
   MockPaymentState: Model<MockPaymentStateDoc>;
+  ReconciliationEvent: Model<ReconciliationEventDoc>;
   PriceChangeNotice: Model<PriceChangeNoticeDoc>;
 }
 
@@ -525,6 +566,8 @@ function reservationSchema() {
             settledPaise: { type: Schema.Types.BigInt },
             messageId: { type: String },
             escalatedAt: { type: Date },
+            uncertainSince: { type: Date },
+            heldNoticeAt: { type: Date },
           },
           { _id: false, strict: 'throw' },
         ),
@@ -560,6 +603,8 @@ function paymentOrderSchema() {
       lastCheckedAt: { type: Date },
       creditedPaymentId: { type: Schema.Types.ObjectId },
       creditedAt: { type: Date },
+      checkFailures: { type: Number },
+      lastOutcome: { type: String, maxlength: 60 },
       version: { type: Number, required: true, default: 0 },
     },
     { ...opts, collection: 'payment_orders' },
@@ -617,6 +662,31 @@ function refundSchema() {
       decisionReason: { type: String, maxlength: 500 },
       failureReason: { type: String, maxlength: 300 },
       needsReview: { type: Boolean },
+      mismatch: {
+        type: new Schema(
+          {
+            providerAmountPaise: { type: Schema.Types.BigInt, required: true },
+            detectedAt: { type: Date, required: true },
+            via: { type: String, required: true },
+          },
+          { _id: false, strict: 'throw' },
+        ),
+      },
+      approvedAt: { type: Date },
+      submittedAt: { type: Date },
+      escalationLevel: { type: Number },
+      nextCheckAt: { type: Date },
+      lastOutcome: { type: String, maxlength: 60 },
+      heldNoticeAt: { type: Date },
+      settled: {
+        type: new Schema(
+          {
+            providerAmountPaise: { type: Schema.Types.BigInt, required: true },
+            walletDebitedPaise: { type: Schema.Types.BigInt, required: true },
+          },
+          { _id: false, strict: 'throw' },
+        ),
+      },
       version: { type: Number, required: true, default: 0 },
     },
     { ...opts, collection: 'refunds' },
@@ -750,6 +820,7 @@ function reconciliationCaseSchema() {
       expected: { type: String, maxlength: 200 },
       actual: { type: String, maxlength: 200 },
       status: { type: String, enum: ['open', 'resolved'], required: true },
+      priority: { type: String, enum: CASE_PRIORITIES },
       notes: {
         type: [{ at: Date, by: String, text: { type: String, maxlength: 1000 } }],
         default: [],
@@ -762,6 +833,29 @@ function reconciliationCaseSchema() {
   s.index({ status: 1, kind: 1, createdAt: -1 });
   s.index({ organizationId: 1, status: 1 });
   return s;
+}
+
+function reconciliationEventSchema() {
+  const s = new Schema<ReconciliationEventDoc>(
+    {
+      organizationId: { type: Schema.Types.ObjectId, required: true },
+      subject: {
+        kind: { type: String, enum: ['refund', 'order'], required: true },
+        id: { type: String, required: true },
+      },
+      at: { type: Date, required: true },
+      via: { type: String, required: true, maxlength: 40 },
+      outcome: { type: String, required: true, maxlength: 60 },
+      detail: { type: String, maxlength: 300 },
+    },
+    { versionKey: false, strict: 'throw', collection: 'reconciliation_events' },
+  );
+  s.index({ organizationId: 1, 'subject.kind': 1, 'subject.id': 1, at: 1 });
+  blockNonInserts(s, 'reconciliation_events', INSERT_ONLY);
+  s.pre('save', function () {
+    if (!this.isNew) throw new Error('reconciliation_events is insert-only');
+  });
+  return guarded(s, 'ReconciliationEvent', 'reconciliation_events');
 }
 
 function mockPaymentStateSchema() {
@@ -797,6 +891,7 @@ export function registerBillingModels(conn: Connection): BillingModels {
     PricingVersion: get('PricingVersion', pricingVersionSchema),
     ReconciliationCase: get('ReconciliationCase', reconciliationCaseSchema),
     MockPaymentState: get('MockPaymentState', mockPaymentStateSchema),
+    ReconciliationEvent: get('ReconciliationEvent', reconciliationEventSchema),
     PriceChangeNotice: get('PriceChangeNotice', priceChangeNoticeSchema),
   };
 }

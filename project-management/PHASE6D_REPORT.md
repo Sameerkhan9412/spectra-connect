@@ -147,3 +147,47 @@ Independent security and billing-integrity reviews: `docs/reviews/PHASE6D_REVIEW
 - Reviews: `docs/reviews/PHASE6D_REVIEWS.md`.
 - State: `PROJECT_STATE.md`.
 - Traceability regenerated (0 errors).
+
+---
+
+# Phase 6d follow-up: financial risk remediation (08-12-2026, D-078)
+
+Recorded as Phase 6d follow-up work, as the owner required. Phase 6d had conditional approval; this closes the conditions.
+
+## What was done
+
+| Item | Result |
+|---|---|
+| R51 refund amount mismatches | Two-person admin workflow: ticket reference, reason, provider amounts re-read at approval, second administrator, no self-approval, new ledger entries only, audit, customer notice. No free editing of financial records |
+| R52 stuck refunds | Adoption by receipt, escalation at 24 h / 72 h / 7 days (configurable internal thresholds, not Razorpay promises), insert-only reconciliation history; ambiguous refunds are never retried automatically |
+| R53 older payable orders | Checked at any age with slower polling, bounded per run, one bad record isolated |
+| R54 dependency | `minimatch` override 11.0.10 (released 30-11-2026, past the 7-day rule); `pnpm audit` clean |
+| 6c-S09 manual charges | Ticket reference plus a second administrator; releasing an uncertain send remains single-administrator |
+| Held-funds notices | Wallet view (available, reserved, held, total), dashboard alert, notices via the outbox; email goes out only once Resend is connected |
+| Credential exposure | Old test key revoked (HTTP 401), none in tracked files or git history; the local chat transcript still contains it |
+
+## Verification: mocked versus real
+
+| Check | Type | Result |
+|---|---|---|
+| `pnpm verify` (core 193 tests, all packages) | Mocked, in-memory MongoDB | PASS |
+| `pnpm test:atlas` (core 192 passed, 1 skipped outage test; auth 14) | Real MongoDB Atlas `spectra_test`, mocked payments | PASS (after the review fixes) |
+| `pnpm test:razorpay` (4 tests) | **Real Razorpay test mode**, test keys, no real money | PASS (after the review fixes) |
+| Browser tests | Production build, in-memory MongoDB | 49 passed, 19 skipped (mobile duplicates) |
+| R51, R52, dual-approval, concurrency, idempotency, tenant isolation, permissions, ledger consistency | Mocked provider (`MockPaymentsProvider`) | Covered by integration tests |
+| R53 payment against an order older than 7 days (10 and 45 days) | **Simulation**: mock provider and injected clock | PASS |
+| R53 against a real Razorpay test order older than 7 days | **NOT EXECUTED**: real test orders are only days old | Pending; possible after about 12-12-2026 |
+| Real Razorpay refund mismatch, delayed refund webhooks | NOT EXECUTED: cannot be provoked in test mode and no tunnel | Mock only |
+
+## Independent reviews
+
+Billing integrity and security / tenant isolation, both read-only. Five mandatory findings (replay during release, escalation after approval, effect drift at approval, held-funds visibility by role, charge evidence shown to the approver) were fixed with regression tests; details and the advisory list are in `docs/reviews/PHASE6D_REVIEWS.md`.
+
+## Open items for the owner
+
+- At least two active platform administrators are required; there is no single-administrator fallback (R55).
+- General wallet adjustments below ₹10,000 and releasing an uncertain send stay single-administrator (U-06).
+- Ticket references are checked for format only.
+- Emails wait for Resend (R56). The revoked key is still in the local transcript (R57).
+
+Records updated: PHASE6_DECISIONS D-078 / D-079 / CR-010, PROVIDER_FACTS P13–P16, SRS BILL-031…035, runbooks PAYMENT_RECONCILIATION §6 and UNCERTAIN_SENDS §4a, RISKS R51–R57, traceability (289 requirements, 0 errors).

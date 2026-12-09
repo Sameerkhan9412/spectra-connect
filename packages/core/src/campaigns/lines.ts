@@ -1,6 +1,7 @@
 import { Types, type ClientSession } from 'mongoose';
 import { AppError } from '@spectra/shared-types';
 import { resolveEscalationInTxn } from '../billing/cases';
+import { queueFundsNotice } from '../billing/funds-notices';
 import { priceFromVersion } from '../billing/pricing';
 import { big, loadWallet, postItemsInTxn, type PostItem } from '../billing/wallet';
 import type { RequestContext } from '../context';
@@ -125,6 +126,20 @@ export async function closeLinesInTxn(
       { session },
     );
     if (res.modifiedCount !== 1) throw new AppError('CONFLICT', 'Recipient changed concurrently');
+    // D-078: funds the customer was told about (or that were under investigation) have moved.
+    if (!late && (line.escalatedAt || line.heldNoticeAt)) {
+      await queueFundsNotice(
+        deps.billing.outbox,
+        session,
+        {
+          organizationId,
+          event: c.kind === 'release' ? 'funds_released' : 'funds_charged',
+          subjectKey: `campaign:${reservation.ref.id}`,
+          subject: 'campaign messages',
+        },
+        now,
+      );
+    }
     if (line.escalatedAt && !late && !c.adminDecision) {
       await resolveEscalationInTxn(
         deps.billing,
@@ -180,7 +195,11 @@ export async function markPendingReconciliationInTxn(
   const res = await deps.campaigns.CampaignRecipient.updateOne(
     { _id: fresh._id, organizationId, version: fresh.version, 'line.status': 'held' },
     {
-      $set: { 'line.status': 'pending_reconciliation', 'line.deadlineAt': deadlineAt },
+      $set: {
+        'line.status': 'pending_reconciliation',
+        'line.deadlineAt': deadlineAt,
+        'line.uncertainSince': deps.now(),
+      },
       $inc: { version: 1 },
     },
     { session },
