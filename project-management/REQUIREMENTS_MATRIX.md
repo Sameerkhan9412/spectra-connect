@@ -7,9 +7,9 @@ Test levels: U unit · I integration · E e2e · S security · C concurrency · 
 
 ## Summary
 
-- Requirements: **289** · User stories: **59** · Cross-reference errors: **0**
-- By release/priority: R1 Could: 1, R1 Must: 237, R1 Should: 17, R2 Could: 1, R2 Must: 31, R2 Should: 2
-- By module: ADMIN: 10, API: 9, AUDIT: 3, AUTH: 14, AUTO: 11, BILL: 30, BR: 29, CAM: 17, CRM: 16, HOOK: 3, INBOX: 11, INV: 2, MEDIA: 12, MSG: 9, NFR: 22, NOTIF: 2, OTP: 4, PLAT: 5, PRIV: 8, REPORT: 7, SEC: 13, SM: 9, TEN: 12, TEST: 9, TPL: 8, WA: 14
+- Requirements: **292** · User stories: **59** · Cross-reference errors: **0**
+- By release/priority: R1 Could: 1, R1 Must: 240, R1 Should: 17, R2 Could: 1, R2 Must: 31, R2 Should: 2
+- By module: ADMIN: 10, API: 9, AUDIT: 3, AUTH: 14, AUTO: 11, BILL: 30, BR: 29, CAM: 17, CRM: 16, HOOK: 3, INBOX: 11, INV: 2, MEDIA: 15, MSG: 9, NFR: 22, NOTIF: 2, OTP: 4, PLAT: 5, PRIV: 8, REPORT: 7, SEC: 13, SM: 9, TEN: 12, TEST: 9, TPL: 8, WA: 14
 
 ## Matrix
 
@@ -160,6 +160,9 @@ Test levels: U unit · I integration · E e2e · S security · C concurrency · 
 | MEDIA-010 | R1 | Must | US-073 | SRS MEDIA-010 AC | docs/specifications/<module>.md (Phase 2+) | T-MEDIA-010 [I,C] | — | Specified |
 | MEDIA-011 | R1 | Must | US-073 | SRS MEDIA-011 AC | docs/specifications/<module>.md (Phase 2+) | T-MEDIA-011 [I,R] | — | Specified |
 | MEDIA-012 | R1 | Must | US-070 | SRS MEDIA-012 AC | docs/specifications/<module>.md (Phase 2+) | T-MEDIA-012 [U,D] | — | Specified |
+| MEDIA-013 | R1 | Must | US-070 | SRS MEDIA-013 AC | docs/specifications/<module>.md (Phase 2+) | T-MEDIA-013 [U,I] | — | Specified |
+| MEDIA-014 | R1 | Must | US-070 | SRS MEDIA-014 AC | docs/specifications/<module>.md (Phase 2+) | T-MEDIA-014 [I] | — | Specified |
+| MEDIA-015 | R1 | Must | US-070 | SRS MEDIA-015 AC | docs/specifications/<module>.md (Phase 2+) | T-MEDIA-015 [U,I,E] | — | Specified |
 | REPORT-001 | R1 | Must | US-080 | SRS REPORT-001 AC | docs/specifications/<module>.md (Phase 2+) | T-REPORT-001 [I,E] | — | Specified |
 | REPORT-002 | R1 | Must | US-081 | SRS REPORT-002 AC | docs/specifications/<module>.md (Phase 2+) | T-REPORT-002 [I,S] | — | Specified |
 | REPORT-003 | R1 | Must | US-080 | SRS REPORT-003 AC | docs/specifications/<module>.md (Phase 2+) | T-REPORT-003 [I] | — | Specified |

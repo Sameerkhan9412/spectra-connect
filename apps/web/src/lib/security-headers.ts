@@ -37,13 +37,22 @@ export const RAZORPAY_CSP = {
   img: ['https://cdn.razorpay.com', 'https://checkout-static-next.razorpay.com'],
 } as const;
 
+/** The only Cloudinary host the browser talks to: signed uploads. Files are read via our own route. */
+export const CLOUDINARY_UPLOAD_HOST = 'https://api.cloudinary.com';
+
 /**
  * Per-request page CSP (SEC-003, 6d). Scripts run only with this request's nonce; with
  * `'strict-dynamic'` a nonced script may load others (Next.js chunks, Razorpay's checkout.js),
  * so no host list is needed for scripts. Inline styles stay allowed (theme tokens and style
  * attributes); they cannot run code.
  */
-export function pageCsp(opts: { nonce: string; dev: boolean; razorpay: boolean }): string {
+export function pageCsp(opts: {
+  nonce: string;
+  dev: boolean;
+  razorpay: boolean;
+  /** Browser uploads go straight to Cloudinary's upload API (found in the 6e browser test). */
+  cloudinary?: boolean;
+}): string {
   const rz = opts.razorpay;
   const list = (base: string[], extra: readonly string[]) =>
     [...base, ...(rz ? extra : [])].join(' ');
@@ -53,7 +62,7 @@ export function pageCsp(opts: { nonce: string; dev: boolean; razorpay: boolean }
     "style-src 'self' 'unsafe-inline'",
     `img-src ${list(["'self'", 'blob:', 'data:'], RAZORPAY_CSP.img)}`,
     "font-src 'self'",
-    `connect-src ${list(["'self'"], RAZORPAY_CSP.connect)}`,
+    `connect-src ${list(["'self'", ...(opts.cloudinary ? [CLOUDINARY_UPLOAD_HOST] : [])], RAZORPAY_CSP.connect)}`,
     `frame-src ${rz ? RAZORPAY_CSP.frame.join(' ') : "'none'"}`,
     "object-src 'none'",
     "base-uri 'self'",

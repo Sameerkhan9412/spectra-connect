@@ -1,4 +1,4 @@
-import AxeBuilder from '@axe-core/playwright';
+﻿import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { Long, MongoClient, ObjectId, type Db } from 'mongodb';
 import { E2E_ENV } from './env';
@@ -143,6 +143,21 @@ test('wallet shows held funds; a charge needs a second administrator', async ({
   await second.page.reload();
   await expect(second.page.getByText('rejected', { exact: true })).toBeVisible();
   await axeClean(second.page);
+
+  // The acceptance criteria themselves, read from the database rather than from a toast: the
+  // request is recorded as rejected by a DIFFERENT administrator, and no money moved.
+  await withDb(async (db) => {
+    const d = await db.collection('money_decisions').findOne({ ticketRef: 'SUP-4242' });
+    expect(d?.status).toBe('rejected');
+    expect(d?.decidedBy).toBeTruthy();
+    expect(d?.decidedBy).not.toBe(d?.requestedBy);
+    const orgId = d!.organizationId;
+    expect(await db.collection('wallet_ledger').countDocuments({ organizationId: orgId })).toBe(0);
+    const res = await db.collection('reservations').findOne({ organizationId: orgId });
+    expect(res?.line?.status).toBe('pending_reconciliation'); // still held, not charged or released
+    const c = await db.collection('reconciliation_cases').findOne({ organizationId: orgId });
+    expect(c?.status).toBe('open');
+  });
 
   for (const s of [tenant, first, second]) await s.ctx.close();
 });

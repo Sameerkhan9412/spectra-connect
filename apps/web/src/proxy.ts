@@ -12,6 +12,7 @@ export function proxy(request: NextRequest) {
     nonce,
     dev: process.env.NODE_ENV === 'development',
     razorpay: (process.env.PAYMENTS_PROVIDER ?? 'mock').startsWith('razorpay'),
+    cloudinary: process.env.MEDIA_STORAGE === 'cloudinary',
   });
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set('x-nonce', nonce);

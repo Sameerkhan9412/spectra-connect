@@ -60,6 +60,13 @@ const resource = z.object({
   type: z.string(),
 });
 
+/**
+ * Only an answer that will never change is permanent. Rate limits, rotated or wrong credentials
+ * (401/403), timeouts and server errors are retried, so a provider or credential outage can never
+ * destroy a customer's quarantined file (6e review M1).
+ */
+export const retryableStatus = (status: number) => ![400, 404, 410, 413, 415, 422].includes(status);
+
 export class CloudinaryStorage implements MediaStorage {
   readonly name = 'cloudinary' as const;
   private readonly f: typeof fetch;
@@ -122,7 +129,7 @@ export class CloudinaryStorage implements MediaStorage {
     if (!res.ok)
       throw new MediaProviderError(
         `Cloudinary lookup failed (${res.status})`,
-        res.status >= 500 || res.status === 429,
+        retryableStatus(res.status),
       );
     const r = resource.parse(await res.json());
     return {
@@ -152,7 +159,10 @@ export class CloudinaryStorage implements MediaStorage {
     });
     const res = await this.call(`${this.base}/${resourceType}/download?${q.toString()}`, {});
     if (!res.ok)
-      throw new MediaProviderError(`Cloudinary download failed (${res.status})`, res.status >= 500);
+      throw new MediaProviderError(
+        `Cloudinary download failed (${res.status})`,
+        retryableStatus(res.status),
+      );
     const declared = Number(res.headers.get('content-length') ?? '0');
     if (declared > maxBytes) throw new MediaProviderError('object too large', false);
     // 5h-S07: counted while reading, so an unannounced large body is cut off early.
@@ -187,7 +197,10 @@ export class CloudinaryStorage implements MediaStorage {
     });
     const res = await this.call(`${this.base}/${resourceType}/destroy`, { method: 'POST', body });
     if (!res.ok)
-      throw new MediaProviderError(`Cloudinary delete failed (${res.status})`, res.status >= 500);
+      throw new MediaProviderError(
+        `Cloudinary delete failed (${res.status})`,
+        retryableStatus(res.status),
+      );
   }
 
   async put(input: {
@@ -216,7 +229,7 @@ export class CloudinaryStorage implements MediaStorage {
     if (!res.ok)
       throw new MediaProviderError(
         `Cloudinary upload failed (${res.status})`,
-        res.status >= 500 || res.status === 429,
+        retryableStatus(res.status),
       );
     const r = resource.parse(await res.json());
     return {

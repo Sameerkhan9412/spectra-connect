@@ -24,6 +24,8 @@ strictPeerDependencies: true
 # esbuild (binary check for tsx), mongodb-memory-server (downloads the test MongoDB binary
 # into node_modules/.cache), msgpackr-extract (optional native accelerator used by BullMQ).
 allowBuilds:
+  # 6e close-out: test-only FFmpeg binary to generate synthetic MP4/3GP clips (owner approved).
+  ffmpeg-static: true
   esbuild: true
   mongodb-memory-server: true
   msgpackr-extract: true

@@ -51,4 +51,11 @@ describe('pageCsp (SEC-003, 5e-S09, 6d)', () => {
     expect(directive(csp, 'script-src')).not.toContain('razorpay'); // via strict-dynamic only
     expect(pageCsp({ nonce: 'n', dev: false, razorpay: false })).not.toContain('razorpay');
   });
+
+  it('allows the Cloudinary upload host for browser uploads only when Cloudinary is the store', () => {
+    const on = pageCsp({ nonce: 'n', dev: false, razorpay: false, cloudinary: true });
+    expect(directive(on, 'connect-src')).toContain('https://api.cloudinary.com');
+    expect(directive(on, 'img-src')).not.toContain('cloudinary'); // files are read via our route
+    expect(pageCsp({ nonce: 'n', dev: false, razorpay: false })).not.toContain('cloudinary');
+  });
 });

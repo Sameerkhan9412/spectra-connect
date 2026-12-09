@@ -13,6 +13,7 @@ import {
   CloudinaryStorage,
   parseCloudinaryUrl,
 } from '@spectra/media';
+import { syntheticClip } from '@spectra/media/synthetic';
 import {
   metaInboundMediaPayload,
   metaInboundTextPayload,
@@ -466,6 +467,54 @@ describe('media pipeline (MEDIA-001…012)', () => {
     });
   });
 
+  it('R58: the media service refuses the simulated scanner in staging and production', () => {
+    for (const env of ['staging', 'production']) {
+      expect(() =>
+        createMediaDeps(waDeps, deps.c, deps, {
+          storage,
+          scanner: new MockScanner(),
+          env,
+          quotaBytes: 1,
+          storageMaxBytes: 1,
+        }),
+      ).toThrow(/simulated scanner/);
+    }
+  });
+
+  it('6e review: racing intents cannot exceed the quota; an object re-created after deletion is swept', async () => {
+    const { org } = await readyOrg('m3r');
+    await addMember(org, 'm3r', 'mk3r', 'marketer');
+    // Quota is 64 KB: eight racing 30 KB intents may admit at most two.
+    const results = await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        code(
+          as(i % 2 ? 'm3r' : 'mk3r', org, () =>
+            createUploadIntent(media, {
+              category: 'library',
+              filename: `r${i}.pdf`,
+              bytes: 30 * 1024,
+            }),
+          ),
+        ),
+      ),
+    );
+    expect(results.filter((r) => r === 'ok').length).toBeLessThanOrEqual(2);
+    expect((await as('m3r', org, () => listMedia(media, {}))).storage.used).toBeLessThanOrEqual(
+      64 * 1024,
+    );
+    // Delete while the signed upload is still valid, then re-post the signed fields.
+    const intent = await as('m3r', org, () =>
+      createUploadIntent(media, { category: 'library', filename: 'x.png', bytes: PNG.length }),
+    ).catch(() => null);
+    if (!intent) return; // the racing intents filled the quota: the deletion path is covered below
+    await as('m3r', org, () => deleteMedia(media, intent.assetId));
+    await drain();
+    expect(await storage.acceptUpload(intent.fields, PNG)).toEqual({ ok: true }); // signature still valid
+    expect(await storage.getAsset((await assetDoc(org, intent.assetId))!.publicId)).not.toBeNull();
+    await runMediaMaintenance(media);
+    expect(await storage.getAsset((await assetDoc(org, intent.assetId))!.publicId)).toBeNull();
+  });
+
   it('inbound media is downloaded, stored privately, scanned; infected and expired media never reach the inbox', async () => {
     const { org, ids } = await readyOrg('m4');
     const send = async (mediaId: string, kind: 'image' | 'document', id: string) => {
@@ -822,13 +871,12 @@ describe.skipIf(!live)('media pipeline against real Cloudinary (6e, synthetic fi
 
   it('image, PDF and audio go signed upload → quarantine → scan → available, served authenticated', async () => {
     const { org } = await readyOrg('lv1');
-    // 12 silent MPEG-1 Layer III frames (128 kbps, 44.1 kHz): generated, not real audio.
-    const frame = Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x00]), Buffer.alloc(413)]);
-    const MP3 = Buffer.concat(Array.from({ length: 12 }, () => frame));
+    // Generated with FFmpeg (test pattern and sine tone), never real content.
     const files: [string, Buffer, 'library' | 'attachment'][] = [
       ['banner.png', PNG, 'library'],
       ['terms.pdf', PDF, 'library'],
-      ['note.mp3', MP3, 'attachment'],
+      ['clip.mp4', syntheticClip('mp4'), 'library'],
+      ['clip.3gp', syntheticClip('3gp'), 'library'],
     ];
     for (const [name, data, category] of files) {
       const r = await liveUpload('lv1', org, name, data, category);
@@ -909,5 +957,86 @@ describe.skipIf(!live)('media pipeline against real Cloudinary (6e, synthetic fi
     const d = (await assetDoc(org, intent.assetId))!;
     expect(d).toMatchObject({ status: 'expired', storageDeleted: true });
     expect(await cloud.getAsset(d.publicId, d.resourceType)).toBeNull();
+  });
+
+  it('audio (OGG, M4A, MP3) is accepted; formats Cloudinary accepts but WhatsApp does not are refused', async () => {
+    const { org } = await readyOrg('lv5');
+    for (const kind of ['ogg', 'm4a', 'mp3'] as const) {
+      const r = await liveUpload('lv5', org, `tone.${kind}`, syntheticClip(kind), 'attachment');
+      const d = (await assetDoc(org, r.id))!;
+      expect(d.status, `${kind}: ${d.rejectReason ?? ''}`).toBe('available');
+      expect(d.resourceType).toBe('video'); // Cloudinary stores audio as the video resource type
+    }
+    // Cloudinary itself stores WebM and WAV (adapter level); the application refuses them
+    // because WhatsApp cannot send them: the two format lists are independent.
+    for (const [kind, name] of [
+      ['webm', 'clip.webm'],
+      ['wav', 'tone.wav'],
+    ] as const) {
+      const pid = `spectra-dev-test/format-check/${kind}-${Date.now()}`;
+      const put = await cloud.put({
+        publicId: pid,
+        resourceType: 'video',
+        format: kind,
+        data: syntheticClip(kind),
+      });
+      expect(put.deliveryType).toBe('authenticated');
+      await cloud.delete(pid, 'video');
+      for (const category of ['library', 'attachment'] as const) {
+        expect(
+          await code(
+            as('lv5', org, () =>
+              createUploadIntent(liveMedia, { category, filename: name, bytes: 1000 }),
+            ),
+          ),
+        ).toBe('VALIDATION_FAILED');
+      }
+    }
+  });
+
+  it('video: tenant isolation, size rules, quota and deletion against real Cloudinary', async () => {
+    const { org } = await readyOrg('lv6');
+    const other = await readyOrg('lv6x');
+    const mp4 = syntheticClip('mp4');
+    const r = await liveUpload('lv6', org, 'promo.mp4', mp4);
+    const d = (await assetDoc(org, r.id))!;
+    expect(d.status).toBe('available');
+    expect((await cloud.getAsset(d.publicId, 'video'))?.deliveryType).toBe('authenticated');
+    expect(await code(as('lv6x', other.org, () => readMediaContent(liveMedia, r.id)))).toBe(
+      'NOT_FOUND',
+    );
+    expect(await code(as('lv6x', other.org, () => deleteMedia(liveMedia, r.id)))).toBe('NOT_FOUND');
+    // A declared size over the video limit is refused before anything is signed.
+    expect(
+      await code(
+        as('lv6', org, () =>
+          createUploadIntent(liveMedia, {
+            category: 'library',
+            filename: 'big.mp4',
+            bytes: 17 * 1024 * 1024,
+          }),
+        ),
+      ),
+    ).toBe('VALIDATION_FAILED');
+    // Quota (64 KB): a second and third clip fill it; the next is refused.
+    const second = await liveUpload('lv6', org, 'second.mp4', mp4);
+    expect((await assetDoc(org, second.id))!.status).toBe('available');
+    const third = await liveUpload('lv6', org, 'third.mp4', mp4);
+    expect((await assetDoc(org, third.id))!.status).toBe('available');
+    expect(
+      await code(
+        as('lv6', org, () =>
+          createUploadIntent(liveMedia, {
+            category: 'library',
+            filename: 'fourth.mp4',
+            bytes: mp4.length * 2,
+          }),
+        ),
+      ),
+    ).toBe('CONFLICT');
+    await as('lv6', org, () => deleteMedia(liveMedia, r.id));
+    await drain();
+    expect(await assetDoc(org, r.id)).toMatchObject({ status: 'deleted', storageDeleted: true });
+    expect(await cloud.getAsset(d.publicId, 'video')).toBeNull();
   });
 });

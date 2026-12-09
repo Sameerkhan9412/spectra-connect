@@ -4,8 +4,8 @@
 |---|---|
 | Project | Spectra Connect (repo name `spectra-connect`, Spectra Technologies) |
 | Execution mode | Phase-wise (approval required at every gate) |
-| Current phase | 6 — Integrations. 6a–6d approved (6d follow-up D-078 verified). **6e (Cloudinary, D-079/D-080) complete; awaiting owner approval before 6f** |
-| Next step | **Stop.** Owner reviews `project-management/PHASE6E_REPORT.md` and approves 6e before Phase 6f starts |
+| Current phase | 6 — Integrations. 6a–6d approved. **6e (Cloudinary) conditionally approved; its close-out is done (D-081). 6f (Resend, D-082) authorized and IN PROGRESS: adapter and facts written, configuration and wiring not done; no live email until the owner approves recipients. Stop before 6g** |
+| Next step | 6f: wire `EMAIL=resend` (config gates, runtime, worker), give the owner Resend setup steps, DNS records and environment variables; stop before sending any live email |
 | Last updated | 09-12-2026 |
 
 ## Stack baseline (D-020; final choices at Gate 2)
@@ -122,5 +122,7 @@ Windows Server 2022 Eval, 16 GB RAM · Node 24.22.1, npm 12.2.1, corepack 0.36.0
 
 - Phase 6e (09-12-2026): `pnpm verify` PASS, `pnpm test:cloudinary` PASS against the real free Cloudinary account (adapter 5, application 4; synthetic files, simulated scanner), `pnpm test:atlas` PASS, E2E 49 passed / 19 skipped, audit clean. MP4 video, real malware scanning and UI upload NOT EXECUTED.
 
+- 6e close-out (09-12-2026): `pnpm verify` PASS, live Cloudinary suites and real-browser suite PASS, default E2E 49 passed, security review fixed. `pnpm test:atlas` core had 2 failures (one flaky on re-run, one intermittent contacts quota test, code not touched); see PHASE6E_REPORT.md.
+
 ## Next action
-6e is complete and awaits owner approval (`project-management/PHASE6E_REPORT.md`). Do not start 6f without approval.
+Finish 6f (Resend) up to, not including, live sending; then stop before 6g. Do not send email to anyone until the owner approves the recipients.

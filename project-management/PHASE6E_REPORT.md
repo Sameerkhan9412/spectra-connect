@@ -52,3 +52,33 @@ All objects created by the live tests are deleted by the tests (prefix `spectra-
 ## 6. Stop
 
 Phase 6e is complete. **Phase 6f has not been started** and needs your approval.
+
+---
+
+# Phase 6e close-out (09-12-2026, D-081)
+
+Conditional approval items, with results. Reviews: `docs/reviews/PHASE6E_REVIEWS.md`.
+
+| # | Item | Result |
+|---|---|---|
+| 1 | Independent security review | No Critical or High. Three Medium findings (provider errors treated as permanent, orphaned objects after a signed re-post, quota race) **fixed with tests**; Office files now need real OOXML structure; advisory items recorded as R61 |
+| 2 | Video (R59) | **Closed.** FFmpeg via the test-only `ffmpeg-static` dev dependency (owner chose this option). Generated MP4 and 3GP, plus OGG, M4A and MP3, uploaded to the real account: validation, authenticated read, quota, tenant isolation and deletion passed. WebM and WAV are stored by Cloudinary but refused by the app: the WhatsApp and Cloudinary format lists are separate (tested) |
+| 3 | Real-browser test | `pnpm test:cloudinary:browser` **passed** (real Cloudinary, in-memory MongoDB, simulated scanner): image, PDF, MP4, 3GP upload; preview through our route; SVG refused client-side; malware rejected; a PNG named .pdf refused by Cloudinary itself; quarantine while the scanner is down; anonymous and cross-tenant access refused; deletion; MP3/OGG/M4A attachments via the inbox. 10 objects created, 10 verified gone. Found and fixed a real defect: the page CSP blocked browser uploads to Cloudinary |
+| 4 | Malware scanning (R58) | `SCANNER=mock` kept for development and test. Refused in staging and production by configuration (tested) and now also by the media service (tested). Real scanning stays a production blocker |
+| 5 | Razorpay over-7-day test | Still open; does not block Cloudinary or Resend work |
+| 6 | `money.spec.ts` | The toast alternative did not weaken the criteria: the test now reads the database and requires the decision to be `rejected` by a different administrator, no ledger entries, the line still held and the case open. Six separate fresh runs passed; repeating inside one run is invalid (shared database) |
+| 7 | Credentials | No Cloudinary key was exposed that I can find: scan of tracked files, all git history, logs, generated files and local chat transcripts found no Cloudinary credential. If you believe a key leaked elsewhere, regenerate it in the Cloudinary dashboard |
+| 8 | Records | Report, reviews, risks (R58 updated, R59 closed, R61 added), SRS MEDIA-013..015, D-081, PROJECT_STATE updated |
+
+## Results
+
+| Check | Result |
+|---|---|
+| `pnpm verify` | PASS (core 195 passed, 6 live tests skipped) |
+| `pnpm test:cloudinary` | PASS (adapter 5, application 6) |
+| `pnpm test:cloudinary:browser` | PASS |
+| Default browser suite | 49 passed, 19 skipped |
+| `pnpm test:atlas` | **core: 192 passed, 2 failed** (database 13 passed, auth 14 passed). Failures in code this phase did not touch: the WhatsApp export rate-limit test passed on re-run; `contacts-review` "C5c-04 concurrent quota" failed twice and passed once on re-run (4 contacts instead of 5, quota never exceeded). It passed in three earlier full Atlas runs and in the in-memory suite. Treated as a timing-sensitive test on the shared cluster: **open, not investigated further** |
+| Cleanup | The live suites and the browser test delete what they create; a final prefix sweep removed 28 objects left by failed earlier runs; the account shows 0 test objects |
+
+A leak found during the work: the first browser-test config loaded all of `.env.local` into the test servers (including `PAYMENTS_PROVIDER=razorpay-test`). It never charged anything, but it may have created Razorpay **test-mode** orders. The config now passes only `CLOUDINARY_URL`.

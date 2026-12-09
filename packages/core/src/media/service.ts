@@ -142,6 +142,9 @@ function viewerCategories(ctx: RequestContext | undefined): MediaCategory[] | nu
   return null;
 }
 
+/** A signed upload is valid for 1 h; objects are re-deleted for a little longer (review M2). */
+const SIGNATURE_GRACE_MS = 75 * 60_000;
+
 export async function storageUsage(deps: MediaDeps, org: Types.ObjectId) {
   const [r] = await deps.media.MediaAsset.aggregate<{ used: number }>([
     {
@@ -276,6 +279,18 @@ export async function createUploadIntent(deps: MediaDeps, input: unknown) {
     scan: { attempts: 0 },
     providerMedia: [],
   });
+  // 6e review M3: the check above and the insert are not atomic, so concurrent intents could each
+  // pass it. Counting again now that this intent exists means at least one of any racing group
+  // sees the others and withdraws (nothing was uploaded yet, so nothing needs deleting).
+  const after = await storageUsage(deps, org);
+  if (after.used > after.quota) {
+    await deps.media.MediaAsset.deleteOne({
+      _id: id,
+      organizationId: org,
+      status: 'pending_upload',
+    });
+    throw new AppError('CONFLICT', 'Your media storage is full. Delete files you no longer need.');
+  }
   const signed = deps.storage.signUpload({
     publicId,
     resourceType: info.resourceType,
@@ -783,7 +798,7 @@ export async function runMediaMaintenance(deps: MediaDeps) {
   const now = deps.now();
   const correlationId = `media-maintenance:${now.getTime()}`;
   const platform: RequestContext = { actor: { kind: 'system', job: 'scheduler' }, correlationId };
-  const out = { expired: 0, requeued: 0, alerted: 0, errors: 0 };
+  const out = { expired: 0, requeued: 0, alerted: 0, redeleted: 0, errors: 0 };
   const safe = async (fn: () => Promise<unknown>) => {
     try {
       await fn();
@@ -834,6 +849,30 @@ export async function runMediaMaintenance(deps: MediaDeps) {
         now,
       );
       out.requeued++;
+    });
+  }
+  // 6e review M2: a signed upload stays valid for an hour, so an object deleted while its
+  // signature was live could be re-created by re-posting the same fields. Re-delete (idempotent)
+  // for slightly longer than the signature lives.
+  const recent = await cross(() =>
+    deps.media.MediaAsset.find({
+      status: trusted({ $in: ['rejected', 'expired', 'deleted'] }) as unknown as 'rejected',
+      storageDeleted: true,
+      updatedAt: trusted({ $gt: new Date(now.getTime() - SIGNATURE_GRACE_MS) }) as unknown as Date,
+    })
+      .setOptions({ crossTenant: 'media re-delete sweep' })
+      .limit(200)
+      .lean(),
+  );
+  for (const a of recent) {
+    await safe(async () => {
+      await runWithContext(
+        systemTenantContext('media-maintenance', a.organizationId, correlationId),
+        async () => {
+          await deps.storage.delete(a.publicId, a.resourceType);
+        },
+      );
+      out.redeleted++;
     });
   }
   const overdue = await cross(() =>

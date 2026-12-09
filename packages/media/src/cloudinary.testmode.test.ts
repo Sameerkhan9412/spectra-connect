@@ -143,13 +143,14 @@ describe.skipIf(!enabled)('Cloudinary free account (6e, real requests, synthetic
     }
   });
 
-  it('bounds downloads, rejects wrong credentials as non-retryable, and deletes idempotently', async () => {
+  it('bounds downloads, treats wrong credentials as retryable, and deletes idempotently', async () => {
     const big = await storage.download(id('img'), 'image', 10).catch((e: unknown) => e);
     expect(isMediaProviderError(big)).toBe(true);
 
     const wrongSecret = new CloudinaryStorage({ ...creds, apiSecret: 'not-the-secret' });
     const err = await wrongSecret.getAsset(id('img'), 'image').catch((e: unknown) => e);
-    expect(isMediaProviderError(err) && !err.retryable).toBe(true);
+    // Wrong or rotated credentials are retried, never treated as a verdict on the file (M1).
+    expect(isMediaProviderError(err) && err.retryable).toBe(true);
 
     await storage.delete(id('img'), 'image');
     await storage.delete(id('img'), 'image'); // again: no error

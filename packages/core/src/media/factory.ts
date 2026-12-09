@@ -25,6 +25,11 @@ export function createMediaDeps(
     log?: MediaDeps['log'];
   },
 ): MediaDeps {
+  // Defence in depth behind the configuration check (R58): a simulated scanner can never stand
+  // between customer files and "available" in staging or production.
+  if ((opts.env === 'production' || opts.env === 'staging') && opts.scanner.name === 'mock') {
+    throw new Error('The simulated scanner is not allowed in staging or production');
+  }
   const deps: MediaDeps = {
     conn: wa.conn,
     core: wa.core,

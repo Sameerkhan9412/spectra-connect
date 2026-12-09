@@ -144,6 +144,9 @@ MEDIA-009,R1,Must,US-070,SRS MEDIA-009 AC,docs/specifications/<module>.md (Phase
 MEDIA-010,R1,Must,US-073,SRS MEDIA-010 AC,docs/specifications/<module>.md (Phase 2+),"T-MEDIA-010 [I,C]",—,Specified
 MEDIA-011,R1,Must,US-073,SRS MEDIA-011 AC,docs/specifications/<module>.md (Phase 2+),"T-MEDIA-011 [I,R]",—,Specified
 MEDIA-012,R1,Must,US-070,SRS MEDIA-012 AC,docs/specifications/<module>.md (Phase 2+),"T-MEDIA-012 [U,D]",—,Specified
+MEDIA-013,R1,Must,US-070,SRS MEDIA-013 AC,docs/specifications/<module>.md (Phase 2+),"T-MEDIA-013 [U,I]",—,Specified
+MEDIA-014,R1,Must,US-070,SRS MEDIA-014 AC,docs/specifications/<module>.md (Phase 2+),T-MEDIA-014 [I],—,Specified
+MEDIA-015,R1,Must,US-070,SRS MEDIA-015 AC,docs/specifications/<module>.md (Phase 2+),"T-MEDIA-015 [U,I,E]",—,Specified
 REPORT-001,R1,Must,US-080,SRS REPORT-001 AC,docs/specifications/<module>.md (Phase 2+),"T-REPORT-001 [I,E]",—,Specified
 REPORT-002,R1,Must,US-081,SRS REPORT-002 AC,docs/specifications/<module>.md (Phase 2+),"T-REPORT-002 [I,S]",—,Specified
 REPORT-003,R1,Must,US-080,SRS REPORT-003 AC,docs/specifications/<module>.md (Phase 2+),T-REPORT-003 [I],—,Specified

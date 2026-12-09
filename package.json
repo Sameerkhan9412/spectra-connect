@@ -21,6 +21,7 @@
     "test:atlas": "node scripts/test-atlas.mjs",
     "test:razorpay": "node scripts/test-razorpay.mjs",
     "test:cloudinary": "node scripts/test-cloudinary.mjs",
+    "test:cloudinary:browser": "pnpm --filter @spectra/web exec playwright test -c playwright.cloudinary.config.ts",
     "verify": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm deps:check && pnpm secrets:check && pnpm test && pnpm build"
   },
   "devDependencies": {

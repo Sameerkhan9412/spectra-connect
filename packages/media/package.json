@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./synthetic": "./src/synthetic.ts"
   },
   "scripts": {
     "lint": "eslint .",
@@ -16,6 +17,7 @@
     "zod": "^4.5.4"
   },
   "devDependencies": {
+    "ffmpeg-static": "5.3.0",
     "tsx": "^4.20.0"
   }
 }
