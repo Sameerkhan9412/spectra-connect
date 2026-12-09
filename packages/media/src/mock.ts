@@ -103,7 +103,8 @@ export class MockMediaStorage implements MediaStorage {
     if (keys !== 'allowed_formats,public_id,resource_type,timestamp,type')
       return { ok: false, reason: 'fields' };
     if (
-      !/^[A-Za-z0-9_/-]{1,200}$/.test(rest.public_id!) ||
+      !/^[A-Za-z0-9_/.-]{1,200}$/.test(rest.public_id!) ||
+      rest.public_id!.includes('..') ||
       !['image', 'video', 'raw'].includes(rest.resource_type!) ||
       rest.type !== 'authenticated'
     )

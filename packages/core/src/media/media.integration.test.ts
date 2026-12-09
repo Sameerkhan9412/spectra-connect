@@ -1,6 +1,7 @@
 /** 5h integration tests: media uploads, scanning, delivery, inbound media, attachments, template header media. Synthetic data only. */
 import { createDbConnection } from '@spectra/database';
 import { clearCollections, startTestReplSet } from '@spectra/database/testing';
+import { loadCheckEnv } from '../../../../scripts/load-local-env.mjs';
 import { MockPaymentsProvider } from '@spectra/payments';
 import type { AppError } from '@spectra/shared-types';
 import {
@@ -9,6 +10,8 @@ import {
   MOCK_SCANNER_OUTAGE_MARKER,
   MockMediaStorage,
   MockScanner,
+  CloudinaryStorage,
+  parseCloudinaryUrl,
 } from '@spectra/media';
 import {
   metaInboundMediaPayload,
@@ -81,6 +84,8 @@ let waDeps: WhatsAppDeps;
 let billing: BillingDeps;
 let deps: InboxDeps;
 let media: MediaDeps;
+/** Set only by the live Cloudinary tests (SPECTRA_CLOUDINARY_LIVE=1). */
+let activeMedia: MediaDeps | undefined;
 const memStore = memoryMockMediaStore();
 const storage = new MockMediaStorage(memStore, 'media-test-secret-000000', '/u', () => clock);
 let clock: Date;
@@ -173,7 +178,14 @@ beforeEach(async () => {
 });
 
 const handlers = () =>
-  createJobHandlers({ wa: waDeps, tenancy, billing, campaigns: deps.c, inbox: deps, media });
+  createJobHandlers({
+    wa: waDeps,
+    tenancy,
+    billing,
+    campaigns: deps.c,
+    inbox: deps,
+    media: activeMedia ?? media,
+  });
 async function drain(max = 60) {
   for (let i = 0; i < max; i++) {
     const r = await runDueEvents(outbox, handlers(), () => clock);
@@ -755,5 +767,147 @@ describe('media pipeline (MEDIA-001…012)', () => {
     expect(dispatching).toBe(0);
     expect(BigInt(v.report.money!.reservedPaise)).toBeGreaterThan(0n);
     expect((await wallet(org)).reserved).toBeGreaterThan(0n);
+  });
+});
+
+/**
+ * 6e: the real media service against the real Cloudinary free account. Only through
+ * `pnpm test:cloudinary:app` (SPECTRA_CLOUDINARY_LIVE=1). Synthetic files only; every object created
+ * is deleted at the end. MongoDB is the in-memory test database.
+ */
+const live = process.env.SPECTRA_CLOUDINARY_LIVE === '1';
+if (live) loadCheckEnv('dev');
+describe.skipIf(!live)('media pipeline against real Cloudinary (6e, synthetic files)', () => {
+  let cloud: CloudinaryStorage;
+  let liveMedia: MediaDeps;
+  beforeAll(() => {
+    cloud = new CloudinaryStorage(parseCloudinaryUrl(process.env.CLOUDINARY_URL ?? ''));
+    liveMedia = { ...media, storage: cloud, env: 'spectra-dev-test' };
+  });
+  beforeEach(() => {
+    activeMedia = liveMedia;
+  });
+  afterAll(async () => {
+    activeMedia = undefined;
+    const assets = await media.media.MediaAsset.collection.find({}).toArray();
+    for (const a of assets) {
+      await cloud
+        .delete(a.publicId as string, a.resourceType as 'image' | 'video' | 'raw')
+        .catch(() => undefined);
+    }
+  });
+
+  async function post(fields: Record<string, string>, url: string, data: Buffer, ext: string) {
+    const form = new FormData();
+    for (const [k, v] of Object.entries(fields)) form.set(k, v);
+    form.set('file', new Blob([new Uint8Array(data)]), `f.${ext}`);
+    return (await fetch(url, { method: 'POST', body: form })).status;
+  }
+  async function liveUpload(
+    user: string,
+    org: Types.ObjectId,
+    name: string,
+    data: Buffer,
+    category: 'library' | 'attachment' = 'library',
+  ) {
+    const intent = await as(user, org, () =>
+      createUploadIntent(liveMedia, { category, filename: name, bytes: data.length }),
+    );
+    const status = await post(intent.fields, intent.uploadUrl, data, name.split('.').pop()!);
+    const confirmed =
+      status === 200 ? await as(user, org, () => confirmUpload(liveMedia, intent.assetId)) : null;
+    await drain();
+    return { id: intent.assetId, status, confirmed };
+  }
+
+  it('image, PDF and audio go signed upload → quarantine → scan → available, served authenticated', async () => {
+    const { org } = await readyOrg('lv1');
+    // 12 silent MPEG-1 Layer III frames (128 kbps, 44.1 kHz): generated, not real audio.
+    const frame = Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x00]), Buffer.alloc(413)]);
+    const MP3 = Buffer.concat(Array.from({ length: 12 }, () => frame));
+    const files: [string, Buffer, 'library' | 'attachment'][] = [
+      ['banner.png', PNG, 'library'],
+      ['terms.pdf', PDF, 'library'],
+      ['note.mp3', MP3, 'attachment'],
+    ];
+    for (const [name, data, category] of files) {
+      const r = await liveUpload('lv1', org, name, data, category);
+      expect(r.status, name).toBe(200);
+      const d = (await assetDoc(org, r.id))!;
+      expect(d.status, `${name}: ${d.rejectReason ?? ''}`).toBe('available');
+      expect(d.publicId.startsWith(`spectra-dev-test/${org.toString()}/${category}/`)).toBe(true);
+      const c = await as('lv1', org, () => readMediaContent(liveMedia, r.id));
+      expect(c.data.length).toBeGreaterThan(0);
+      expect(
+        (await cloud.getAsset(d.publicId, d.resourceType))?.deliveryType,
+        `${name} delivery`,
+      ).toBe('authenticated');
+    }
+  });
+
+  it('malware (simulated scanner) is rejected and removed from Cloudinary; format lies are refused', async () => {
+    const { org } = await readyOrg('lv2');
+    const wrong = await liveUpload('lv2', org, 'photo.png', PDF);
+    expect(wrong.status).toBeGreaterThanOrEqual(400);
+    const bad = await liveUpload(
+      'lv2',
+      org,
+      'invoice.pdf',
+      Buffer.concat([PDF, Buffer.from(EICAR)]),
+    );
+    const d = (await assetDoc(org, bad.id))!;
+    expect(d).toMatchObject({
+      status: 'rejected',
+      rejectReason: 'Malware detected',
+      storageDeleted: true,
+    });
+    expect(await cloud.getAsset(d.publicId, d.resourceType)).toBeNull();
+  });
+
+  it('another organization cannot read or delete it; delete removes the Cloudinary object; quota holds', async () => {
+    const { org } = await readyOrg('lv3');
+    const other = await readyOrg('lv3x');
+    const r = await liveUpload('lv3', org, 'mine.png', PNG);
+    const d = (await assetDoc(org, r.id))!;
+    expect(d.status).toBe('available');
+    expect(await code(as('lv3x', other.org, () => readMediaContent(liveMedia, r.id)))).toBe(
+      'NOT_FOUND',
+    );
+    expect(await code(as('lv3x', other.org, () => deleteMedia(liveMedia, r.id)))).toBe('NOT_FOUND');
+    expect(
+      await code(
+        as('lv3', org, () =>
+          createUploadIntent(liveMedia, {
+            category: 'library',
+            filename: 'a.pdf',
+            bytes: 70 * 1024,
+          }),
+        ),
+      ),
+    ).toBe('CONFLICT'); // quota 64 KB
+    await as('lv3', org, () => deleteMedia(liveMedia, r.id));
+    await drain();
+    expect(await assetDoc(org, r.id)).toMatchObject({ status: 'deleted', storageDeleted: true });
+    expect(await cloud.getAsset(d.publicId, d.resourceType)).toBeNull();
+  });
+
+  it('an upload never confirmed expires and its Cloudinary object is removed', async () => {
+    const { org } = await readyOrg('lv4');
+    const intent = await as('lv4', org, () =>
+      createUploadIntent(liveMedia, {
+        category: 'library',
+        filename: 'late.png',
+        bytes: PNG.length,
+      }),
+    );
+    expect(await post(intent.fields, intent.uploadUrl, PNG, 'png')).toBe(200);
+    clock = new Date(clock.getTime() + 61 * 60_000);
+    expect(await code(as('lv4', org, () => confirmUpload(liveMedia, intent.assetId)))).toBe(
+      'CONFLICT',
+    );
+    await drain();
+    const d = (await assetDoc(org, intent.assetId))!;
+    expect(d).toMatchObject({ status: 'expired', storageDeleted: true });
+    expect(await cloud.getAsset(d.publicId, d.resourceType)).toBeNull();
   });
 });

@@ -128,7 +128,9 @@ export class CloudinaryStorage implements MediaStorage {
     return {
       publicId: r.public_id,
       resourceType: r.resource_type,
-      format: r.format ?? 'bin',
+      // Raw files have no `format`: Cloudinary keeps the extension in the public ID (found in
+      // 6e). The content itself is still checked by the scan step.
+      format: r.format ?? /\.([a-z0-9]{1,5})$/i.exec(r.public_id)?.[1]?.toLowerCase() ?? 'bin',
       bytes: r.bytes,
       deliveryType:
         r.type === 'authenticated' ? 'authenticated' : r.type === 'private' ? 'private' : 'upload',

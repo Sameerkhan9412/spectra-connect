@@ -4,9 +4,9 @@
 |---|---|
 | Project | Spectra Connect (repo name `spectra-connect`, Spectra Technologies) |
 | Execution mode | Phase-wise (approval required at every gate) |
-| Current phase | 6 — Integrations. 6a–6d approved. **6d follow-up (financial remediation, D-078) complete and verified; Phase 6e (Cloudinary, D-079) authorized and in progress. Stop after 6e for the completion report before 6f** |
-| Next step | Phase 6e: owner creates the free Cloudinary account and enters credentials in `.env.local`; Claude implements and verifies 6e, then stops with `PHASE6E_REPORT.md` |
-| Last updated | 08-12-2026 |
+| Current phase | 6 — Integrations. 6a–6d approved (6d follow-up D-078 verified). **6e (Cloudinary, D-079/D-080) complete; awaiting owner approval before 6f** |
+| Next step | **Stop.** Owner reviews `project-management/PHASE6E_REPORT.md` and approves 6e before Phase 6f starts |
+| Last updated | 09-12-2026 |
 
 ## Stack baseline (D-020; final choices at Gate 2)
 Next.js App Router + TypeScript · MongoDB (Atlas free tier for dev, replica set) + Mongoose or justified alternative · Cloudinary · Redis (cloud, BullMQ-compatible, TBD) + BullMQ · React Flow · Tailwind + shadcn/ui · Node workers · Razorpay (test mode) · Meta WhatsApp Cloud API via adapter (mock default) · Zod · Vitest · Playwright · Docker (future Linux deploy) · GitHub Actions · pnpm + Turborepo (subject to review) · Auth: Auth.js vs Better Auth ADR at Gate 2.
@@ -120,5 +120,7 @@ Windows Server 2022 Eval, 16 GB RAM · Node 24.22.1, npm 12.2.1, corepack 0.36.0
 
 - 6d follow-up (08-12-2026): `pnpm verify` PASS (core 193 tests), `pnpm test:atlas` and `pnpm test:razorpay` (real Razorpay **test mode**) passed after the review fixes (see PHASE6D_REPORT.md), E2E 49 passed / 19 skipped, `pnpm audit` clean, traceability 289 requirements 0 errors. Two independent reviews; all mandatory findings fixed. R53 over-7-day test is a **simulation**; the real one is NOT EXECUTED.
 
+- Phase 6e (09-12-2026): `pnpm verify` PASS, `pnpm test:cloudinary` PASS against the real free Cloudinary account (adapter 5, application 4; synthetic files, simulated scanner), `pnpm test:atlas` PASS, E2E 49 passed / 19 skipped, audit clean. MP4 video, real malware scanning and UI upload NOT EXECUTED.
+
 ## Next action
-Phase 6e (Cloudinary media storage, D-079) is authorized after the 6d follow-up passed. Give the owner account-setup steps and the exact environment variables first; the owner enters credentials in ignored local files. Stop after 6e with the completion report; do not start 6f. Live Meta verification remains 6g (separate approval).
+6e is complete and awaits owner approval (`project-management/PHASE6E_REPORT.md`). Do not start 6f without approval.

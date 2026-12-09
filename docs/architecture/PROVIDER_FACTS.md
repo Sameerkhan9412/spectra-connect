@@ -67,6 +67,10 @@ Docs moved to `developers.facebook.com/documentation/business-messaging/whatsapp
 | C3 | Notifications | `X-Cld-Signature` + `X-Cld-Timestamp` = hash(raw body + timestamp + api_secret) with SHA-1/SHA-256; check timestamp freshness; newer EdDSA `X-Cld-Signature_v2` also sent; failed deliveries retried 3 times (3, 6, 9 min) | …/notifications | PARTIAL |
 | C4 | Free plan | 25 credits/month (1 credit = 1,000 transformations or 1 GB storage or 1 GB bandwidth), 3 users; **auto-backup included**; token auth not included; free add-on tiers allowed; file size limits not stated | cloudinary.com/pricing | PARTIAL |
 | C5 | Malware add-on | Perception Point malware detection (asynchronous; asset pending → approved/rejected); free tier 50 scans/month per console listing | …/perception_point_malware_detection_addon | PARTIAL |
+| C6 | Raw files (found in 6e, real free account) | A raw upload has no `format` in the response; the extension is part of the public ID, so the app appends `.ext` to raw public IDs and derives the format from it. **Verified against the real account 09-12-2026** |
+| C7 | Image normalisation (6e) | Cloudinary may store a re-encoded image (a 70-byte PNG was reported as 69 bytes in one case); its reported size and bytes are authoritative, never the browser's. Verified |
+| C8 | Privacy (6e) | `type=authenticated` objects were not served by unsigned `upload` or `authenticated` delivery URLs (status not 200); a tampered signature, a file outside `allowed_formats` and a replay with `overwrite=false` were refused or ignored. Verified |
+| C9 | Audio and video (6e) | Audio uses resource type `video`; a synthetic MP3 and WAV were accepted. A synthetic **MP4 was not tested** (no valid generated sample) |
 
 ## 4. MongoDB Atlas (Free cluster, formerly M0)
 

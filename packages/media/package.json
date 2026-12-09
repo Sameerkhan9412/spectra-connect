@@ -9,9 +9,13 @@
   "scripts": {
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check:cloudinary": "tsx src/scripts/check-cloudinary.ts"
   },
   "dependencies": {
     "zod": "^4.5.4"
+  },
+  "devDependencies": {
+    "tsx": "^4.20.0"
   }
 }

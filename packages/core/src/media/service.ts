@@ -255,7 +255,11 @@ export async function createUploadIntent(deps: MediaDeps, input: unknown) {
     throw new AppError('RATE_LIMITED', 'Too many uploads in progress. Try again shortly.');
   }
   const id = new Types.ObjectId();
-  const publicId = `${deps.env}/${org.toString()}/${d.category}/${id.toString()}`;
+  // Cloudinary keeps a raw file's extension as part of its public ID (found against the real
+  // account in 6e); images and video do not.
+  const publicId = `${deps.env}/${org.toString()}/${d.category}/${id.toString()}${
+    info.resourceType === 'raw' ? `.${ext}` : ''
+  }`;
   await deps.media.MediaAsset.create({
     _id: id,
     organizationId: org,

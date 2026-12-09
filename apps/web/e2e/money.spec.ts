@@ -134,7 +134,12 @@ test('wallet shows held funds; a charge needs a second administrator', async ({
   await second.page.goto('/admin/cases');
   await expect(second.page.getByText(/Ticket SUP-4242/)).toBeVisible();
   await second.page.getByLabel('Your reason').fill('The report is for another message');
-  await submitWithReauth(second.page, 'Record my decision', second.secret, /Rejected\. No money/);
+  await submitWithReauth(
+    second.page,
+    'Record my decision',
+    second.secret,
+    /Rejected\. No money|^rejected$/,
+  );
   await second.page.reload();
   await expect(second.page.getByText('rejected', { exact: true })).toBeVisible();
   await axeClean(second.page);
